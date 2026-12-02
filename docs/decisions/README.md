@@ -149,3 +149,10 @@ lets an input request carry its questions and options, adds an operator-only
 `answer` command, and makes Codex's questions, including the
 `request_user_input_async` questions it does not wait on, answerable on the
 page.
+
+[`0047-codex-native-thread-bindings.md`](0047-codex-native-thread-bindings.md)
+binds Codex controls to a single confirmed native thread selection.
+
+[`0048-native-android-operator.md`](0048-native-android-operator.md)
+defines the installed Android operator and its use of the host's shared
+session projection.

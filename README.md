@@ -8,9 +8,12 @@ questions, send prompts, or interrupt a turn. Codex still runs in its native
 terminal UI. A terminal dashboard and optional local push-to-talk give you
 other ways to act on a session.
 
-**Development has ended at [v0.3.0](https://github.com/cuihuir/deskhelm/releases/tag/v0.3.0).**
-This release runs from a source checkout on Linux. The hardware controller
-and mobile remote access stayed at the research stage.
+The Android app on `next` connects to the same sessions through native
+Android screens. On an Android 10 phone over USB, a prompt and a one-time
+approval reached Codex CLI 0.172.0. Its native terminal then resumed the
+same thread. The phone connects to the host's operator endpoint. Tailscale
+and cellular handoff remain pending. The latest published Linux release is
+v0.3.0. [Build and connect the Android app](android/README.md) · [Field record](docs/architecture/mobile-native-sessions.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/web-page-dark.png">
@@ -102,9 +105,12 @@ app-server transport.
 | Command | What it does |
 |---|---|
 | `deskhelm dashboard` | Watch sessions, set focus, interrupt turns, and approve or reject requests from a terminal |
+| `deskhelm settings` | Edit the default web port for a Bridge |
 | `deskhelm sessions` | List sessions and their pending approvals |
 | `deskhelm codex --check` | Check Codex and the Bridge without starting a session |
 | `deskhelm codex --voice` | Attach voice. Hold right Alt to talk to the focused session. Say `批准` or `拒绝` to answer its single pending approval. |
+
+Open the Dashboard and settings in separate tabs with the [Kitty shortcut mappings](bridge/README.md#terminal-settings-and-shortcuts).
 
 Voice is optional and runs local models from a separate environment:
 `(cd voice/runtime && uv sync --locked --python 3.12)`, then set the model

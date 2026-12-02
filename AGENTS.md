@@ -127,6 +127,20 @@ DeskHelm integrates existing Agent runtimes. It must not become a new general
 LLM or Agent framework, and it must not own an external Agent's canonical
 conversation history.
 
+DeskHelm observation is passive. Attaching a surface, watching file or tool
+events, rendering a vendor echo, and replaying after reconnect must cause
+zero additional prompts or model turns. For file attribution, display only
+what the runtime reports. An unknown author stays unknown. Enabling or
+removing a surface must preserve user files, vendor configuration, and the
+ability to resume through the native CLI.
+
+Future agent collaboration plugins are opt-in. Prefer bounded, addressed
+subagent delegations within a user-initiated task. Show the participants,
+assignment, result, and cancellation in a user-visible chat group. Deliver
+each assignment once. Group display, echoes, and completion notices must
+not trigger new assignments. Preserve the receiving agent's native
+permissions and stop cyclic delegation within the same task.
+
 ## Project Structure
 
 - `bridge/`: the standard-library packages `deskhelm_protocol` (protocol v2
@@ -137,6 +151,8 @@ conversation history.
 - `adapters/`: drivers for `codex/` (app-server adapter, TUI proxy, and Codex
   host), `claude/` (Claude Code stream-json), and `acp/` (generic ACP with the
   Grok flavor).
+- `android/`: the installed native Android operator. It consumes the same
+  HTTP session projection as the desktop Web surface (ADR 0048).
 - `voice/`: the provider-neutral Voice Gateway library `deskhelm_voice`, its
   benchmarks, and the pinned `voice/runtime` uv project.
 - `voice/native/whisper-cpp-shim/`: optional external whisper.cpp C-shim source
@@ -158,8 +174,8 @@ outside Git.
 ## Architecture Invariants
 
 ADR 0043 defines the architecture, `protocol/deskhelm-v2.md` the wire
-contract, and the component READMEs the details. Phase 5 (hardware and remote
-access ADRs) has not started.
+contract, and the component READMEs the details. ADR 0047 defines phase 5 Codex thread bindings.
+Public relay transport and hardware decisions remain open.
 
 ### Bridge and Protocol
 
@@ -274,7 +290,14 @@ access ADRs) has not started.
   carries `questions`, as a non-blocking request answered with the TUI's own
   `<send_user_message_question_reply>` user message. A TUI answer resolves
   the question with what was chosen; the wrapper is never shown.
-- Attach directly to one unambiguous loaded thread, then retry bounded
+- A managed host exposes its first or next lease only after subscription
+  proof. Allocate a fresh opaque key on each selection, including a return
+  or host restart. Preserve a key across a Bridge-only restart. An explicit
+  Codex `--session-id` supplies the prefix. Fence old commands and receipts
+  to their original selection (ADR 0047). On Codex 0.172 check the native
+  selection, effective workspace and permissions before enabling controls.
+  Read-only history and passive discovery cannot authorize a binding.
+- On 0.166, discover one unambiguous loaded thread, then retry bounded
   `thread/resume` calls until this connection is subscribed. Only a resume
   result, a server request, or turn events on this connection prove the
   subscription; Codex 0.166.0 sends `turn/start` and status changes to every
@@ -329,6 +352,13 @@ access ADRs) has not started.
 
 ### Surfaces
 
+- Desktop sessions start from the terminal. Use terminal shortcuts for the
+  TUI dashboard and settings. Keep the desktop footprint to CLI, TUI, and
+  an optional browser. The native Android App and desktop Web share the operator projection.
+  Each owns its controls and layout. Mobile browser checks cover Web
+  breakpoints; Android acceptance runs the installed APK. See the
+  [surface design proposal](docs/architecture/mobile-native-sessions.md)
+  for planned entry points and acceptance criteria.
 - Surfaces share `bridge/deskhelm_client`: one connection per process, the
   console resumed from its cursor on the same Bridge instance and reset on a
   new one, replayed interaction handed over once, commands never retried, and
@@ -495,6 +525,9 @@ Run these from the Agent project directory; every Bridge command takes
 - `deskhelm agent claude|grok`: run that vendor here as one session.
 - `deskhelm web [--port 8766] [--allow-remote]`: serve the page. Open the
   printed `http://127.0.0.1:8766/?token=…` link once per browser.
+- `deskhelm settings [--socket PATH]`: save the next Web port for this
+  Bridge under XDG config. An explicit `deskhelm web --port` takes precedence.
+  Optional Kitty tab bindings are documented in `bridge/README.md`.
 - `deskhelm dashboard`, `deskhelm sessions`, and `deskhelm focus --agent-id
   <id> --session-id <id> --project-id <id>`: watch and steer, list sessions
   with pending approvals, or set the focus that voice speaks to.
@@ -517,6 +550,13 @@ Run these from the Agent project directory; every Bridge command takes
   host behind `deskhelm voice`. Its right-Alt listener runs with the root
   environment's Python, which needs the `ptt` extra.
 
+Build the native Android operator from the repository root with
+`android/gradlew -p android :app:assembleDebug` (SDK 35, JDK 17 or 21).
+Use a USB-targeted `adb -d` for field checks when network devices are
+also connected. Enter the host's link in the app. Keep credentials and
+drafts in process memory; suspend the stream in the background and
+resynchronize before enabling controls. See `android/README.md`.
+
 Run tests from the repository root:
 
 - `uv run --project voice/runtime --locked --no-sync python -m unittest
@@ -527,7 +567,7 @@ Run tests from the repository root:
   tests.test_host_link tests.test_drivers tests.test_codex_host
   tests.test_replay_transcripts tests.test_client tests.test_transcript
   tests.test_web_surface tests.test_dashboard_v2 tests.test_voice_host
-  tests.test_cli_switch tests.test_simulate tests.test_user_launcher -v`: the
+  tests.test_cli_switch tests.test_simulate tests.test_user_launcher tests.test_settings -v`: the
   v2 core, hosts, drivers, transcript fold, surfaces, command line, and
   launcher without a vendor CLI, audio device, or model.
 - `uv run --locked python -m unittest tests.test_codex_app_server_transport
