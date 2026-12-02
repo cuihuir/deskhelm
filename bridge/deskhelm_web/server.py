@@ -213,7 +213,7 @@ class WebSurface(WebHttp):
 
     # Browser to Bridge -------------------------------------------------
 
-    def api_post(self, path: str, value: object) -> tuple[int, dict[str, Any]] | None:
+    def api_post(self, request: BaseHTTPRequestHandler, path: str, value: object) -> tuple[int, dict[str, Any]] | None:
         if path != "/api/control":
             return None
         try:

@@ -1,5 +1,6 @@
 package io.deskhelm.android;
 
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -12,12 +13,14 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /** Foreground operator connection. Its public methods and callbacks run on the main thread. */
@@ -25,6 +28,11 @@ public final class OperatorClient {
     private static final int COMMAND_TIMEOUT_MS = 15_000;
     private static final int STREAM_TIMEOUT_MS = 25_000;
     private static final Pattern COMMAND_ID = Pattern.compile("[A-Za-z0-9_-]{8,64}");
+    // Serialize credential changes even if an Activity closes and another is opened.
+    private static final ThreadPoolExecutor PAIRING_WORK = new ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(4), task -> new Thread(task, "DeskHelm pairing"));
+
+    private enum PairingKind { RESTORE, EXCHANGE, SAVE, FORGET }
 
     public interface Listener {
         void onState(View state);
@@ -35,19 +43,22 @@ public final class OperatorClient {
         public final String status;
         public final boolean ready;
         public final boolean reconnectable;
+        public final boolean paired;
         /** Read-only, possibly null before the first snapshot. */
         public final JSONObject snapshot;
 
-        private View(String status, boolean ready, boolean reconnectable, JSONObject snapshot) {
+        private View(String status, boolean ready, boolean reconnectable, boolean paired, JSONObject snapshot) {
             this.status = status;
             this.ready = ready;
             this.reconnectable = reconnectable;
+            this.paired = paired;
             this.snapshot = snapshot;
         }
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Listener listener;
+    private final PairedHostStore pairStore;
     private final ThreadPoolExecutor reads = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(1), task -> new Thread(task, "DeskHelm events"));
     private final ExecutorService writes = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
@@ -55,19 +66,25 @@ public final class OperatorClient {
     private final ExecutorService cleanup = new ThreadPoolExecutor(2, 2, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(2), task -> new Thread(task, "DeskHelm disconnect"));
     private OperatorWire.Endpoint endpoint;
+    private PairedHost pairedHost;
+    private PairingJob pairingJob;
+    private boolean pairRejected;
+    private boolean pairStorageError;
     private Stream stream;
     private Attempt visibleAttempt;
     private Send pending;
-    private View view = new View("signed_out", false, false, null);
-    private boolean suspended;
+    private View view = new View("signed_out", false, false, false, null);
+    private boolean suspended = true;
     private boolean closed;
 
-    public OperatorClient(Listener listener) {
+    public OperatorClient(Context context, Listener listener) {
         this.listener = listener;
+        pairStore = new PairedHostStore(context);
     }
 
     public void connect(String entryLink) {
-        if (closed) return;
+        if (closed || isForgetting()) return;
+        deactivatePairing();
         stopStream();
         try {
             endpoint = OperatorWire.parseEntry(entryLink);
@@ -79,8 +96,74 @@ public final class OperatorClient {
         startStream("connecting", null);
     }
 
+    static boolean isPairingCode(String qr) {
+        try {
+            LanPairing.parse(qr);
+            return true;
+        } catch (IllegalArgumentException malformed) {
+            return false;
+        }
+    }
+
+    public void restore() {
+        if (closed || pairingJob != null || endpoint != null || pairedHost != null) return;
+        beginPairing(new PairingJob(PairingKind.RESTORE, job -> {
+            try {
+                job.deliver(pairStore.load(), null);
+            } catch (IOException | GeneralSecurityException | JSONException | RuntimeException error) {
+                job.deliver(null, "pairing_storage_error");
+            }
+        }), "restoring");
+    }
+
+    public void pair(String qr) {
+        if (closed || (pairingJob != null && (pairingJob.kind != PairingKind.RESTORE
+                || pairingJob.nextInvitation != null))) return;
+        LanPairing invitation;
+        try {
+            invitation = LanPairing.parse(qr);
+        } catch (IllegalArgumentException malformed) {
+            if (endpoint == null) publish("invalid_pairing", null, null);
+            return;
+        }
+        if (pairingJob != null) {
+            // A scanner result can be delivered while the recreated Activity loads its saved pair.
+            pairingJob.nextInvitation = invitation;
+            publish("pairing", null, null);
+            return;
+        }
+        startPairing(invitation);
+    }
+
+    private void startPairing(LanPairing invitation) {
+        stopStream();
+        endpoint = null;
+        beginPairing(new PairingJob(PairingKind.EXCHANGE, job -> exchange(job, invitation)), "pairing");
+    }
+
+    public void forget() {
+        if (closed || isForgetting()) return;
+        cancelPairing();
+        stopStream();
+        endpoint = null;
+        pairedHost = null;
+        pairRejected = false;
+        beginPairing(new PairingJob(PairingKind.FORGET, job -> {
+            try {
+                pairStore.forget();
+                job.deliver(null, null);
+            } catch (IOException | GeneralSecurityException | RuntimeException error) {
+                job.deliver(null, "pairing_storage_error");
+            }
+        }), "forgetting");
+    }
+
     public void reconnect() {
-        if (endpoint != null && !suspended && !closed) startStream("reconnecting", view.snapshot);
+        if (closed || suspended || pairingJob != null) return;
+        if (endpoint == null && pairedHost != null && !pairRejected) {
+            endpoint = new OperatorWire.Endpoint(pairedHost);
+        }
+        if (endpoint != null) startStream("reconnecting", view.snapshot);
     }
 
     public void suspend() {
@@ -93,11 +176,12 @@ public final class OperatorClient {
     public void resume() {
         if (closed || !suspended) return;
         suspended = false;
-        reconnect();
+        if (endpoint != null) startStream("reconnecting", view.snapshot);
     }
 
     public void disconnect() {
-        if (closed) return;
+        if (closed || isForgetting()) return;
+        deactivatePairing();
         stopStream();
         endpoint = null;
         publish("signed_out", null, null);
@@ -107,9 +191,14 @@ public final class OperatorClient {
         if (closed) return;
         closed = true;
         stopStream();
+        if (pairingJob != null && pairingJob.kind != PairingKind.FORGET && pairingJob.kind != PairingKind.SAVE) {
+            cancelPairing();
+        }
+        pairingJob = null;
         endpoint = null;
+        pairedHost = null;
         visibleAttempt = null;
-        view = new View("signed_out", false, false, null);
+        view = new View("signed_out", false, false, false, null);
         reads.shutdownNow();
         writes.shutdownNow();
         cleanup.shutdown();
@@ -152,6 +241,134 @@ public final class OperatorClient {
         }
     }
 
+    private boolean isForgetting() {
+        return pairingJob != null && pairingJob.kind == PairingKind.FORGET;
+    }
+
+    private void deactivatePairing() {
+        if (pairingJob == null) return;
+        if (pairingJob.kind == PairingKind.EXCHANGE) cancelPairing();
+        else {
+            pairingJob.activate = false;
+            pairingJob.nextInvitation = null;
+        }
+    }
+
+    private void cancelPairing() {
+        PairingJob previous = pairingJob;
+        if (previous == null) return;
+        pairingJob = null;
+        previous.canceled = true;
+        main.removeCallbacks(previous.timeout);
+        PAIRING_WORK.remove(previous);
+        previous.wire.stop();
+    }
+
+    private void beginPairing(PairingJob job, String status) {
+        pairingJob = job;
+        try {
+            PAIRING_WORK.execute(job);
+        } catch (RejectedExecutionException error) {
+            finishPairing(job, null, job.kind == PairingKind.EXCHANGE ? "pairing_error" : "pairing_storage_error");
+            return;
+        }
+        if (job.kind == PairingKind.EXCHANGE) main.postDelayed(job.timeout, COMMAND_TIMEOUT_MS + 5_000);
+        if (!view.status.equals(status)) publish(status, null, null);
+    }
+
+    private void exchange(PairingJob job, LanPairing invitation) {
+        HttpURLConnection connection = null;
+        boolean tracked = false;
+        try {
+            connection = invitation.open(COMMAND_TIMEOUT_MS);
+            tracked = job.wire.attach(connection);
+            if (tracked && !job.canceled) {
+                PairedHost paired = invitation.exchange(connection, () -> job.canceled);
+                if (paired != null) job.deliver(paired, null);
+            }
+        } catch (LanPairing.Rejected error) {
+            job.deliver(null, "pairing_rejected");
+        } catch (IOException error) {
+            job.deliver(null, LanHost.untrusted(error) ? "pairing_untrusted" : "pairing_error");
+        } catch (JSONException | RuntimeException error) {
+            job.deliver(null, "pairing_error");
+        } finally {
+            if (tracked) job.wire.finish(connection);
+            else if (connection != null) connection.disconnect();
+        }
+    }
+
+    private void finishPairing(PairingJob job, PairedHost paired, String failure) {
+        if (closed || pairingJob != job) return;
+        pairingJob = null;
+        main.removeCallbacks(job.timeout);
+        if (job.nextInvitation != null) {
+            pairedHost = paired;
+            pairStorageError = failure != null;
+            pairRejected = false;
+            startPairing(job.nextInvitation);
+            return;
+        }
+        if (failure != null) {
+            if (job.kind != PairingKind.EXCHANGE) {
+                pairedHost = null;
+                pairStorageError = true;
+            }
+            if (job.activate) publish(failure, null, null);
+            else publish(view.status, view.snapshot, visibleAttempt);
+            return;
+        }
+        if (job.kind == PairingKind.EXCHANGE) {
+            beginPairing(new PairingJob(PairingKind.SAVE, saving -> {
+                try {
+                    pairStore.save(paired);
+                    saving.deliver(paired, null);
+                } catch (IOException | GeneralSecurityException | JSONException | RuntimeException error) {
+                    saving.deliver(null, "pairing_storage_error");
+                }
+            }), "pairing");
+            return;
+        }
+        pairedHost = paired;
+        pairRejected = false;
+        pairStorageError = false;
+        if (!job.activate) publish(view.status, view.snapshot, visibleAttempt);
+        else if (paired == null) publish("signed_out", null, null);
+        else {
+            endpoint = new OperatorWire.Endpoint(paired);
+            startStream("connecting", null);
+        }
+    }
+
+    private final class PairingJob implements Runnable {
+        final PairingKind kind;
+        final Consumer<PairingJob> work;
+        final Request wire = new Request();
+        final Runnable timeout = this::expire;
+        volatile boolean canceled;
+        LanPairing nextInvitation;
+        boolean activate = true;
+
+        PairingJob(PairingKind kind, Consumer<PairingJob> work) {
+            this.kind = kind;
+            this.work = work;
+        }
+
+        @Override public void run() {
+            if (!canceled) work.accept(this);
+        }
+
+        void deliver(PairedHost paired, String failure) {
+            main.post(() -> finishPairing(this, paired, failure));
+        }
+
+        private void expire() {
+            if (pairingJob != this) return;
+            cancelPairing();
+            publish("pairing_error", null, null);
+        }
+    }
+
     private void startStream(String status, JSONObject snapshot) {
         stopStream();
         if (!suspended) {
@@ -171,15 +388,24 @@ public final class OperatorClient {
 
     private void publish(String status, JSONObject snapshot, Attempt attempt) {
         visibleAttempt = attempt;
-        view = new View(status, status.equals("connected"), endpoint != null, snapshot);
+        boolean reconnectable = pairingJob == null && (endpoint != null || (pairedHost != null && !pairRejected));
+        view = new View(status, status.equals("connected"), reconnectable, pairedHost != null || pairStorageError,
+                snapshot);
         listener.onState(view);
     }
 
     private void unauthorized(Stream source) {
         if (stream != source) return;
         stopStream();
+        if (source.endpoint.isPaired()) pairRejected = true;
         endpoint = null;
         publish("unauthorized", null, null);
+    }
+
+    private void untrusted(Stream source) {
+        if (stream != source) return;
+        stopStream();
+        publish("connection_untrusted", null, null);
     }
 
     private void deliverResult(String id, String code) {
@@ -211,7 +437,14 @@ public final class OperatorClient {
                     result = OperatorWire.receipt(connection, send.id);
                 }
             }
-        } catch (IOException | JSONException | SecurityException error) {
+        } catch (IOException error) {
+            if (send.attempt.source.endpoint.isPaired() && LanHost.untrusted(error)) {
+                main.post(() -> untrusted(send.attempt.source));
+                result = "command_not_sent";
+            } else {
+                result = send.started ? "request_lost" : "command_not_sent";
+            }
+        } catch (JSONException | SecurityException error) {
             result = send.started ? "request_lost" : "command_not_sent";
         } finally {
             send.complete(result == null ? "request_lost" : result);
@@ -251,7 +484,12 @@ public final class OperatorClient {
                     }
                     try {
                         if (!read(opening)) return;
-                    } catch (IOException | JSONException | SecurityException error) {
+                    } catch (IOException error) {
+                        if (endpoint.isPaired() && LanHost.untrusted(error)) {
+                            main.post(() -> untrusted(this));
+                            return;
+                        }
+                    } catch (JSONException | SecurityException error) {
                         // A fresh read is safe after a transport error or revision gap.
                     } finally {
                         opening.end();

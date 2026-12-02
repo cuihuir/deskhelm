@@ -156,3 +156,7 @@ binds Codex controls to a single confirmed native thread selection.
 [`0048-native-android-operator.md`](0048-native-android-operator.md)
 defines the installed Android operator and its use of the host's shared
 session projection.
+
+[`0049-lan-qr-pairing.md`](0049-lan-qr-pairing.md) defines the terminal QR,
+pinned TLS connection, persistent device credentials and host revocation for
+the Android operator on a local network.

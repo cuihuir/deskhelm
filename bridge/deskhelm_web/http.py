@@ -138,14 +138,10 @@ class WebHttp:
     """
 
     def __init__(self, *, host: str, port: int, access_token: str | None = None) -> None:
-        token = secrets.token_urlsafe(32) if access_token is None else access_token
-        if not isinstance(token, str) or not _TOKEN_PATTERN.fullmatch(token):
-            raise ValueError("web access token is invalid")
-        self.access_token = token
         self.host = host
         self.port = port
         self.stop_event = Event()
-        self._assets = _load_assets()
+        self._assets = self._browser_assets(access_token)
         self._clients_lock = Lock()
         self._clients: list[queue.Queue[tuple[str, str] | None]] = []
         self._serving = Event()
@@ -154,19 +150,29 @@ class WebHttp:
 
     # Hooks -------------------------------------------------------------
 
+    def _browser_assets(self, access_token: str | None) -> dict[str, tuple[bytes, str]]:
+        token = secrets.token_urlsafe(32) if access_token is None else access_token
+        if not isinstance(token, str) or not _TOKEN_PATTERN.fullmatch(token):
+            raise ValueError("web access token is invalid")
+        self.access_token = token
+        return _load_assets()
+
+    def _make_httpd(self) -> ThreadingHTTPServer:
+        return ThreadingHTTPServer((self.host, self.port), self._handler_class())
+
     def snapshot(self) -> dict[str, Any]:
         raise NotImplementedError
 
     def api_get(self, request: BaseHTTPRequestHandler, path: str) -> tuple[int, dict[str, Any]] | None:
         return None
 
-    def api_post(self, path: str, value: object) -> tuple[int, dict[str, Any]] | None:
+    def api_post(self, request: BaseHTTPRequestHandler, path: str, value: object) -> tuple[int, dict[str, Any]] | None:
         return None
 
     # Lifecycle ---------------------------------------------------------
 
     def start_http(self) -> None:
-        self._httpd = ThreadingHTTPServer((self.host, self.port), self._handler_class())
+        self._httpd = self._make_httpd()
         self._httpd.daemon_threads = True
         bound_host, bound_port = self._httpd.server_address[:2]
         self.host, self.port = str(bound_host), int(bound_port)
@@ -246,10 +252,10 @@ class WebHttp:
 
         return Handler
 
-    def _get(self, request: BaseHTTPRequestHandler) -> None:
+    def _get(self, request: BaseHTTPRequestHandler, cancelled: Event | None = None) -> None:
         path = urlsplit(request.path).path
         if path == "/api/events":
-            self._stream_events(request)
+            self._stream_events(request, cancelled)
             return
         if path == "/api/snapshot":
             self.send_json(request, 200, self.snapshot())
@@ -283,10 +289,10 @@ class WebHttp:
             return
         try:
             value = json.loads(request.rfile.read(length).decode("utf-8"))
-        except (UnicodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
             self.send_json(request, 400, {"error": "invalid_control_request"})
             return
-        answered = self.api_post(path, value)
+        answered = self.api_post(request, path, value)
         if answered is None:
             self.send_json(request, 404, {"error": "not_found"})
             return
@@ -396,7 +402,7 @@ class WebHttp:
         request.send_header("Referrer-Policy", "no-referrer")
         request.send_header("Content-Security-Policy", _CSP)
 
-    def _stream_events(self, request: BaseHTTPRequestHandler) -> None:
+    def _stream_events(self, request: BaseHTTPRequestHandler, cancelled: Event | None = None) -> None:
         subscriber: queue.Queue[tuple[str, str] | None] = queue.Queue(maxsize=MAX_SSE_QUEUE_EVENTS)
         with self._clients_lock:
             if len(self._clients) >= MAX_SSE_CLIENTS:
@@ -407,16 +413,16 @@ class WebHttp:
         if not admitted:
             self.send_json(request, 503, {"error": "too_many_clients"})
             return
-        request.send_response(200)
-        request.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        request.send_header("Connection", "close")
-        self._common_headers(request)
-        request.end_headers()
-        request.connection.settimeout(5)
         try:
+            request.send_response(200)
+            request.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            request.send_header("Connection", "close")
+            self._common_headers(request)
+            request.end_headers()
+            request.connection.settimeout(5)
             self._write_sse(request, "snapshot", sse_json(self.snapshot()))
             idle = 0
-            while not self.stop_event.is_set():
+            while not self.stop_event.is_set() and (cancelled is None or not cancelled.is_set()):
                 try:
                     item = subscriber.get(timeout=1)
                 except queue.Empty:

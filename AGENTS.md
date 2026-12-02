@@ -550,11 +550,19 @@ Run these from the Agent project directory; every Bridge command takes
   host behind `deskhelm voice`. Its right-Alt listener runs with the root
   environment's Python, which needs the `ptt` extra.
 
+The LAN Android entry point is `deskhelm pair [--host <RFC1918 IPv4>]
+[--port 8767] [--socket PATH]`. It needs OpenSSL and libqrencode. Keep
+enrollment and device credentials scoped to the selected Bridge and LAN
+host. The QR pins the leaf certificate before any HTTP credential leaves
+Android. Verify code consumption, revoke active streams, and keep browser
+login credentials separate (ADR 0049).
+
 Build the native Android operator from the repository root with
 `android/gradlew -p android :app:assembleDebug` (SDK 35, JDK 17 or 21).
 Use a USB-targeted `adb -d` for field checks when network devices are
-also connected. Enter the host's link in the app. Keep credentials and
-drafts in process memory; suspend the stream in the background and
+also connected. Field-test LAN pairing over the phone's Wi-Fi. Keep manual
+Web credentials and drafts in memory. Encrypt the paired credential with
+Android Keystore. Suspend the stream in the background and
 resynchronize before enabling controls. See `android/README.md`.
 
 Run tests from the repository root:

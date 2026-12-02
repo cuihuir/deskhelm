@@ -10,9 +10,9 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 On `next`, the terminal / shared mobile operator milestone is implemented
 through T08. The published release is still v0.3.0. The native Android operator passed T09a on a USB-connected
-Pixel XL. The earlier wireless ADB check covered mobile Chrome. T09b is
-open for a real Tailscale connection and Wi-Fi to cellular handoff. The
-public relay and later providers depend on that field check.
+Pixel XL. T09c passed on the same phone over actual Wi-Fi with a terminal
+QR and a dedicated simulated Bridge session. The earlier wireless ADB
+check covered mobile Chrome. T09b (Tailscale Wi-Fi to cellular) is deferred.
 
 | Component | Where | State |
 |---|---|---|
@@ -54,7 +54,9 @@ so model dependencies never enter the root package.
 ADR 0048 delivers the mobile operator as an installed native app in
 `android/`. Its platform views consume the Web host's authenticated
 session events. Android accepts system-trusted HTTPS and explicit loopback
-HTTP for ADB. Closing the process requires entering the link again.
+HTTP for ADB. Manually entered Web links live in process memory. ADR 0049
+adds a separate pinned HTTPS listener and a Keystore-encrypted pairing
+that survives Android process restart.
 
 On a USB-connected Pixel XL (Android 10), the debug APK submitted a
 prompt, then approved `/usr/bin/true` on Codex 0.172.0. The command exited
@@ -63,15 +65,24 @@ recalled the approved command. A scripted host separately verified native
 questions, drafts across rotation/background, and a missing receipt across
 foreground reconnect with one dispatch. Identical text from a different
 command left the unknown notice in place; the late matching command ID
-cleared it. ADB was the transport. The public
-relay, pairing and Tailscale/cellular acceptance remain pending.
+cleared it. ADB was the transport in that Codex check.
+
+For T09c, the phone camera scanned a real Kitty terminal QR. The phone
+reached the dedicated listener over wlan0 with no ADB reverse mapping.
+A simulated prompt received a reply, cold start restored the same host and
+pending approval, and tapping Approve completed that turn. Revoking the
+live device disconnected the app. An incorrect pin failed the handshake
+with zero HTTP bytes received at the test peer. Forgetting cleared the
+local record. The isolated test pairing was retired. For normal use keep
+`deskhelm pair` and the desired session host running. Public relay and
+Tailscale/cellular acceptance remain pending.
 Build/install steps are in [android/README.md](android/README.md).
 A native event or retained projection is limited to 16 MiB.
 
 ## Mobile milestone
 
 - The [design and field record](docs/architecture/mobile-native-sessions.md#本轮验收记录--2026-12-02)
-  covers T01–T08, with steps and runtime versions. Continue at T09b.
+  covers T01–T08 and the native Android field records for T09a and T09c.
 - ADR 0047, `adapters/codex/` and `deskhelm_host/link.py` fence each
   confirmed native selection. A new selection receives a fresh Bridge key.
   The same live host reuses its key when the Bridge restarts. On Codex
@@ -113,6 +124,13 @@ A native event or retained projection is limited to 16 MiB.
   user's shell configuration at their request.
 
 ## Validation
+
+- LAN pairing: the 368 existing no-hardware tests and three additional LAN
+  checks passed. Android debug assembly and lint passed (three warnings,
+  including the reviewed pinned trust manager). Operator-only API access,
+  QR expiry/rotation/replay, single-winner redemption, persistent identity
+  and revocation were exercised. The physical Wi-Fi check used a simulated
+  host and the actual Android app.
 
 - 2026-12-02 working tree: 368 no-hardware tests in the voice-runtime
   environment, 73 Chrome browser checks, 11 JS modules parsed and

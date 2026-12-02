@@ -26,24 +26,42 @@ final class OperatorWire {
     static final class Endpoint {
         private final URI origin;
         private final String token;
+        private final LanHost lanHost;
 
         private Endpoint(URI origin, String token) {
             this.origin = origin;
             this.token = token;
+            lanHost = null;
+        }
+
+        Endpoint(PairedHost saved) {
+            origin = null;
+            token = saved.token;
+            lanHost = saved.host;
+        }
+
+        boolean isPaired() {
+            return lanHost != null;
         }
 
         HttpURLConnection open(String path, int readTimeoutMs) throws IOException {
             if (!path.equals("/api/events") && !path.equals("/api/control")) throw new IllegalArgumentException();
-            HttpURLConnection connection = (HttpURLConnection)
-                    origin.resolve(path).toURL().openConnection(Proxy.NO_PROXY);
-            connection.setInstanceFollowRedirects(false);
-            connection.setUseCaches(false);
-            connection.setConnectTimeout(5_000);
-            connection.setReadTimeout(readTimeoutMs);
+            HttpURLConnection connection = isPaired() ? lanHost.open(path, readTimeoutMs)
+                    : OperatorWire.open(origin, path, readTimeoutMs);
             connection.setRequestProperty("Authorization", "Bearer " + token);
-            connection.setRequestProperty("Connection", "close");
             return connection;
         }
+    }
+
+    static HttpURLConnection open(URI origin, String path, int readTimeoutMs) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection)
+                origin.resolve(path).toURL().openConnection(Proxy.NO_PROXY);
+        connection.setInstanceFollowRedirects(false);
+        connection.setUseCaches(false);
+        connection.setConnectTimeout(5_000);
+        connection.setReadTimeout(readTimeoutMs);
+        connection.setRequestProperty("Connection", "close");
+        return connection;
     }
 
     static Endpoint parseEntry(String link) {
@@ -92,17 +110,7 @@ final class OperatorWire {
         if (!hasMediaType(connection, "application/json")) return "request_lost";
         InputStream response = status == 200 ? connection.getInputStream() : connection.getErrorStream();
         if (response == null) return "request_lost";
-        JSONObject payload;
-        try (InputStream input = response) {
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            byte[] chunk = new byte[4096];
-            int size;
-            while ((size = input.read(chunk)) != -1) {
-                if (bytes.size() + size > 16 * 1024) throw new IOException();
-                bytes.write(chunk, 0, size);
-            }
-            payload = object(decode(bytes.toByteArray()));
-        }
+        JSONObject payload = readObject(response, 16 * 1024);
         if (status == 400 && "invalid_control_request".equals(payload.opt("error"))) {
             return "invalid_control_request";
         }
@@ -117,6 +125,23 @@ final class OperatorWire {
         boolean accepted = code.equals("focused") || code.equals("dispatched");
         if (!(accepted ? "accepted" : "rejected").equals(resultStatus)) return "request_lost";
         return (String) code;
+    }
+
+    static JSONObject readObject(InputStream response, int limit) throws IOException, JSONException {
+        try (InputStream input = response) {
+            return object(decode(readBytes(input, limit)));
+        }
+    }
+
+    static byte[] readBytes(InputStream input, int limit) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        byte[] chunk = new byte[Math.min(4096, limit)];
+        int size;
+        while ((size = input.read(chunk)) != -1) {
+            if (bytes.size() + size > limit) throw new IOException();
+            bytes.write(chunk, 0, size);
+        }
+        return bytes.toByteArray();
     }
 
     private static String decode(byte[] bytes) throws IOException {

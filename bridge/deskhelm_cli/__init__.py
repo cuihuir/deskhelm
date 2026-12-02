@@ -16,6 +16,7 @@ commands:
   codex       run the managed Codex TUI here as one session (--voice adds voice)
   agent       run Claude or Grok here as one session: deskhelm agent claude|grok
   web         serve the Bridge's web page (default http://127.0.0.1:8766)
+  pair        pair an Android phone over local Wi-Fi using a terminal QR code
   dashboard   watch and steer the sessions in this terminal
   settings    edit DeskHelm settings for a Bridge
   sessions    list the sessions and their pending approvals
@@ -64,6 +65,12 @@ def _dashboard(rest: list[str]) -> int:
     from deskhelm_dashboard.__main__ import main as dashboard_main
 
     return dashboard_main(rest)
+
+
+def _pair(rest: list[str]) -> int:
+    from .pair import main as pair_main
+
+    return pair_main(rest)
 
 
 def _settings(rest: list[str]) -> int:
@@ -129,6 +136,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "alpha": _codex,
     "agent": _agent,
     "web": _web,
+    "pair": _pair,
     "dashboard": _dashboard,
     "settings": _settings,
     "sessions": _client("sessions"),

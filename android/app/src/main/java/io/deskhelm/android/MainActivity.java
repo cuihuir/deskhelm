@@ -7,8 +7,11 @@ import static io.deskhelm.android.OperatorUi.first;
 import static io.deskhelm.android.OperatorUi.put;
 import static io.deskhelm.android.OperatorUi.string;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -26,7 +29,6 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -39,6 +41,8 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
     private static final int MAX_PROMPT_CHARS = 64 * 1024;
     private static final int MAX_LOCAL_DRAFTS = 64;
     private static final int MAX_UNKNOWN_PROMPTS = 64;
+    private static final int CAMERA_PERMISSION = 1;
+    private static final int QR_SCAN = 2;
     private static final int NO_LEARNING = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
     private static final String ID_SEPARATOR = "\u001f";
@@ -51,11 +55,18 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
     private boolean signIn;
     private boolean started;
     private boolean updatingPrompt;
+    private boolean enterPairCode;
+    private String scanNotice = "";
     private LinearLayout root;
     private TextView connection;
+    private Button scan;
+    private Button pastePairCode;
+    private Button openLink;
+    private LinearLayout manualEntry;
     private EditText link;
     private Button connect;
     private Button reconnect;
+    private Button forget;
     private Button connectionMenu;
     private LinearLayout sessionsPane;
     private LinearLayout sessionRows;
@@ -129,7 +140,7 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
 
     // Retain the stream and drafts through screen configuration changes in memory only.
     private static final class State implements OperatorClient.Listener {
-        final OperatorClient client = new OperatorClient(this);
+        final OperatorClient client;
         final Map<String, String> drafts = new LinkedHashMap<>();
         final Map<String, Map<String, TranscriptView.AnswerDraft>> questionDrafts = new HashMap<>();
         final Map<String, TranscriptView.Position> positions = new HashMap<>();
@@ -141,6 +152,10 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         MainActivity activity;
         String selected = "";
         boolean browsing = true;
+
+        State(Context context) {
+            client = new OperatorClient(context, this);
+        }
 
         @Override
         public void onState(OperatorClient.View view) {
@@ -159,7 +174,8 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
                     return liveTicket(session, entry.getKey()) == null;
                 });
                 if (view.ready) prune(view.snapshot);
-            } else if ("signed_out".equals(view.status) || "unauthorized".equals(view.status)) {
+            } else if ("signed_out".equals(view.status) || "unauthorized".equals(view.status)
+                    || "connection_untrusted".equals(view.status)) {
                 clearSessionData();
             }
             repaint();
@@ -258,7 +274,7 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Object retained = getLastNonConfigurationInstance();
-        model = retained instanceof State ? (State) retained : new State();
+        model = retained instanceof State ? (State) retained : new State(getApplicationContext());
         model.activity = this;
         ui = new OperatorUi(this);
         wide = getResources().getConfiguration().screenWidthDp >= 720;
@@ -268,6 +284,7 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
                 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        if (!(retained instanceof State)) model.client.restore();
         render();
     }
 
@@ -345,46 +362,98 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         canvas.addView(form, new LinearLayout.LayoutParams(ui.dp(width), WRAP));
         ui.add(form, ui.heading("DeskHelm", 32), 0);
         ui.add(form, ui.label("连接主机", 20, ui.text), 16);
-        ui.add(form, ui.label("粘贴 deskhelm web 打印的连接链接。", 15, ui.secondary), 6);
+        ui.add(form, ui.label("将手机和主机连到同一局域网，再扫描主机显示的配对二维码。", 15, ui.secondary), 6);
 
-        link = ui.editor("连接链接", 4096);
+        scan = ui.button("扫描配对二维码", true);
+        scan.setOnClickListener(view -> startScan());
+        ui.add(form, scan, 20);
+
+        connection = ui.label("", 14, ui.secondary);
+        connection.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.add(form, connection, 10);
+
+        reconnect = ui.button("重新连接", false);
+        reconnect.setOnClickListener(view -> {
+            scanNotice = "";
+            model.client.reconnect();
+        });
+        ui.add(form, reconnect, 8);
+        forget = ui.button("忘记主机", false);
+        forget.setOnClickListener(view -> {
+            scanNotice = "";
+            model.client.forget();
+        });
+        ui.add(form, forget, 8);
+
+        pastePairCode = ui.button("粘贴配对码", false);
+        pastePairCode.setOnClickListener(view -> openManualEntry(true));
+        ui.add(form, pastePairCode, 8);
+        openLink = ui.button("使用连接链接", false);
+        openLink.setOnClickListener(view -> openManualEntry(false));
+        ui.add(form, openLink, 8);
+
+        manualEntry = ui.column();
+        manualEntry.setVisibility(View.GONE);
+        link = ui.editor("", 4096);
         link.setSingleLine(true);
         link.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         link.setTransformationMethod(PasswordTransformationMethod.getInstance());
         link.setImeOptions(EditorInfo.IME_ACTION_GO | NO_LEARNING);
-        link.setContentDescription("连接链接");
         link.setOnEditorActionListener((field, action, event) -> {
             if (action != EditorInfo.IME_ACTION_GO) return false;
             startConnection();
             return true;
         });
         watch(link, this::renderSignIn);
-        ui.add(form, link, 18);
-
-        LinearLayout buttons = ui.row();
-        connect = ui.button("连接", true);
+        ui.add(manualEntry, link, 0);
+        connect = ui.button("连接", false);
         connect.setOnClickListener(view -> startConnection());
-        buttons.addView(connect, new LinearLayout.LayoutParams(0, WRAP, 1));
-        reconnect = ui.button("重连", false);
-        reconnect.setOnClickListener(view -> model.client.reconnect());
-        ui.action(buttons, reconnect, 8);
-        ui.add(form, buttons, 12);
-
-        connection = ui.label("", 14, ui.secondary);
-        connection.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        ui.add(form, connection, 10);
+        ui.add(manualEntry, connect, 8);
+        ui.add(form, manualEntry, 8);
     }
 
     private void renderSignIn() {
         if (!signIn || link == null) return;
         String status = status();
-        boolean connecting = "connecting".equals(status);
+        boolean connecting = "connecting".equals(status) || "restoring".equals(status)
+                || "pairing".equals(status) || "forgetting".equals(status);
+        boolean paired = model.view != null && model.view.paired;
+        ui.enable(scan, !connecting);
+        ui.enable(pastePairCode, !connecting);
+        ui.enable(openLink, !connecting);
+        ui.enable(reconnect, !connecting);
+        ui.enable(forget, !connecting);
+        ui.enable(link, !connecting);
         ui.enable(connect, !connecting && hasText(link.getText().toString()));
-        reconnect.setVisibility(model.view != null && model.view.reconnectable && !connecting
+        reconnect.setVisibility(model.view != null && model.view.reconnectable
                 ? View.VISIBLE : View.GONE);
-        String message = "signed_out".equals(status) ? "" : connectionText(status);
+        forget.setVisibility(paired ? View.VISIBLE : View.GONE);
+        String message = scanNotice;
+        if (message.isEmpty()) {
+            if (!"signed_out".equals(status)) message = connectionText(status, paired);
+            else if (paired) message = "已保存主机";
+        }
         setText(connection, message);
         connection.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void openManualEntry(boolean pairing) {
+        boolean open = manualEntry.getVisibility() == View.VISIBLE;
+        boolean close = open && enterPairCode == pairing;
+        enterPairCode = pairing;
+        link.getText().clear();
+        scanNotice = "";
+        manualEntry.setVisibility(close ? View.GONE : View.VISIBLE);
+        if (close) {
+            hideKeyboard();
+        } else {
+            String label = pairing ? "配对码" : "连接链接";
+            link.setHint(pairing ? "主机二维码中的配对码" : "deskhelm web 打印的连接链接");
+            link.setContentDescription(label);
+            connect.setText(pairing ? "配对" : "连接");
+            link.requestFocus();
+        }
+        renderSignIn();
     }
 
     private void startConnection() {
@@ -393,8 +462,59 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         if (!hasText(entry)) return;
         link.getText().clear();
         hideKeyboard();
-        model.clearSessionData();
-        model.client.connect(entry);
+        scanNotice = "";
+        if (enterPairCode) {
+            model.client.pair(entry);
+        } else {
+            model.clearSessionData();
+            model.client.connect(entry);
+        }
+    }
+
+    private void startScan() {
+        scanNotice = "";
+        link.getText().clear();
+        hideKeyboard();
+        if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            scanNotice = "相机不可用，请粘贴配对码。";
+            render();
+        } else if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            launchScanner();
+        } else {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PERMISSION);
+        }
+    }
+
+    private void launchScanner() {
+        startActivityForResult(new Intent(this, PairingScannerActivity.class), QR_SCAN);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != CAMERA_PERMISSION) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            launchScanner();
+        } else {
+            scanNotice = "未获得相机权限。你可以粘贴配对码，或在系统设置中允许使用相机。";
+            render();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != QR_SCAN) return;
+        if (result == RESULT_OK && data != null) {
+            String code = data.getStringExtra(PairingScannerActivity.PAIRING_CODE);
+            if (code != null) {
+                scanNotice = "";
+                model.client.pair(code);
+            }
+        } else if (result == PairingScannerActivity.CAMERA_UNAVAILABLE) {
+            scanNotice = "无法打开相机，请重试或粘贴配对码。";
+            render();
+        }
     }
 
     private void buildOperator() {
@@ -514,14 +634,14 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         sessionsPane.setVisibility(wide || !showConversation ? View.VISIBLE : View.GONE);
         conversation.setVisibility(wide || showConversation ? View.VISIBLE : View.GONE);
         String status = status();
-        String message = "connected".equals(status) ? ""
-                : connectionText(status);
+        boolean paired = model.view != null && model.view.paired;
+        String message = "connected".equals(status) ? "" : connectionText(status, paired);
         if (message.isEmpty() && "bridge_restarted".equals(string(snapshot, "notice"))) {
             message = "Bridge 已重启，之前的活动不会补上。";
         }
         setText(connection, message);
         connection.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
-        connectionMenu.setContentDescription("连接设置，" + connectionText(status));
+        connectionMenu.setContentDescription("连接设置，" + connectionText(status, paired));
         renderSessions(array(snapshot, "sessions"));
 
         String key = showConversation ? model.selected : "";
@@ -621,11 +741,15 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add(0, 1, 0, "重连").setEnabled(model.view != null && model.view.reconnectable);
         menu.getMenu().add(0, 2, 1, "断开连接");
+        if (model.view != null && model.view.paired) menu.getMenu().add(0, 3, 2, "忘记主机");
         menu.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 1) model.client.reconnect();
             else if (item.getItemId() == 2) {
                 hideKeyboard();
                 model.client.disconnect();
+            } else if (item.getItemId() == 3) {
+                hideKeyboard();
+                model.client.forget();
             }
             return true;
         });
@@ -801,14 +925,24 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         return version.isEmpty() ? project : project + " · " + version;
     }
 
-    private static String connectionText(String status) {
+    private static String connectionText(String status, boolean paired) {
         switch (status) {
             case "invalid_link": return "连接链接无效，请粘贴主机打印的完整链接。";
+            case "invalid_pairing": return "配对码无效，请扫描主机显示的二维码。";
+            case "restoring": return "正在读取已保存的主机…";
+            case "pairing": return "正在与主机配对…";
+            case "pairing_rejected": return "配对码已失效或已使用，请在主机上生成新的二维码。";
+            case "pairing_error": return "配对失败，请确认手机和主机在同一局域网后重试。";
+            case "pairing_storage_error": return "无法保存配对，请重试。";
+            case "pairing_untrusted": return "主机证书与配对码不符，请核对主机上当前显示的二维码。";
+            case "connection_untrusted": return "主机证书已变更，请核对主机后重新配对。";
+            case "forgetting": return "正在移除已保存的主机…";
             case "connecting": return "正在连接主机…";
             case "reconnecting": return "连接中断，正在重新同步…";
             case "connected": return "已连接";
             case "bridge_unavailable": return "Bridge 暂时不可用，正在等待同步。";
-            case "unauthorized": return "连接已失效，请使用主机当前的链接。";
+            case "unauthorized": return paired ? "主机已拒绝连接，请重新配对或检查连接链接。"
+                    : "连接已失效，请使用主机当前的链接。";
             case "connection_error": return "无法连接主机，请检查连接后重试。";
             default: return "已断开";
         }

@@ -11,7 +11,8 @@ other ways to act on a session.
 The Android app on `next` connects to the same sessions through native
 Android screens. On an Android 10 phone over USB, a prompt and a one-time
 approval reached Codex CLI 0.172.0. Its native terminal then resumed the
-same thread. The phone connects to the host's operator endpoint. Tailscale
+same thread. On local Wi-Fi, run `deskhelm pair` in a second terminal and
+scan its one-time QR code in the app. Tailscale
 and cellular handoff remain pending. The latest published Linux release is
 v0.3.0. [Build and connect the Android app](android/README.md) · [Field record](docs/architecture/mobile-native-sessions.md)
 

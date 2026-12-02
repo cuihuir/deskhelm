@@ -68,6 +68,7 @@ decided by Bridge approval id, so a reconnecting surface still sees them.
 
 ```bash
 deskhelm web [--port 8766] [--allow-remote]
+deskhelm pair [--host <LAN IPv4>] [--port 8767] [--socket PATH]
 deskhelm dashboard
 deskhelm settings
 deskhelm sessions
@@ -75,6 +76,11 @@ deskhelm focus --agent-id ID --session-id ID --project-id ID
 ```
 
 Every command takes `--socket` to name another Bridge.
+
+The Android app pairs with `deskhelm pair` on the LAN. Its terminal QR
+pins the TLS certificate and grants one device credential. The listener shares
+the operator projection with the page. Use Enter for a new code, `list` and
+`revoke <id>` to manage devices, and `q` to stop. [Android setup](../android/README.md)
 
 `deskhelm web` serves on `127.0.0.1:8766` by default and prints a `?token=` link once.
 Opening it sets an HttpOnly, SameSite=Strict cookie for 30 days and redirects
