@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import Future
 import hashlib
 import json
 from pathlib import Path
@@ -14,6 +15,7 @@ import unittest
 
 from deskhelm_codex_adapter import CodexTuiProxy, UnixWebSocketTransport
 from deskhelm_codex_adapter.app_server_transport import WEBSOCKET_GUID
+from deskhelm_codex_adapter.tui_permissions import CodexLaunchPermissions
 
 
 class _FakeUpstreamServer:
@@ -134,7 +136,7 @@ class CodexTuiProxyTests(unittest.TestCase):
         self.upstream.start()
         self.requests: Queue = Queue()
         self.resolved: Queue[str] = Queue()
-        self.resumed: Queue[str] = Queue()
+        self.resumed: Queue[str | None] = Queue()
         self.proxy = CodexTuiProxy(
             frontend_socket_path=root / "frontend.sock",
             upstream_socket_path=self.upstream.socket_path,
@@ -231,6 +233,115 @@ class CodexTuiProxyTests(unittest.TestCase):
 
         self.assertEqual(picker.receive_message(1), response)
         self.assertEqual(self.resumed.get(timeout=1), "thread-resumed")
+
+    def test_native_selection_requires_its_successful_response(self) -> None:
+        for request, result, selected in (
+            ({"method": "thread/resume", "params": {"threadId": "missing"}},
+             {"error": {"code": -32600}}, ""),
+            ({"method": "thread/resume", "params": {"threadId": "expected"}},
+             {"result": {"thread": {"id": "different"}}}, ""),
+            ({"method": "thread/start", "params": {}},
+             {"result": {"thread": {"id": "internal", "ephemeral": True}}}, ""),
+            ({"method": "thread/start", "params": {}},
+             {"result": {"thread": {"id": "new"}}}, "new"),
+        ):
+            request = {**request, "id": "selector"}
+            response = {**result, "id": request["id"]}
+            self.tui.send_message(request)
+            self.assertEqual(self.upstream.receive(), request)
+            self.upstream.send(response)
+            self.assertEqual(self.tui.receive_message(1), response)
+            if selected:
+                self.assertEqual(self.resumed.get(timeout=1), selected)
+            else:
+                self.assertTrue(self.resumed.empty())
+
+    def test_managed_start_applies_permissions_and_resume_preserves_compatible_permissions(self) -> None:
+        self.proxy.launch_permissions = CodexLaunchPermissions(Path("/workspace"), "read-only")
+        start = {"method": "thread/start", "id": 1, "params": {"model": "fixture", "sandbox": "danger-full-access"}}
+        self.tui.send_message(start)
+        self.assertEqual(self.upstream.receive(), {**start, "params": {
+            "model": "fixture", "permissions": ":read-only", "approvalPolicy": "on-request", "approvalsReviewer": "user",
+        }})
+        selected = {"thread": {"id": "thread-b"}, "cwd": "/workspace", "runtimeWorkspaceRoots": ["/workspace"],
+                    "sandbox": {"type": "readOnly", "networkAccess": False},
+                    "approvalPolicy": "on-request", "approvalsReviewer": "user", "activePermissionProfile": None}
+        self.upstream.send({"id": 1, "result": {**selected, "activePermissionProfile": {"id": ":read-only", "extends": None}}})
+        self.assertIn("result", self.tui.receive_message(1))
+        self.assertEqual(self.resumed.get(timeout=1), "thread-b")
+
+        resume = {"method": "thread/resume", "id": 2, "params": {"threadId": "thread-b", "excludeTurns": True}}
+        self.tui.send_message(resume)
+        self.assertEqual(self.upstream.receive(), resume)
+        response = {"id": 2, "result": selected}
+        self.upstream.send(response)
+        self.assertEqual(self.tui.receive_message(1), response)
+        self.assertEqual(self.resumed.get(timeout=1), "thread-b")
+
+    def test_managed_resume_refuses_a_different_policy_without_confirming_selection(self) -> None:
+        self.proxy.launch_permissions = CodexLaunchPermissions(Path("/workspace"), "workspace-write")
+        workspace = {"type": "workspaceWrite", "writableRoots": [], "networkAccess": False,
+                     "excludeTmpdirEnvVar": False, "excludeSlashTmp": False}
+        compatible = {"thread": {"id": "thread-b"}, "cwd": "/workspace", "runtimeWorkspaceRoots": ["/workspace"],
+                      "sandbox": workspace, "approvalPolicy": "on-request", "approvalsReviewer": "user",
+                      "activePermissionProfile": {"id": ":workspace", "extends": None}}
+        changes = (
+            {"thread": {"id": "unexpected"}}, {"cwd": "/other"},
+            {"runtimeWorkspaceRoots": ["/workspace", "/other"]}, {"activePermissionProfile": None},
+            {"sandbox": {**workspace, "writableRoots": ["/other"]}}, {"sandbox": {**workspace, "networkAccess": True}},
+            {"approvalPolicy": "never"}, {"approvalsReviewer": "autoReview"},
+        )
+        for request_id, change in enumerate(changes, 1):
+            with self.subTest(change=change):
+                resume = {"method": "thread/resume", "id": request_id, "params": {"threadId": "thread-b"}}
+                self.tui.send_message(resume)
+                self.assertEqual(self.upstream.receive(), resume)
+                self.upstream.send({"id": request_id, "result": {**compatible, **change}})
+                response = self.tui.receive_message(1)
+                self.assertEqual(response["id"], request_id)
+                self.assertIn("permissions do not match", response["error"]["message"])
+                self.assertTrue(self.resumed.empty())
+
+    def test_managed_resume_that_can_open_read_only_retires_the_current_selection(self) -> None:
+        self.proxy.launch_permissions = CodexLaunchPermissions(Path("/workspace"), "read-only")
+        cases = (
+            ("thread/resume", {"error": {"code": -32600, "message": "thread not found"}}, False),
+            ("thread/read", {"result": {"thread": {"id": "saved"}}}, False),
+            ("thread/resume", {
+                "error": {"code": -32600, "message": "thread saved already has an active writer"},
+            }, True),
+            ("thread/turns/list", {"result": {"data": [], "nextCursor": None}}, False),
+            ("thread/resume", {
+                "error": {"code": -32600, "message": "provider unavailable",
+                          "data": {"type": "modelProviderNotConfigured", "modelProvider": "fixture"}},
+            }, True),
+        )
+        for request_id, (method, payload, retires) in enumerate(cases, 1):
+            with self.subTest(method=method, request_id=request_id):
+                request = {"id": request_id, "method": method, "params": {"threadId": "saved"}}
+                response = {"id": request_id, **payload}
+                self.tui.send_message(request)
+                self.assertEqual(self.upstream.receive(), request)
+                self.upstream.send(response)
+                self.assertEqual(self.tui.receive_message(1), response)
+                if retires:
+                    self.assertIsNone(self.resumed.get(timeout=1))
+                else:
+                    self.assertTrue(self.resumed.empty())
+
+    def test_cancelled_remote_decision_leaves_the_original_tui_answerable(self) -> None:
+        approval = _approval("old-approval")
+        self.upstream.send(approval)
+        self.assertEqual(self.tui.receive_message(1), approval)
+        request = self.requests.get(timeout=1)
+        receipt = Future()
+        receipt.cancel()
+        self.proxy.resolve_approval(request.token, "accept", receipt=receipt)
+
+        keyboard = {"id": "old-approval", "result": {"decision": "decline"}}
+        self.tui.send_message(keyboard)
+        self.assertEqual(self.upstream.receive(), keyboard)
+        self.assertEqual(self.resolved.get(timeout=1), request.token)
 
     def test_permissions_approval_grants_exact_subset_for_one_turn(self) -> None:
         permissions = {

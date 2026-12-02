@@ -156,6 +156,14 @@ A client that saw `seq` from the same `instance_id` may send
 `"after": {"instance_id": "…", "seq": 12}` and receives only the missed
 deltas when the Bridge still holds them, otherwise a snapshot.
 
+A Bridge advertising `"subscribe_ack": true` in a client's `hello_ok`
+accepts `"confirm": true` on a subscription. It queues
+`{"type":"subscribed","stream":"interaction"}` (or `"console"`) after
+that subscription's complete initial replay. Clients request confirmation
+on their final subscription and enable controls after processing it. With
+an older Bridge, the interaction snapshot supplies the replay count, and a
+console-only client requests a fresh snapshot before enabling controls.
+
 A `SessionView` carries the key, `runtime`, `capabilities`, `lifecycle`
 (`active`, `disconnected`), `activity` (`starting`, `idle`, `working`,
 `waiting_approval`, `waiting_input`; a question that is not blocking reads

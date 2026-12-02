@@ -9,6 +9,7 @@ export function openStream(store) {
   window.addEventListener("pagehide", () => {
     leaving = true;
     source.close();
+    store.setStream("lost");
   });
   // A page restored from the back/forward cache needs its stream again.
   window.addEventListener("pageshow", (event) => {
@@ -18,6 +19,7 @@ export function openStream(store) {
     }
   });
   store.on("gap", () => {
+    store.setStream("lost");
     source.close();
     start();
   });
@@ -33,34 +35,40 @@ export function openStream(store) {
   };
 
   function start() {
-    source = new EventSource("/api/events");
-    source.addEventListener("snapshot", read((payload) => {
+    const opened = new EventSource("/api/events");
+    source = opened;
+    const active = () => !leaving && opened === source;
+    opened.addEventListener("snapshot", read((payload) => {
+      if (!active()) return;
       delay = 1000;
       setWords(payload.words);
-      store.applySnapshot(payload);
-      store.setStream("open");
+      if (store.applySnapshot(payload)) store.setStream("open");
     }));
-    source.addEventListener("sessions", read(store.applySessions));
-    source.addEventListener("patch", read(store.applyPatch));
-    source.addEventListener("error", () => {
-      if (leaving) return;
+    opened.addEventListener("sessions", read((payload) => {
+      if (active()) store.applySessions(payload);
+    }));
+    opened.addEventListener("patch", read((payload) => {
+      if (active()) store.applyPatch(payload);
+    }));
+    opened.addEventListener("error", () => {
+      if (!active()) return;
       store.setStream("lost");
       // EventSource retries a dropped stream itself, but not a refused one.
-      if (source.readyState === EventSource.CLOSED) refused();
+      if (opened.readyState === EventSource.CLOSED) refused(active);
     });
   }
 
-  async function refused() {
+  async function refused(active) {
     try {
       const response = await fetch("/api/ping", { cache: "no-store" });
-      if (response.status === 401) {
+      if (response.status === 401 && active()) {
         store.setStream("signed_out");
         return;
       }
     } catch (error) {
       // The web process is gone; keep trying.
     }
-    setTimeout(start, delay);
+    setTimeout(() => { if (active()) start(); }, delay);
     delay = Math.min(delay * 2, 30000);
   }
 
@@ -77,13 +85,18 @@ export async function control(body) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
     });
-    const payload = await response.json().catch(() => ({}));
-    return { ok: response.ok, payload };
+    const payload = await response.json();
+    if (payload && (response.ok ? payload.command_id === body.command_id && typeof payload.code === "string"
+                               : typeof payload.error === "string")) {
+      return { ok: response.ok, payload };
+    }
   } catch (error) {
-    // The server may have acted before the response was lost.
-    return { ok: false, payload: { error: "request_lost" } };
+    // A connection, timeout, or invalid reply can all lose the receipt.
   }
+  // The server may have acted before the response was lost.
+  return { ok: false, payload: { error: "request_lost" } };
 }
 
 export async function catalog(session) {

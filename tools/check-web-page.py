@@ -8,8 +8,9 @@ From the repository root:
 It starts an in-process Bridge, three session hosts whose vendor is this
 script, and the real web surface, then checks what the page shows and sends:
 Markdown replies, tool rows, approvals, prompt outcomes, streaming, interrupt,
-focus, session switching, and the theme. No agent, model, or network is
-needed; Playwright drives the given Chrome and downloads no browser.
+focus, session switching, and the theme. A touch-enabled browser also
+exercises the shared session and reconnects. No agent, model, or external
+network is needed; Playwright drives the given Chrome and downloads no browser.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ from deskhelm_protocol import (
     SessionKey,
 )
 from deskhelm_web import WebSurface
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, Route, sync_playwright
 
 TOKEN = "check-web-page-token-0123456789"
 CODEX = SessionKey("codex", "local-3f2a9c", "deskhelm")
@@ -70,6 +71,21 @@ def parse(text):
 | Case | Result |
 |---|---|
 | empty | `ValueError` |
+"""
+WATCH_STREAM = """
+  window.EventSource = class extends EventSource {
+    constructor(url) {
+      super(url);
+      window.checkStream = this;
+      for (const type of ['snapshot', 'sessions', 'patch']) {
+        this.addEventListener(type, event => {
+          const payload = JSON.parse(event.data);
+          this.lastRevision = payload.rev;
+          if (type === 'snapshot') this.snapshot = payload;
+        });
+      }
+    }
+  };
 """
 
 
@@ -166,7 +182,261 @@ def pending(page: Page, text: str):
     return page.locator(".tail .msg.user", has_text=text)
 
 
-def run(page: Page, drivers: dict[str, ScriptedDriver], check: Check, shots: Path | None, restart_bridge) -> None:
+def select_session(page: Page, name: str) -> None:
+    drawer = page.locator(".topbar button.only-narrow")
+    if drawer.is_visible():
+        drawer.click()
+    page.locator("#session-list .session", has_text=name).click()
+    page.locator("#topbar h1", has_text=name).wait_for(timeout=5000)
+
+
+def shared_session(desktop: Page, mobile: Page, driver: ScriptedDriver, check: Check, shots: Path | None) -> None:
+    select_session(desktop, "Codex")
+    select_session(mobile, "Codex")
+    desktop.fill("#prompt", "desktop draft")
+    mobile.fill("#prompt", "mobile draft")
+    select_session(mobile, "Claude")
+    check("a session does not inherit another session's draft", mobile.input_value("#prompt") == "")
+    mobile.fill("#prompt", "Claude draft")
+    back = desktop.locator("#topbar h1").text_content()
+    check("browsing elsewhere leaves the desktop session and voice focus alone",
+          back == "Codex" and desktop.locator("#topbar .button.ghost.is-on").count() == 1)
+    select_session(mobile, "Codex")
+    check("both browsers recover their own session drafts",
+          mobile.input_value("#prompt") == "mobile draft" and desktop.input_value("#prompt") == "desktop draft")
+    mobile.locator("#prompt").dispatch_event("keydown", {"key": "Enter", "isComposing": True})
+    check("an IME Enter keeps the mobile draft unsent",
+          mobile.input_value("#prompt") == "mobile draft" and pending(mobile, "mobile draft").count() == 0)
+
+    driver.emit(FactKind.MESSAGE, {"message_ref": "mobile-code", "role": "assistant", "phase": "complete"},
+                {"text": "```text\n" + "code " * 240 + "\n```"})
+    diff = "\n".join(["@@ -1 +1 @@", "-" + "a" * 1200, "+" + "b" * 1200] + [" added line"] * 40)
+    driver.emit(FactKind.TOOL, {"tool_ref": "mobile-diff", "label": "file_change", "phase": "start"},
+                {"text": "responsive.txt"})
+    driver.emit(FactKind.TOOL, {"tool_ref": "mobile-diff", "label": "file_change", "phase": "output",
+                               "stream": "stdout"}, {"text": diff})
+    driver.emit(FactKind.TOOL, {"tool_ref": "mobile-diff", "label": "file_change", "phase": "complete",
+                               "status": "completed"}, {})
+    emit_ticket(driver, "shared-question", "Which finish?", "input")
+    emit_ticket(driver, "shared-approval", "Shared approval", "approval")
+    question = ".question-card.is-live"
+    approval = ".approval.is-live"
+    desktop.locator(question).wait_for(timeout=5000)
+    mobile.locator(approval).wait_for(timeout=5000)
+    desktop.fill(f"{question} .answer-input", "matte")
+    mobile.fill(f"{question} .answer-input", "gloss")
+    mobile.locator(".tool", has_text="responsive.txt").locator(".tool-head").tap()
+    check("long code and diff scroll within their own width", mobile.evaluate("""() => {
+      const blocks = [...document.querySelectorAll('.code pre, pre.diff')].slice(-2);
+      return blocks.length === 2 &&
+        blocks.every(block => block.scrollWidth > block.clientWidth) &&
+        document.documentElement.scrollWidth === document.documentElement.clientWidth &&
+        document.querySelector('#scroller').scrollWidth === document.querySelector('#scroller').clientWidth;
+    }"""))
+    diff_block = mobile.locator("pre.diff")
+    diff_block.scroll_into_view_if_needed()
+    box = diff_block.bounding_box()
+    touch = mobile.context.new_cdp_session(mobile)
+    for kind, fraction in (("touchStart", 0.8), ("touchMove", 0.6), ("touchMove", 0.4), ("touchMove", 0.2), ("touchEnd", 0)):
+        points = [{"x": box["x"] + box["width"] * fraction, "y": box["y"] + 30}] if fraction else []
+        touch.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+    mobile.wait_for_function("document.querySelector('pre.diff').scrollLeft > 0", timeout=5000)
+    touch.detach()
+    check("a touch drag keeps the diff color and scroll inside its pane", mobile.evaluate("""() => {
+      const diff = document.querySelector('pre.diff');
+      const added = diff.querySelector('.add');
+      return window.scrollX === 0 && added.offsetWidth >= diff.scrollLeft + diff.clientWidth;
+    }"""))
+    if shots:
+        mobile.screenshot(path=str(shots / "mobile-diff.png"))
+    desktop.set_viewport_size({"width": 740, "height": 600})
+    mobile.set_viewport_size({"width": 780, "height": 390})
+    check("desktop narrowing and phone rotation preserve the session, drafts, and open cards",
+          all(page.locator("#topbar h1").text_content() == "Codex" and page.locator(approval).count() == 1
+              for page in (desktop, mobile))
+          and desktop.input_value("#prompt") == "desktop draft"
+          and desktop.input_value(f"{question} .answer-input") == "matte"
+          and mobile.input_value("#prompt") == "mobile draft"
+          and mobile.input_value(f"{question} .answer-input") == "gloss")
+    desktop.locator(".topbar button.only-narrow").click()
+    desktop.locator("#scrim").wait_for(timeout=5000)
+    desktop.set_viewport_size({"width": 980, "height": 600})
+    check("widening with the drawer open keeps the desktop composer reachable",
+          desktop.locator("#scrim").is_hidden())
+
+    mobile.locator("#scroller").evaluate("(node) => { node.scrollTop = 0; }")
+    select_session(mobile, "Claude")
+    check("returning to a second session restores its own draft", mobile.input_value("#prompt") == "Claude draft")
+    select_session(mobile, "Codex")
+    check("returning to a session restores its reading position and expanded diff",
+          mobile.locator("#scroller").evaluate("(node) => node.scrollTop") == 0 and mobile.locator(".tool pre.diff").count() == 1)
+
+    # Emulate the reduced content viewport of a landscape phone with its keyboard open.
+    prompt = "mobile prompt\n" * 20
+    mobile.fill("#prompt", prompt)
+    mobile.set_viewport_size({"width": 780, "height": 230})
+    check("a long draft leaves the send button reachable in a keyboard-sized viewport", mobile.evaluate("""() => {
+      const button = document.querySelector('.send').getBoundingClientRect();
+      const field = document.activeElement;
+      return field.id === 'prompt' && button.bottom <= window.visualViewport.height &&
+        document.querySelector('.jump').getClientRects().length === 0;
+    }"""))
+    if shots:
+        mobile.screenshot(path=str(shots / "mobile-keyboard-viewport.png"))
+    mobile.locator(".send").tap(timeout=5000)
+    sent = driver.take(EffectKind.SUBMIT)
+    user_message(driver, sent["command_id"], prompt)
+    for page in (mobile, desktop):
+        page.locator(".items .msg.user", has_text="mobile prompt").wait_for(timeout=5000)
+    check("a prompt tapped on the phone appears once on both browsers",
+          all(page.locator(".msg.user", has_text="mobile prompt").count() == 1 for page in (mobile, desktop)))
+    mobile.set_viewport_size({"width": 390, "height": 780})
+    desktop.set_viewport_size({"width": 1280, "height": 860})
+    desktop.locator(f"{question} button[type=submit]").click()
+    answer = driver.take(EffectKind.ANSWER)
+    for page in (mobile, desktop):
+        page.locator(".question-answer", has_text="matte").wait_for(timeout=5000)
+    check("the desktop answer replaces both question drafts with the shared result",
+          answer["answers"] == {"0": ["matte"]} and all(page.locator(question).count() == 0 for page in (mobile, desktop)))
+
+    posts = []
+    for page in (desktop, mobile):
+        page.on("request", lambda request: posts.append(request.post_data_json)
+                if request.url.endswith("/api/control") else None)
+    # Schedule both opposing decisions before either browser receives a result.
+    at = desktop.evaluate("Date.now() + 500")
+    for page, button in ((desktop, ".primary"), (mobile, ".button:not(.primary)")):
+        page.evaluate("""([at, selector]) => {
+          const button = document.querySelector('.approval.is-live ' + selector);
+          setTimeout(() => button.click(), at - Date.now());
+        }""", [at, button])
+    decision = driver.take(EffectKind.RESPOND)
+    result = "已批准" if decision["decision"] == "approve" else "已拒绝"
+    for page in (desktop, mobile):
+        page.locator(".approval", has_text="Shared approval").locator(".approval-state", has_text=result).wait_for(timeout=5000)
+    check("two simultaneous decisions reach one vendor request and show the same outcome",
+          len(posts) == 2 and driver.performed.empty()
+          and all(page.locator(approval).count() == 0 for page in (desktop, mobile)))
+    desktop.fill("#prompt", "")
+
+
+def emit_ticket(driver: ScriptedDriver, ref: str, title: str, kind: str) -> None:
+    meta = {"provider_ref": ref, "kind": kind, "summary": title,
+            "expires_at": int(time.time() * 1000) + 120_000, "answerable": True}
+    content: dict = {"detail": title}
+    if kind == "input":
+        meta["blocking"] = False
+        content["questions"] = [{"id": "0", "title": title, "options": [], "other": True}]
+    driver.emit(FactKind.REQUEST_OPENED, meta, content)
+
+
+def reconnect_page(desktop: Page, mobile: Page, driver: ScriptedDriver, check: Check) -> None:
+    posts: list[dict] = []
+    mobile.on("request", lambda request: posts.append(request.post_data_json)
+              if request.url.endswith("/api/control") else None)
+    emit_ticket(driver, "gap-approval", "Approval across reconnect", "approval")
+    emit_ticket(driver, "gap-question", "Question across reconnect", "input")
+    approve = mobile.locator(".approval.is-live .primary")
+    answer = mobile.locator(".question-card.is-live button[type=submit]")
+    question_input = ".question-card.is-live .answer-input"
+    approve.wait_for(timeout=5000)
+    old_approval = approve.element_handle()
+    mobile.fill(question_input, "answer draft")
+    mobile.fill("#prompt", "prompt draft")
+
+    # Hold the next real SSE request so the page stays between streams.
+    held: list[Route] = []
+    mobile.route("**/api/events", lambda route: held.append(route))
+    old_stream = mobile.evaluate_handle("window.checkStream")
+    old_stream.evaluate("""(stream) => stream.dispatchEvent(new MessageEvent('patch', {
+      data: JSON.stringify({ rev: stream.lastRevision + 2 })
+    }))""")
+    mobile.locator("#banner", has_text="正在重连").wait_for(timeout=5000)
+    old_stream.evaluate("""(stream) => stream.dispatchEvent(new MessageEvent('snapshot', {
+      data: JSON.stringify(stream.snapshot)
+    }))""")
+    mobile.locator("#composer").evaluate("(form) => form.requestSubmit()")
+    old_approval.evaluate("(button) => button.click()")
+    check("a revision gap stops all mutations until the new snapshot",
+          not posts and approve.is_disabled() and answer.is_disabled()
+          and mobile.locator("#topbar .button.ghost").is_disabled() and mobile.locator(".send").is_disabled())
+    desktop.locator(".approval.is-live .primary").click()
+    driver.take(EffectKind.RESPOND)
+    desktop.locator(".approval", has_text="Approval across reconnect").locator(".approval-state", has_text="已批准").wait_for(timeout=5000)
+    held.pop().continue_()
+    mobile.unroute("**/api/events")
+    mobile.locator(".approval", has_text="Approval across reconnect").locator(".approval-state", has_text="已批准").wait_for(timeout=5000)
+    old_approval.evaluate("(button) => button.click()")
+    check("the snapshot restores draft controls and invalidates a stale button",
+          not posts and mobile.locator(".send").is_enabled() and answer.is_enabled()
+          and mobile.input_value("#prompt") == "prompt draft" and mobile.input_value(question_input) == "answer draft")
+
+    mobile.context.set_offline(True)
+    mobile.evaluate("""() => {
+      window.checkStream.close();
+      window.checkStream.dispatchEvent(new Event('error'));
+    }""")
+    mobile.locator("#banner", has_text="正在重连").wait_for(timeout=5000)
+    mobile.locator("#composer").evaluate("(form) => form.requestSubmit()")
+    check("going offline before submitting keeps the draft unsent",
+          not posts and mobile.locator(".send").is_disabled() and mobile.input_value("#prompt") == "prompt draft")
+    dot = mobile.locator("#topbar .pill .dot")
+    offline_label = mobile.locator("#topbar .pill").inner_text()
+    offline_dot_count = dot.count()
+    mobile.context.set_offline(False)
+    mobile.locator(".send:not([disabled])").wait_for(timeout=5000)
+    check("cached activity keeps its label and regains its indicator only after sync",
+          bool(offline_label) and offline_dot_count == 0 and dot.is_visible())
+
+    def lose_response(route: Route) -> None:
+        # The actual HTTP server and Bridge handle the POST, but the browser gets no receipt.
+        route.fetch().dispose()
+        route.abort()
+
+    mobile.route("**/api/control", lose_response)
+    mobile.locator(".send").tap()
+    sent = driver.take(EffectKind.SUBMIT)
+    pending(mobile, "prompt draft").locator(".msg-state", has_text="结果未知").wait_for(timeout=5000)
+    answer.tap()
+    answered = driver.take(EffectKind.ANSWER)
+    mobile.locator(".composer-notice").wait_for(timeout=5000)
+    mobile.locator(".question-answer", has_text="answer draft").wait_for(timeout=5000)
+    mobile.locator(".composer-notice button").click()
+    emit_ticket(driver, "lost-approval", "Approval without a receipt", "approval")
+    mobile.locator(".approval.is-live .primary").tap()
+    approved = driver.take(EffectKind.RESPOND)
+    mobile.locator(".composer-notice").wait_for(timeout=5000)
+    mobile.locator(".approval", has_text="Approval without a receipt").locator(".approval-state", has_text="已批准").wait_for(timeout=5000)
+    mobile.unroute("**/api/control")
+    mobile.evaluate("""() => window.checkStream.dispatchEvent(new MessageEvent('patch', {
+      data: JSON.stringify({ rev: window.checkStream.lastRevision + 2 })
+    }))""")
+    mobile.locator("#prompt:not([disabled])").wait_for(timeout=5000)
+    check("after lost receipts the page reconnects without resending prompts, answers, or approvals",
+          [post["kind"] for post in posts] == ["submit_prompt", "answer", "approve"]
+          and answered["answers"] == {"0": ["answer draft"]} and approved["provider_ref"] == "lost-approval"
+          and not mobile.locator(".composer-notice").is_hidden() and pending(mobile, "prompt draft").count() == 1)
+    mobile.fill("#prompt", "prompt draft")
+    mobile.locator(".send").tap()
+    retry = driver.take(EffectKind.SUBMIT)
+    pending(mobile, "prompt draft").locator(".msg-state", has_text="已发送").wait_for(timeout=5000)
+    driver.emit(FactKind.MESSAGE, {"message_ref": "same-text-in-terminal", "role": "user", "phase": "complete"},
+                {"text": "prompt draft"})
+    mobile.locator(".items .msg.user", has_text="prompt draft").wait_for(timeout=5000)
+    check("a terminal message with the same text settles neither submission",
+          pending(mobile, "prompt draft").count() == 2 and pending(mobile, "prompt draft").locator(".msg-state", has_text="结果未知").count() == 1)
+    user_message(driver, retry["command_id"], "prompt draft")
+    pending(mobile, "prompt draft").locator(".msg-state", has_text="已发送").wait_for(state="detached", timeout=5000)
+    check("a retry's correlated message leaves the original receipt unknown",
+          retry["command_id"] != sent["command_id"] and pending(mobile, "prompt draft").count() == 1
+          and "结果未知" in pending(mobile, "prompt draft").locator(".msg-state").text_content())
+    user_message(driver, sent["command_id"], "prompt draft")
+    pending(mobile, "prompt draft").wait_for(state="detached", timeout=5000)
+    check("a late correlated user message resolves the unknown prompt",
+          mobile.locator(".items .msg.user", has_text="prompt draft").count() == 3)
+
+
+def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Check, shots: Path | None, restart_bridge) -> None:
     codex, claude = drivers["codex"], drivers["claude"]
     page.locator("#session-list .session", has_text="Codex").click()
     page.locator("#prompt:not([disabled])").wait_for(timeout=10_000)
@@ -249,14 +519,6 @@ def run(page: Page, drivers: dict[str, ScriptedDriver], check: Check, shots: Pat
     pending(page, "first prompt").wait_for(state="detached", timeout=5000)
     check("a sent prompt settles into one user message by command id",
           page.locator(".items .msg.user", has_text="first prompt").count() == 1)
-    send(page, "echoed under another id")
-    codex.take(EffectKind.SUBMIT)
-    pending(page, "echoed under another id").wait_for(timeout=5000)
-    codex.emit(FactKind.MESSAGE, {"message_ref": "vendor-1", "role": "user", "phase": "complete"},
-               {"text": "echoed under another id"})
-    pending(page, "echoed under another id").wait_for(state="detached", timeout=5000)
-    check("a prompt the vendor echoes under its own id settles by its text",
-          page.locator(".items .msg.user", has_text="echoed under another id").count() == 1)
     codex.silent = True
     send(page, "maybe arrived")
     pending(page, "maybe arrived").locator(".msg-state", has_text="结果未知").wait_for(timeout=12_000)
@@ -414,12 +676,20 @@ def run(page: Page, drivers: dict[str, ScriptedDriver], check: Check, shots: Pat
     page.locator("#topbar h1", has_text="Claude").wait_for(timeout=5000)
     check("the theme choice persists", page.locator("html").get_attribute("data-theme") != before)
 
+    shared_session(page, mobile, codex, check, shots)
+    reconnect_page(page, mobile, codex, check)
+
     # A Bridge restart rebuilds an open approval, which the Bridge announces again.
     page.locator("#session-list .session", has_text="Codex").click()
     request = {"provider_ref": "r2", "kind": "approval", "summary": "Edit config",
                "expires_at": int(time.time() * 1000) + 120_000, "answerable": True}
     codex.emit(FactKind.REQUEST_OPENED, request, {"detail": "config.toml"})
     page.locator(".items .approval.is-live", has_text="Edit config").wait_for(timeout=5000)
+    prior_approval = page.locator(".items .approval.is-live .button.primary").element_handle()
+    restart_posts = []
+    page.on("request", lambda request: restart_posts.append(request.post_data_json)
+            if request.url.endswith("/api/control") else None)
+    mobile.fill("#prompt", "draft across Bridge restart")
     codex.open_requests = (OpenRequest.from_dict({**request, "detail": "config.toml"}),)
     restart_bridge()
     # The old card stays until the page learns of the new Bridge; then the
@@ -434,6 +704,11 @@ def run(page: Page, drivers: dict[str, ScriptedDriver], check: Check, shots: Pat
     check("the chosen session is shown again after the restart", page.locator("#topbar h1").text_content() == "Codex")
     check("a restart marks no session as having new activity", page.locator("#session-list .unseen:not([hidden])").count() == 0)
     check("an approval rebuilt after a Bridge restart can still be answered", rebuilt.count() == 1)
+    prior_approval.evaluate("(button) => button.click()")
+    mobile.locator("#banner", has_text="Bridge 已重启").wait_for(timeout=5000)
+    mobile.locator("#prompt:not([disabled])").wait_for(timeout=5000)
+    check("the old ticket cannot submit and the same mobile session keeps its unsent draft",
+          not restart_posts and mobile.input_value("#prompt") == "draft across Bridge restart")
     answer.click()
     decision = codex.take(EffectKind.RESPOND)
     check("the rebuilt approval reaches the vendor request", (decision["provider_ref"], decision["decision"]) == ("r2", "approve"))
@@ -483,12 +758,15 @@ def main() -> int:
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(executable_path=args.chrome, headless=True)
                 page = browser.new_page(viewport={"width": 1280, "height": 860})
+                mobile = browser.new_page(**playwright.devices["Pixel 7"])
+                mobile.add_init_script(WATCH_STREAM)
                 errors: list[str] = []
-                page.on("pageerror", lambda error: errors.append(str(error)))
-                page.on("console", lambda message: message.type == "error" and errors.append(message.text))
-                page.goto(f"http://127.0.0.1:{web.port}/?token={TOKEN}")
+                for view in (page, mobile):
+                    view.on("pageerror", lambda error: errors.append(str(error)))
+                    view.on("console", lambda message: message.type == "error" and errors.append(message.text))
+                    view.goto(f"http://127.0.0.1:{web.port}/?token={TOKEN}")
                 try:
-                    run(page, drivers, check, args.screenshots, restart_bridge)
+                    run(page, mobile, drivers, check, args.screenshots, restart_bridge)
                 finally:
                     if args.screenshots:
                         page.screenshot(path=str(args.screenshots / "last.png"))

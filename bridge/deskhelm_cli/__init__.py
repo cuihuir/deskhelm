@@ -15,8 +15,9 @@ USAGE = """usage: deskhelm <command> [options]
 commands:
   codex       run the managed Codex TUI here as one session (--voice adds voice)
   agent       run Claude or Grok here as one session: deskhelm agent claude|grok
-  web         serve the page for the Bridge on http://127.0.0.1:8766
+  web         serve the Bridge's web page (default http://127.0.0.1:8766)
   dashboard   watch and steer the sessions in this terminal
+  settings    edit DeskHelm settings for a Bridge
   sessions    list the sessions and their pending approvals
   focus       set the session that voice speaks to
   voice       attach local voice to the running Bridge
@@ -63,6 +64,12 @@ def _dashboard(rest: list[str]) -> int:
     from deskhelm_dashboard.__main__ import main as dashboard_main
 
     return dashboard_main(rest)
+
+
+def _settings(rest: list[str]) -> int:
+    from .settings import main as settings_main
+
+    return settings_main(rest)
 
 
 def _client(command: str) -> Callable[[list[str]], int]:
@@ -123,6 +130,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "agent": _agent,
     "web": _web,
     "dashboard": _dashboard,
+    "settings": _settings,
     "sessions": _client("sessions"),
     "focus": _client("focus"),
     "voice": _voice,

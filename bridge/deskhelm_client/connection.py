@@ -211,12 +211,14 @@ class BridgeClient:
                 return "client_busy", None
             self._calls[call_id] = call
         try:
+            encoded = encode_frame(frame)
             with self._write_lock:
-                sock.sendall(encode_frame(frame))
-        except (OSError, WireError):
+                sock.sendall(encoded)
+        except (OSError, WireError) as error:
             with self._lock:
                 self._calls.pop(call_id, None)
-            return "bridge_unavailable", None
+            # sendall cannot say how much reached the Bridge.
+            return ("connection_lost" if isinstance(error, OSError) else "invalid_command"), None
         if not call.done.wait(timeout):
             with self._lock:
                 self._calls.pop(call_id, None)
@@ -271,26 +273,52 @@ class BridgeClient:
             ok = next((index for index, frame in enumerate(frames) if frame.get("type") == "hello_ok"), None)
             if ok is not None:
                 instance, pending = str(frames[ok].get("instance_id") or ""), frames[ok + 1 :]
+                confirm = frames[ok].get("subscribe_ack") is True
                 break
         with self._lock:
             state = self._state
         resume = bool(state.instance_id) and state.instance_id == instance
         subscribe: dict[str, Any] = {"type": "subscribe", "stream": "console"}
-        if resume:
+        if resume and (confirm or self.interaction):
             # The same Bridge is still running: it sends only the deltas this
             # client missed, or a snapshot when it no longer holds them.
             subscribe["after"] = {"instance_id": state.instance_id, "seq": state.seq}
         frames_out = [subscribe]
         if self.interaction:
             frames_out.append({"type": "subscribe", "stream": "interaction"})
+        if confirm:
+            frames_out[-1]["confirm"] = True
         with self._write_lock:
             for frame in frames_out:
                 sock.sendall(encode_frame(frame))
+        # The Bridge serializes subscriptions and their replay. Keep commands
+        # closed until the last requested stream has caught up.
+        synced = False
+        remaining: int | None = None
+        deadline = time.monotonic() + self.io_timeout
+        while not synced:
+            if not pending:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("subscription did not complete")
+                sock.settimeout(left)
+                pending = decoder.feed(_recv(sock))
+            for frame in pending:
+                self._dispatch(frame)
+                if confirm:
+                    if frame.get("type") == "subscribed" and frame.get("stream") == frames_out[-1]["stream"]:
+                        synced = True
+                elif frame.get("type") == "snapshot" and frame.get("stream") == frames_out[-1]["stream"]:
+                    # Older Bridges already announce the size of an interaction
+                    # replay. For console-only clients, request a fresh snapshot.
+                    remaining = int(frame.get("events", 0))
+                    synced = remaining == 0
+                elif remaining and frame.get("type") == "interaction" and frame.get("replay"):
+                    remaining -= 1
+                    synced = remaining == 0
+            pending = []
         sock.settimeout(None)
-        for frame in pending:
-            self._dispatch(frame)
-        if resume:
-            self._mark_ready()
+        self._mark_ready(sock)
 
     def _serve(self, sock: socket.socket, decoder: FrameDecoder) -> None:
         while not self._stop.is_set():
@@ -342,7 +370,6 @@ class BridgeClient:
             restarted = bool(self._last_instance) and self._last_instance != state.instance_id
             self._last_instance = state.instance_id
         self._notify(ConsoleChange(state, previous, reset=True, restarted=restarted))
-        self._mark_ready()
 
     def _console_delta(self, frame: dict[str, Any]) -> None:
         seq = frame.get("seq")
@@ -393,12 +420,13 @@ class BridgeClient:
         if callback is not None:
             _quietly(callback, change)
 
-    def _mark_ready(self) -> None:
-        if not self._ready.is_set():
+    def _mark_ready(self, sock: socket.socket) -> None:
+        with self._lock:
+            if self._sock is not sock or self._stop.is_set():
+                return
             self._ready.set()
-            callback = self._on_connection
-            if callback is not None:
-                _quietly(callback, True)
+        if self._on_connection is not None:
+            _quietly(self._on_connection, True)
 
     def _drop(self) -> None:
         with self._lock:

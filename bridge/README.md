@@ -69,13 +69,14 @@ decided by Bridge approval id, so a reconnecting surface still sees them.
 ```bash
 deskhelm web [--port 8766] [--allow-remote]
 deskhelm dashboard
+deskhelm settings
 deskhelm sessions
 deskhelm focus --agent-id ID --session-id ID --project-id ID
 ```
 
 Every command takes `--socket` to name another Bridge.
 
-`deskhelm web` serves on `127.0.0.1:8766` and prints a `?token=` link once.
+`deskhelm web` serves on `127.0.0.1:8766` by default and prints a `?token=` link once.
 Opening it sets an HttpOnly, SameSite=Strict cookie for 30 days and redirects
 to a token-free address. The token lives with mode 0600 in the runtime
 directory. A loopback bind accepts only `127.0.0.1` and `localhost` Host
@@ -103,6 +104,45 @@ checks it in Chrome.
 The dashboard uses `j`/`k` to move, `f` to focus, `i` to interrupt, `a`/`r`
 to approve or reject, and `q` to quit. Focus decides which session voice
 speaks to.
+
+## Terminal settings and shortcuts
+
+`deskhelm settings [--socket PATH]` edits the default web port for the selected
+Bridge. Enter `e` to edit, `s` to save, and `q` to leave and discard any unsaved
+edit. Ports are `1`–`65535`, and `0` lets the OS allocate a port. A saved port
+takes effect at the next `deskhelm web` launch for that socket. An explicit
+`deskhelm web --port PORT` overrides it for one launch. Preferences live under
+`${XDG_CONFIG_HOME:-$HOME/.config}/deskhelm/bridges/`, keyed by the resolved
+socket path. The settings panel works with the Bridge stopped.
+
+| Existing setting | Entry point and scope |
+|---|---|
+| Default web port | Terminal settings for one Bridge, or `deskhelm web --port` for one launch |
+| Web bind and token file | `deskhelm web --host`, `--allow-remote`, `--token-path` for one launch |
+| Web theme | Theme button, saved in that browser |
+| Voice devices and model paths | DeskHelm environment and voice flags as described below |
+| Agent model and reasoning effort | Session controls for supported agents, with vendor defaults managed by the vendor CLI |
+
+In Kitty, add these optional mappings to `kitty.conf`. Replace the path in both
+lines with the absolute socket path used when launching your agent. For the
+default Bridge, omit `--socket` and its argument. Use the full path to your
+DeskHelm launcher if Kitty cannot find `deskhelm` on its `PATH`.
+
+```conf
+map alt+shift+b launch --type=tab --cwd=current --tab-title=Dashboard deskhelm dashboard --socket "/absolute/path/to/bridge.sock"
+map alt+shift+s launch --type=tab --cwd=current --tab-title=Settings deskhelm settings --socket "/absolute/path/to/bridge.sock"
+```
+
+Both mappings open a separate tab. Press `q` in either panel to close it and
+return to the original Agent tab. The equivalent commands in separate
+terminals or panes are
+
+```bash
+socket=/absolute/path/to/bridge.sock
+deskhelm codex --socket "$socket"       # Agent terminal
+deskhelm dashboard --socket "$socket"   # Dashboard terminal
+deskhelm settings --socket "$socket"    # Settings terminal
+```
 
 ## Voice Host
 
@@ -151,5 +191,5 @@ uv run --locked python -m unittest tests.test_core tests.test_core_server \
   tests.test_host_link tests.test_drivers tests.test_codex_host \
   tests.test_replay_transcripts tests.test_client tests.test_transcript \
   tests.test_web_surface tests.test_dashboard_v2 tests.test_voice_host \
-  tests.test_cli_switch tests.test_simulate tests.test_user_launcher -v
+  tests.test_cli_switch tests.test_simulate tests.test_user_launcher tests.test_settings -v
 ```

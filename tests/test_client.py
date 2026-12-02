@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 if str(TESTS) not in sys.path:
@@ -154,6 +155,82 @@ class BridgeClientTests(unittest.TestCase):
 
         texts = [(event["payload"]["text"], replay) for event, replay in recorder.events]
         self.assertEqual(texts, [("hello", True), ("again", False)])
+
+    def test_replay_finishes_before_operator_controls_become_available(self) -> None:
+        self.driver.emit(FactKind.MESSAGE, {"message_ref": "m1", "role": "assistant", "phase": "complete"},
+                         {"text": "recent activity"})
+        entered, release = threading.Event(), threading.Event()
+
+        def hold_replay(event, replay):
+            if replay:
+                entered.set()
+                release.wait(3)
+
+        client = BridgeClient(self.path, client_id="phone", interaction=True, on_interaction=hold_replay)
+        client.start()
+        self.addCleanup(client.close)
+        self.addCleanup(release.set)
+        self.assertTrue(entered.wait(3))
+        self.assertFalse(client.connected)
+        self.assertEqual(client.command("interrupt", KEY).code, "bridge_unavailable")
+        release.set()
+        self.assertTrue(client.wait_ready(3))
+        self.assertTrue(self.driver.performed.empty())
+
+    def test_file_activity_observation_and_reconnect_never_start_extra_work(self) -> None:
+        work = self.path.parent / "generated.txt"
+        vendor_config = self.path.parent / "example-vendor-config"
+        vendor_config.write_text("original configuration")
+        original = self.driver.perform
+        turns = []
+
+        def write_on_submit(kind, payload):
+            if kind == EffectKind.SUBMIT:
+                turns.append(payload["command_id"])
+                work.write_text("agent edit")
+            return original(kind, payload)
+
+        self.driver.perform = write_on_submit
+        desktop = self._client(interaction=True)
+        self.assertTrue(desktop.command("submit_prompt", KEY, {"text": "write fixture"}, command_id="write-1").accepted)
+        self.assertEqual(work.read_text(), "agent edit")
+        work.write_text("external edit")
+        for _ in range(2):
+            self.driver.emit(FactKind.TOOL, {"tool_ref": "tool-1", "label": "write", "phase": "start"},
+                             {"detail": "generated.txt"})
+        phone = self._client(interaction=True, client_id="phone")
+        recorder = _Recorder()
+        spectator = self._client(recorder, interaction=True, client_id="spectator")
+        spectator._sock.shutdown(socket.SHUT_RDWR)
+        _wait(lambda: recorder.connections[-2:] == [False, True])
+        self.assertTrue(recorder.events)
+        for observer in (spectator, phone, desktop):
+            observer.close()
+        self.assertEqual(turns, ["write-1"])
+        self.assertEqual(self.driver.performed.qsize(), 1)
+        self.assertEqual(work.read_text(), "external edit")
+        self.assertEqual(vendor_config.read_text(), "original configuration")
+
+    def test_unadvertised_subscribe_ack_uses_legacy_snapshots(self) -> None:
+        send = self.server.core._send
+
+        def legacy_send(connection, frame):
+            if frame["type"] == "hello_ok":
+                frame.pop("subscribe_ack", None)
+            send(connection, frame)
+
+        with patch.object(self.server.core, "_send", legacy_send):
+            self.driver.emit(FactKind.MESSAGE, {"message_ref": "m1", "role": "assistant", "phase": "complete"},
+                             {"text": "legacy replay"})
+            recorder = _Recorder()
+            operator = self._client(recorder, interaction=True)
+            self.assertEqual([event["payload"]["text"] for event, replay in recorder.events if replay], ["legacy replay"])
+            console = _Recorder()
+            client = self._client(console, tier=Tier.OBSERVER, client_id="legacy-console")
+            client._sock.shutdown(socket.SHUT_RDWR)
+            _wait(lambda: console.connections[-2:] == [False, True])
+            self.assertEqual([change.reset for change in console.changes], [True, True])
+            self.assertTrue(operator.connected)
 
     def test_commands_and_queries_answer_or_report_the_bridge_missing(self) -> None:
         self.driver.emit(FactKind.CATALOG, content={"catalog": {"model": "example-model"}})

@@ -6,9 +6,13 @@
 // already in the snapshot and is dropped (ADR 0044).
 
 const SELECTION_KEY = "deskhelm-web-selection";
+const MAX_REMOVED_SESSIONS = 64;
+const MAX_PENDING_PROMPTS = 16;
 
 export function createStore() {
   const listeners = new Map();
+  // A Bridge restart can temporarily remove the entire session list.
+  const removedSessions = new Set();
   const state = {
     stream: "connecting", // connecting, open, lost, signed_out
     connected: false, // the web process's Bridge connection
@@ -23,6 +27,7 @@ export function createStore() {
     preferred: storageGet(SELECTION_KEY),
     search: "",
     pending: new Map(), // session key -> prompts sent from this page
+    unknown: new Set(), // sessions with a control response missing from this page
     deciding: new Set(), // approval ids in flight from this page
     catalogs: new Map(), // session key -> {status: "loading" | "ready" | "failed", data}
     seen: new Map(), // session key -> the updated_at the user last saw
@@ -48,10 +53,17 @@ export function createStore() {
   // Server ------------------------------------------------------------
 
   function applySnapshot(payload) {
-    // A snapshot queued before the one this stream began with is older.
-    if (payload.epoch === state.epoch && typeof payload.rev === "number" && payload.rev <= state.rev) return;
+    if (typeof payload.epoch !== "string" || !payload.epoch || !Number.isSafeInteger(payload.rev)) return false;
+    if (payload.epoch === state.epoch) {
+      // A reconnect may return the same snapshot when nothing changed.
+      if (payload.rev <= state.rev) return payload.rev === state.rev;
+    }
     if (payload.epoch !== state.epoch) {
-      state.pending.clear();
+      for (const prompts of state.pending.values()) {
+        for (const prompt of prompts) {
+          if (prompt.status === "sending") prompt.status = "unknown";
+        }
+      }
       state.deciding.clear();
       state.catalogs.clear();
       // Another Bridge or web process: what is listed now counts as seen.
@@ -67,6 +79,7 @@ export function createStore() {
     settlePending();
     ensureSelection();
     emit("snapshot");
+    return true;
   }
 
   function applySessions(payload) {
@@ -102,14 +115,14 @@ export function createStore() {
       if (payload.updated_at) session.updated_at = payload.updated_at;
       if (payload.key === state.selected) state.seen.set(payload.key, session.updated_at);
     }
-    if (payload.op === "upsert" && id.startsWith("m:")) settlePending(payload.key, payload.item);
+    if (payload.op === "upsert" && id.startsWith("m:")) settlePending(payload.key);
     emit("patch", { key: payload.key, op: payload.op, id });
     if (session && (typeof payload.preview === "string" || payload.updated_at)) emit("preview", payload.key);
   }
 
   function fresh(payload) {
-    if (typeof payload.rev !== "number" || payload.rev <= state.rev) return false;
-    if (payload.rev !== state.rev + 1) {
+    if (state.stream !== "open" || !Number.isSafeInteger(payload.rev) || payload.rev <= state.rev) return false;
+    if (payload.rev !== state.rev + 1 || (payload.epoch && payload.epoch !== state.epoch)) {
       // Every event reaches every page in order, so a skipped revision means
       // something was lost; the stream starts again from a snapshot.
       emit("gap");
@@ -125,8 +138,18 @@ export function createStore() {
     state.focus = payload.focus || null;
     const next = new Map();
     for (const session of payload.sessions || []) next.set(session.key, session);
-    for (const key of state.transcripts.keys()) if (!next.has(key)) state.transcripts.delete(key);
+    for (const key of next.keys()) removedSessions.delete(key);
+    for (const key of state.sessions.keys()) if (!next.has(key)) removedSessions.add(key);
+    while (removedSessions.size > MAX_REMOVED_SESSIONS) {
+      removedSessions.delete(removedSessions.values().next().value);
+    }
     state.sessions = next;
+    for (const entries of [state.transcripts, state.catalogs, state.seen]) {
+      for (const key of entries.keys()) if (!next.has(key)) entries.delete(key);
+    }
+    for (const entries of [state.pending, state.unknown]) {
+      for (const key of entries.keys()) if (!retainsSession(key)) entries.delete(key);
+    }
     // Activity from before the page opened, or in the open session, is seen.
     for (const [key, session] of next) {
       if (!state.seen.has(key) || key === state.selected) state.seen.set(key, session.updated_at);
@@ -179,22 +202,40 @@ export function createStore() {
     return state.selected ? state.sessions.get(state.selected) || null : null;
   }
 
+  function canControl(session) {
+    const current = session && state.sessions.get(session.key);
+    return Boolean(current && current.lifecycle === "active" && state.connected && state.stream === "open");
+  }
+
   function items(key) {
     return state.transcripts.get(key) || new Map();
+  }
+
+  function retainsSession(key) {
+    return state.sessions.has(key) || removedSessions.has(key);
   }
 
   // Page actions ------------------------------------------------------
 
   function addPending(key, prompt) {
-    // A new prompt replaces the notes of earlier ones that never arrived.
-    const kept = (state.pending.get(key) || []).filter((entry) => entry.status === "sending" || entry.status === "sent");
+    // A new prompt replaces confirmed failures but keeps unresolved outcomes.
+    const kept = (state.pending.get(key) || []).filter((entry) => entry.status !== "failed");
+    if (kept.length >= MAX_PENDING_PROMPTS) {
+      const oldest = kept.shift();
+      if (oldest.status !== "sent") setUnknown(key, true);
+    }
     state.pending.set(key, [...kept, prompt]);
     emit("pending", key);
   }
 
   function removePending(key, commandId) {
     const prompts = state.pending.get(key) || [];
-    state.pending.set(key, prompts.filter((entry) => entry.commandId !== commandId));
+    savePending(key, prompts.filter((entry) => entry.commandId !== commandId));
+  }
+
+  function savePending(key, prompts) {
+    if (prompts.length) state.pending.set(key, prompts);
+    else state.pending.delete(key);
     emit("pending", key);
   }
 
@@ -211,21 +252,13 @@ export function createStore() {
       .some((id) => (transcript.get(id) || {}).role === "user");
   }
 
-  // A prompt settles when its user message arrives under its command id, or,
-  // if a vendor sends the message under its own id, under the same text.
-  function settlePending(only, arrived) {
+  // A prompt settles only when its correlated user message arrives (ADR 0044).
+  function settlePending(only) {
     for (const [key, prompts] of state.pending) {
       if (only && key !== only) continue;
       const transcript = items(key);
-      let left = prompts.filter((prompt) => !delivered(transcript, prompt));
-      if (arrived && arrived.role === "user" && left.length === prompts.length) {
-        const index = left.findIndex((prompt) => prompt.status !== "failed" && prompt.text === arrived.text);
-        if (index >= 0) left = left.filter((_, position) => position !== index);
-      }
-      if (left.length !== prompts.length) {
-        state.pending.set(key, left);
-        emit("pending", key);
-      }
+      const left = prompts.filter((prompt) => !delivered(transcript, prompt));
+      if (left.length !== prompts.length) savePending(key, left);
     }
   }
 
@@ -233,6 +266,13 @@ export function createStore() {
     if (on) state.deciding.add(approvalId);
     else state.deciding.delete(approvalId);
     emit("approvals");
+  }
+
+  function setUnknown(key, on) {
+    if (!retainsSession(key) || state.unknown.has(key) === on) return;
+    if (on) state.unknown.add(key);
+    else state.unknown.delete(key);
+    emit("unknown", key);
   }
 
   function setCatalog(key, value) {
@@ -254,8 +294,8 @@ export function createStore() {
   }
 
   return {
-    state, on, emit, applySnapshot, applySessions, applyPatch, setStream, select, selected, items, unseen,
-    addPending, removePending, updatePending, setDeciding, setCatalog, setSearch, setUi,
+    state, on, emit, applySnapshot, applySessions, applyPatch, setStream, select, selected, canControl, items, unseen, retainsSession,
+    addPending, removePending, updatePending, setDeciding, setUnknown, setCatalog, setSearch, setUi,
   };
 }
 

@@ -99,7 +99,7 @@ export function mountDetails(store, root, actions) {
       sections.push(section("Skills", data.skills_notice === "unavailable"
         ? h("p", { class: "hint", text: "这一项暂时取不到。" })
         : h("ul", { class: "catalog" }, skills.map((skill) => h("li", null, skill.enabled
-          ? h("button", { class: "link-button name", type: "button", title: `插入 $${skill.name}`, text: skill.name, on: { click: () => actions.insertText(`$${skill.name} `) } })
+          ? h("button", { class: "link-button name", type: "button", title: `插入 $${skill.name}`, text: skill.name, on: { click: () => actions.insertText(session, `$${skill.name} `) } })
           : h("span", { class: "name is-off", text: skill.name, title: "已停用" })))),
         h("p", { class: "hint", text: "点一下会把 skill 插入到输入框。" })));
     }
@@ -123,6 +123,7 @@ export function mountDetails(store, root, actions) {
     load(false);
     render();
   });
+  store.on("connection", () => load(false));
   for (const topic of ["snapshot", "catalog"]) store.on(topic, render);
   render();
 }

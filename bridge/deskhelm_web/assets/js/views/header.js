@@ -39,13 +39,15 @@ export function mountHeader(store, root, banner, actions) {
     pill.hidden = !session;
     if (session) {
       pill.className = `pill tone-${activityTone(session)}`;
-      pill.replaceChildren(h("span", { class: "dot" }), activityDetail(session));
+      pill.textContent = activityDetail(session);
+      if (state.connected && state.stream === "open") pill.prepend(h("span", { class: "dot" }));
     }
     const focused = Boolean(session) && state.focus === session.key;
     focus.hidden = !session;
-    focus.disabled = !session || focused || session.lifecycle !== "active" || !state.connected;
+    focus.disabled = focused || !store.canControl(session);
     focus.classList.toggle("is-on", focused);
     focusLabel.textContent = focused ? "语音已聚焦" : "语音聚焦";
+    focus.setAttribute("aria-label", focusLabel.textContent);
     focus.title = focused ? "按住右 Alt 说话会发给这个会话" : "让按住右 Alt 说的话发给这个会话";
     details.hidden = !session;
     details.setAttribute("aria-expanded", state.ui.details ? "true" : "false");

@@ -330,6 +330,7 @@ class Core:
                 "protocol_version": PROTOCOL_VERSION,
                 "connection_id": state.connection_id,
                 "instance_id": self.instance_id,
+                **({"subscribe_ack": True} if role is Role.CLIENT else {}),
             },
         )
 
@@ -560,6 +561,8 @@ class Core:
         else:
             self._subscribe_console(state, frame)
         state.streams.add(stream)
+        if frame.get("confirm") is True:
+            self._send(state.connection_id, {"type": MessageType.SUBSCRIBED.value, "stream": stream.value})
 
     def _subscribe_console(self, state: _Connection, frame: dict[str, Any]) -> None:
         after = frame.get("after")

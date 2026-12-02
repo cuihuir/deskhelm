@@ -9,6 +9,7 @@ content, which only the operator tier receives.
 
 from __future__ import annotations
 
+from concurrent.futures import Future
 from dataclasses import dataclass
 import hashlib
 import json
@@ -159,6 +160,8 @@ class CodexSession:
         approvals: ApprovalSupport = ApprovalSupport.ANSWERABLE,
         refresh_catalog: bool = True,
         clock: Callable[[], int] = lambda: int(time.time() * 1000),
+        bind: Callable[[SessionKey | None], None] | None = None,
+        session_id_prefix: str | None = None,
         **adapter_options: Any,
     ) -> None:
         self.runtime = RuntimeIdentity("deskhelm-codex", adapter_version, "codex-cli", runtime_version)
@@ -181,18 +184,25 @@ class CodexSession:
             source_version=runtime_version,
             client_version=adapter_version,
             tui_proxy_socket_path=tui_proxy_socket_path,
+            on_binding=self._on_binding if bind is not None else None,
             **adapter_options,
         )
         self._refresh_enabled = refresh_catalog
         self._clock = clock
         self._lock = Lock()
+        self._bind = bind
+        self._session_id_prefix = session_id_prefix or "codex"
+        self._initial_binding: SessionKey | None = None
+        self._binding: SessionKey | None = None
+        self._selection = ""
+        self._selection_epoch = 0
         self._emit: FactSink = lambda kind, meta=None, content=None: None
         self._closed = Event()
         self._ready = False
         self._turn: _Turn | None = None
         # A submit in flight that opens the turn if Codex answers before it returns.
         self._pending_turn: str | None = None
-        self._submitting: str | None = None
+        self._submitting: set[str] = set()
         self._attention = False
         self._requests: dict[str, OpenRequest] = {}
         self._catalog: dict[str, Any] | None = None
@@ -209,6 +219,11 @@ class CodexSession:
         self._watcher.start()
 
     def perform(self, kind: EffectKind, payload: dict[str, Any]) -> EffectOutcome:
+        if self._bind is not None:
+            return EffectOutcome.UNDELIVERED
+        return self._perform(kind, payload)
+
+    def _perform(self, kind: EffectKind, payload: dict[str, Any]) -> EffectOutcome:
         if kind is EffectKind.SUBMIT:
             return self._submit(payload["command_id"], payload["text"])
         if kind is EffectKind.INTERRUPT:
@@ -221,9 +236,26 @@ class CodexSession:
             return self._configure(payload)
         return EffectOutcome.UNSUPPORTED
 
-    def state(self) -> SessionState:
+    def perform_bound(
+        self, binding: SessionKey, kind: EffectKind, payload: dict[str, Any]
+    ) -> EffectOutcome | Future[EffectOutcome]:
+        def perform() -> EffectOutcome:
+            if binding != self._binding:
+                return EffectOutcome.UNDELIVERED
+            return self._perform(kind, payload)
+
+        return self._adapter.perform_bound(perform)
+
+    def initial_binding(self) -> SessionKey | None:
+        with self._lock:
+            return self._initial_binding
+
+    def state(self, on_capture: Callable[[], None] | None = None) -> SessionState:
         with self._lock:
             now = self._clock()
+            if on_capture is not None:
+                # Buffer facts after the state capture and before open is acknowledged.
+                on_capture()
             return SessionState(
                 ready=self._ready,
                 turn_ref=self._turn.ref if self._turn else None,
@@ -255,7 +287,7 @@ class CodexSession:
         with self._lock:
             if self._turn is None and self._pending_turn is None:
                 self._pending_turn = command_id
-            self._submitting = command_id
+            self._submitting.add(command_id)
             inputs = [ref for ref, request in self._requests.items() if request.kind is RequestKind.INPUT and request.blocking]
         outcome = EffectOutcome.UNSUPPORTED
         answered = False
@@ -269,16 +301,19 @@ class CodexSession:
         except ValueError:
             pass
         finally:
-            with self._lock:
-                if self._submitting == command_id:
-                    self._submitting = None
-                if self._pending_turn == command_id:
-                    self._pending_turn = None
-                    if outcome is EffectOutcome.ACCEPTED and self._turn is None:
-                        self._open_turn_locked(command_id, command_id)
-                if answered:
-                    for ref in inputs:
-                        self._settle_locked(ref, ResolvedBy.DESKHELM)
+            def finish(sent: bool) -> None:
+                with self._lock:
+                    self._submitting.discard(command_id)
+                    if self._pending_turn == command_id:
+                        self._pending_turn = None
+                        if sent and self._turn is None:
+                            self._open_turn_locked(command_id, command_id)
+                    if sent and answered:
+                        for ref in inputs:
+                            self._settle_locked(ref, ResolvedBy.DESKHELM)
+
+            if outcome is not EffectOutcome.ACCEPTED or not self._adapter.after_delivery(finish):
+                finish(outcome is EffectOutcome.ACCEPTED)
         return outcome
 
     def _respond(self, command_id: str, provider_ref: str, allow: bool) -> EffectOutcome:
@@ -294,8 +329,14 @@ class CodexSession:
         )
         outcome = self._call(handler, kind, payload, command_id, expires_at=request.expires_at)
         if outcome is EffectOutcome.ACCEPTED:
-            with self._lock:
-                self._requests.pop(provider_ref, None)
+            def forget(sent: bool) -> None:
+                if sent:
+                    with self._lock:
+                        if self._requests.get(provider_ref) is request:
+                            self._requests.pop(provider_ref)
+
+            if not self._adapter.after_delivery(forget):
+                forget(True)
         return outcome
 
     def _answer(self, command_id: str, provider_ref: str, answers: dict[str, list[str]]) -> EffectOutcome:
@@ -375,6 +416,35 @@ class CodexSession:
 
     # Adapter output ----------------------------------------------------
 
+    def _on_binding(self, thread_id: str, subscribed: bool, turn_id: str) -> None:
+        bind = self._bind
+        if bind is None:
+            return
+        with self._lock:
+            if thread_id != self._selection:
+                self._selection = thread_id
+                self._selection_epoch += 1
+                self._binding = None
+                self._ready = self._attention = False
+                self._turn = self._pending_turn = None
+                self._submitting.clear()
+                self._requests.clear()
+                self._catalog, self._catalog_at = None, 0.0
+                bind(None)
+            if not subscribed or self._binding is not None or self._closed.is_set():
+                return
+            suffix = uuid.uuid4().hex
+            prefix = self._session_id_prefix[: MAX_IDENTITY_CHARS - len(suffix) - 1].rstrip()
+            binding = SessionKey(self._key.agent_id, f"{prefix}-{suffix}", self._key.project_id)
+            self._binding = binding
+            if self._initial_binding is None:
+                self._initial_binding = binding
+            self._ready = True
+            if turn_id and self._turn is None:
+                self._turn = _Turn(_ref(turn_id), None)
+            bind(binding)
+        self._refresh_catalog()
+
     def _on_event(self, event: InteractionEvent) -> None:
         refresh = False
         with self._lock:
@@ -415,7 +485,7 @@ class CodexSession:
             return
         self._ensure_turn_locked()
         meta: dict[str, Any] = {"message_ref": _ref(event.correlation_id), "role": payload.role.value, "phase": phase}
-        if payload.role is AdapterMessageRole.USER and event.correlation_id == self._submitting:
+        if payload.role is AdapterMessageRole.USER and event.correlation_id in self._submitting:
             meta["command_id"] = event.correlation_id
         self._emit(FactKind.MESSAGE, meta, {"text": _clip(payload.text)})
 
@@ -568,8 +638,9 @@ class CodexSession:
 
     def _watch(self) -> None:
         while not self._closed.wait(WATCH_SECONDS):
-            attached = bool(self._adapter.attached_thread_id())
+            attached = self._bind is None and bool(self._adapter.attached_thread_id())
             with self._lock:
+                selection_epoch = self._selection_epoch
                 inputs = [ref for ref, request in self._requests.items() if request.kind is RequestKind.INPUT and request.blocking]
             # Codex answered in the TUI, or the question expired.
             unanswered = self._adapter.pending_user_input_count() if inputs else 0
@@ -577,6 +648,8 @@ class CodexSession:
             with self._lock:
                 if self._closed.is_set():
                     return
+                if selection_epoch != self._selection_epoch:
+                    continue
                 if attached and not self._ready:
                     self._ready = became_ready = True
                     self._emit(FactKind.READY)
@@ -594,20 +667,27 @@ class CodexSession:
             if self._refreshing or self._closed.is_set() or not (self._refresh_enabled or force):
                 return
             self._refreshing = True
-        Thread(target=self._read_catalog, name="deskhelm-codex-catalog", daemon=True).start()
+            selection_epoch = self._selection_epoch
+        Thread(target=self._read_catalog, args=(selection_epoch,), name="deskhelm-codex-catalog", daemon=True).start()
 
-    def _read_catalog(self) -> None:
+    def _read_catalog(self, selection_epoch: int) -> None:
         try:
             catalog = self._adapter.session_catalog(self._key.agent_id, self._key.session_id, self._key.project_id)
         except Exception:
             catalog = None
         with self._lock:
             self._refreshing = False
-            if self._closed.is_set() or not isinstance(catalog, dict) or not catalog.get("available"):
+            if self._closed.is_set():
                 return
-            if len(json.dumps(catalog)) > MAX_CATALOG_BYTES:
-                return
-            self._catalog = catalog
-            if catalog.get("models_notice") == "":
-                self._catalog_at = time.monotonic()
-            self._emit(FactKind.CATALOG, content={"catalog": catalog})
+            changed = selection_epoch != self._selection_epoch
+            retry = changed and self._ready
+            if (
+                not changed and isinstance(catalog, dict) and catalog.get("available")
+                and len(json.dumps(catalog)) <= MAX_CATALOG_BYTES
+            ):
+                self._catalog = catalog
+                if catalog.get("models_notice") == "":
+                    self._catalog_at = time.monotonic()
+                self._emit(FactKind.CATALOG, content={"catalog": catalog})
+        if retry:
+            self._refresh_catalog()

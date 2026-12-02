@@ -16,9 +16,8 @@ deskhelm codex --yolo
 ```
 
 - The TUI runs in the read-only sandbox and asks for approval on request.
-  `--codex-sandbox workspace-write` lets it write. `--yolo` passes Codex's
-  full-access, no-approval flag, which bypasses the sandbox and every
-  approval; use it only when that access is intended.
+  `--codex-sandbox workspace-write` lets it write. `--yolo` selects Codex's
+  full-access, no-approval policy. Use it only when that access is intended.
 - The relay turns a first raw or Kitty-protocol Ctrl-C into clear-input and
   forwards Ctrl-C only on a second press within a short window.
 - A second host in the same directory is refused, and stale directory sockets
@@ -37,10 +36,30 @@ The relay is `tools/run-with-pty.py`, so the host runs from a source checkout.
 
 ## App-Server Behavior
 
+Codex CLI 0.172.0 rejects native remote `/resume` when the TUI receives
+permission flags. DeskHelm selects the launch policy when the app-server
+creates a thread. On resume, Codex restores the saved policy. The proxy
+checks the reported permissions, approval policy and workspace before
+confirming the selection. The TUI shows an error when the policy differs or
+Codex cannot identify an equivalent workspace-write profile. The adapter
+subscribes only to a confirmed selection. [Codex 0.172.0 TUI source](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/tui/src/app/config_persistence.rs)
+
+Codex may display read-only history while another app owns the thread or
+when its model provider cannot resume. Those resume errors retire the
+previous DeskHelm target immediately. A successful native retry opens a
+new target, and browsing history never opens one. [Codex 0.172.0 resume handling](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/tui/src/app/resume_preparation.rs)
+
+Use the native ID with `/resume <thread-id>` inside the managed TUI or
+`codex resume <thread-id>` in a plain terminal. In the 0.172.0 field
+check, a new blank TUI waited for its first native prompt before mobile
+controls became available. On a compatible saved thread the controls
+became available after resume. Each selection gets a fresh Bridge key.
+Use `deskhelm sessions` for that key. [Binding contract](../../docs/decisions/0047-codex-native-thread-bindings.md)
+
 Observed with Codex CLI 0.166.0:
 
 - The adapter attaches directly to the one loaded thread, so a new empty TUI
-  is targetable before its first rollout exists. It then retries bounded
+  can be identified before its first rollout exists. It retries bounded
   `thread/resume` calls until its own connection is subscribed. Only a resume
   result, a server request, or turn events on that connection prove the
   subscription; `turn/start` and `thread/status/changed` reach every

@@ -125,7 +125,7 @@ button:disabled { cursor: default; opacity: 0.5; }
 .app { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); height: 100vh; height: 100dvh; }
 .app.show-details { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--details-w); }
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.stage { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.stage { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; container-type: size; }
 .scroller { flex: 1; min-height: 0; overflow-y: auto; }
 .only-narrow { display: none; }
 
@@ -285,7 +285,9 @@ button:disabled { cursor: default; opacity: 0.5; }
 .code-copy .icon { width: 15px; height: 15px; }
 .code pre, pre.output, pre.diff { margin: 0; padding: 12px 14px; overflow: auto; font: 12.5px/1.55 var(--mono); }
 .code pre code { padding: 0; background: none; font-size: inherit; }
-pre.diff .line { display: block; margin: 0 -14px; padding: 0 14px; white-space: pre; }
+pre.diff .line {
+  display: block; width: max-content; min-width: calc(100% + 28px); margin: 0 -14px; padding: 0 14px; white-space: pre;
+}
 pre.diff .add { background: var(--diff-add); }
 pre.diff .del { background: var(--diff-del); }
 pre.diff .hunk { color: var(--diff-hunk); }
@@ -394,17 +396,25 @@ pre.output.stderr { color: var(--danger); }
   background: var(--raised); box-shadow: var(--shadow); color: var(--text); font-size: 12.5px; transform: translateX(-50%);
 }
 .jump .icon { width: 15px; height: 15px; }
+@container (max-height: 44px) {
+  .jump { display: none; }
+}
 
 /* Composer -------------------------------------------------------------- */
 
 .composer { padding: 4px 24px 12px; }
+.composer-notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  max-width: var(--content-w); margin: 0 auto 6px; padding: 0 4px 0 10px;
+  border-radius: 10px; background: var(--warn-soft); color: var(--text); font-size: 13px;
+}
 .composer-box {
   position: relative; max-width: var(--content-w); margin: 0 auto;
   border: 1px solid var(--line-2); border-radius: 18px; background: var(--panel);
 }
 .composer-box:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, var(--line-2)); }
 #prompt {
-  display: block; width: 100%; min-height: 48px; max-height: 240px; padding: 13px 16px 4px;
+  display: block; width: 100%; min-height: 48px; max-height: 240px; max-height: min(240px, 35dvh); padding: 13px 16px 4px;
   border: 0; outline: 0; background: transparent; line-height: 1.55; resize: none;
 }
 #prompt::placeholder { color: var(--text-3); }
@@ -475,16 +485,13 @@ pre.output.stderr { color: var(--danger); }
 .catalog .name { overflow: hidden; font: 12.5px var(--mono); text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .catalog .is-off { color: var(--text-3); text-decoration: line-through; }
 
-.scrim { position: fixed; inset: 0; z-index: 25; background: rgba(0, 0, 0, 0.45); }
+.scrim { display: none; position: fixed; inset: 0; z-index: 25; background: rgba(0, 0, 0, 0.45); }
 
 /* Narrower screens ------------------------------------------------------ */
 
-@media (min-width: 1101px) {
-  .scrim { display: none !important; }
-}
-
 @media (max-width: 1100px) {
   .app.show-details { grid-template-columns: var(--sidebar-w) minmax(0, 1fr); }
+  .app.show-details + .scrim { display: block; }
   .details { position: fixed; top: 0; right: 0; bottom: 0; z-index: 30; width: min(var(--details-w), 92vw); box-shadow: var(--shadow); }
 }
 
@@ -495,6 +502,7 @@ pre.output.stderr { color: var(--danger); }
     box-shadow: var(--shadow); transform: translateX(-102%); transition: transform 0.2s ease; visibility: hidden;
   }
   .app.show-drawer .sidebar { transform: none; visibility: visible; }
+  .app.show-drawer + .scrim { display: block; }
   .only-narrow { display: inline-grid; }
   .topbar { gap: 6px; padding: 8px 8px 8px 6px; }
   .actions .button .label { display: none; }
@@ -503,6 +511,12 @@ pre.output.stderr { color: var(--danger); }
   .composer { padding: 4px 10px 10px; }
   .composer-hint { display: none; }
   .msg.user .bubble { max-width: 88%; }
+}
+
+@media (pointer: coarse) {
+  #prompt, .answer-input, .search input { font-size: 16px; }
+  .send, .stop, .topbar .icon-button, .topbar .actions .button { width: 44px; height: 44px; }
+  .approval-actions .button, .question-actions .button, .answer-option { min-height: 44px; }
 }
 
 @keyframes spin { to { transform: rotate(360deg); } }

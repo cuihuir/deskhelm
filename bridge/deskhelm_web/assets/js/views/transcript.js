@@ -23,7 +23,8 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   const tail = h("div", { class: "tail" });
   root.replaceChildren(list, tail);
   const nodes = new Map();
-  const expanded = new Set();
+  const expanded = new Map();
+  const positions = new Map();
   const dirty = new Set();
   // What the user chose or typed for a question lives outside its node, and a
   // question card is redrawn only when its state changes, so the agent's
@@ -31,6 +32,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   const drafts = new Map();
   const cardStates = new Map();
   let key = null;
+  let epoch = store.state.epoch;
   let timer = 0;
 
   jump.addEventListener("click", () => {
@@ -43,20 +45,31 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   // Rendering ---------------------------------------------------------
 
   function renderAll() {
+    if (epoch !== store.state.epoch) {
+      epoch = store.state.epoch;
+      positions.clear();
+      expanded.clear();
+      drafts.clear();
+    } else if (store.state.sessions.has(key)) {
+      positions.set(key, nearBottom(scroller) ? null : scroller.scrollTop);
+    }
     key = store.state.selected;
     nodes.clear();
+    cardStates.clear();
     dirty.clear();
     const session = store.selected();
     if (!session) {
       list.replaceChildren(store.state.sessions.size ? h("div") : hero());
       tail.replaceChildren();
+      jump.hidden = true;
       return;
     }
     list.replaceChildren();
     for (const item of store.items(key).values()) place(item);
     renderTail();
-    scroller.scrollTop = scroller.scrollHeight;
-    jump.hidden = true;
+    const position = positions.get(key);
+    scroller.scrollTop = typeof position === "number" ? position : scroller.scrollHeight;
+    jump.hidden = nearBottom(scroller);
   }
 
   function place(item) {
@@ -112,7 +125,8 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   }
 
   function tool(item) {
-    const open = expanded.has(`${key}\u001f${item.id}`);
+    const expandedItems = expanded.get(key);
+    const open = expandedItems && expandedItems.has(item.id);
     const [tone, mark] = TOOL_MARKS[item.status] || TOOL_MARKS.done;
     const status = h("span", { class: `tool-status${tone ? ` tone-${tone}` : ""}` },
       mark ? icon(mark) : h("span", { class: "spinner" }), toolStatusText(item));
@@ -144,11 +158,14 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   }
 
   function toggle(id) {
-    const name = `${key}\u001f${id}`;
-    if (expanded.has(name)) expanded.delete(name);
-    else expanded.add(name);
     const item = store.items(key).get(id);
-    if (item) place(item);
+    if (!item) return;
+    const open = expanded.get(key) || new Set();
+    if (open.has(id)) open.delete(id);
+    else open.add(id);
+    if (open.size) expanded.set(key, open);
+    else expanded.delete(key);
+    place(item);
   }
 
   function approval(item) {
@@ -171,12 +188,14 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       item.detail ? h("pre", { class: "approval-detail", text: item.detail }) : null,
     );
     if (ticket && ticket.answerable) {
-      const busy = store.state.deciding.has(item.approval_id) || !store.state.connected;
+      const busy = store.state.deciding.has(item.approval_id) || !store.canControl(session);
+      const viewedEpoch = epoch;
+      const respond = (kind) => actions.respond(kind, session, viewedEpoch, item.approval_id);
       node.append(h(
         "div",
         { class: "approval-actions" },
-        h("button", { class: "button primary", type: "button", disabled: busy, on: { click: () => actions.decide("approve", item.approval_id) } }, icon("check"), "批准"),
-        h("button", { class: "button", type: "button", disabled: busy, on: { click: () => actions.decide("reject", item.approval_id) } }, icon("cross"), "拒绝"),
+        h("button", { class: "button primary", type: "button", disabled: busy, on: { click: () => respond("approve") } }, icon("check"), "批准"),
+        h("button", { class: "button", type: "button", disabled: busy, on: { click: () => respond("reject") } }, icon("cross"), "拒绝"),
       ));
     } else if (ticket) {
       node.append(h("p", { class: "approval-state", text: "请在 Agent 自己的界面里处理" }));
@@ -203,13 +222,12 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     const questions = Array.isArray(item.questions) ? item.questions : [];
     const answerable = Boolean(ticket && ticket.answerable && questions.length && session.capabilities
       && session.capabilities.user_input === "answerable");
-    const busy = store.state.deciding.has(item.approval_id) || !store.state.connected;
-    return { found, ticket, questions, answerable, busy, signature: `${Boolean(ticket)}|${answerable}|${busy}|${item.resolution || ""}` };
+    const busy = store.state.deciding.has(item.approval_id) || !store.canControl(session);
+    return { session, found, ticket, questions, answerable, busy, signature: `${Boolean(ticket)}|${answerable}|${busy}|${item.resolution || ""}` };
   }
 
   function input(item) {
     const status = questionStatus(item);
-    const name = `${key}\u001f${item.approval_id || item.id}`;
     cardStates.set(`${key}\u001f${item.id}`, status.signature);
     const node = h(
       "div",
@@ -227,14 +245,14 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       if (item.detail) node.append(h("pre", { class: "approval-detail", text: item.detail }));
     }
     if (status.answerable) {
-      node.append(questionForm(item, status, name));
+      node.append(questionForm(item, status));
       return node;
     }
     for (const question of status.questions) node.append(questionView(question, (item.answers || {})[question.id], Boolean(status.ticket)));
     if (status.ticket) {
       node.append(h("p", { class: "hint", text: "这个提问要在 Agent 自己的界面里回答。" }));
     } else if (item.approval_id) {
-      drafts.delete(name);
+      drafts.delete(item.approval_id);
       node.append(h("p", { class: "approval-state", text: resolutionText(item, Boolean(status.found)) }));
     }
     return node;
@@ -242,9 +260,10 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
 
   // One choice per question: an option, or a free-text answer where the agent
   // takes one. The first option starts chosen, as in Codex's own picker.
-  function questionForm(item, status, name) {
-    const draft = drafts.get(name) || new Map();
-    drafts.set(name, draft);
+  function questionForm(item, status) {
+    const draft = drafts.get(item.approval_id) || new Map();
+    drafts.set(item.approval_id, draft);
+    const viewedEpoch = epoch;
     const submit = h("button", { class: "button primary", type: "submit", disabled: status.busy }, icon("check"), "提交回答");
     const chosen = () => {
       const answers = {};
@@ -266,9 +285,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
           event.preventDefault();
           const answers = chosen();
           if (!answers || status.busy) return;
-          actions.answer(item.approval_id, answers).then((sent) => {
-            if (sent) drafts.delete(name);
-          });
+          actions.respond("answer", status.session, viewedEpoch, item.approval_id, answers);
         },
       },
     });
@@ -392,12 +409,13 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   }
 
   function pending(prompt) {
+    const target = key;
     const words = { sending: "发送中", sent: "已发送", unknown: "结果未知，请查看 Agent", failed: prompt.reason || "未送达" };
     const note = h("p", { class: "msg-state", text: words[prompt.status] || "" });
     if (prompt.status === "failed" || prompt.status === "unknown") {
       note.append(h("button", {
         class: "link-button", type: "button", text: "移除",
-        on: { click: () => store.removePending(key, prompt.commandId) },
+        on: { click: () => store.removePending(target, prompt.commandId) },
       }));
     }
     return h("div", { class: `msg user is-${prompt.status}` }, h("div", { class: "bubble", text: prompt.text }), note);
@@ -448,9 +466,34 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     return Math.min(MAX_STREAM_RENDER_MS, STREAM_RENDER_MS + Math.floor(size / 64));
   }
 
-  store.on("snapshot", renderAll);
+  function pruneViews() {
+    const sessions = store.state.sessions;
+    for (const sessionKey of positions.keys()) if (!sessions.has(sessionKey)) positions.delete(sessionKey);
+    for (const [sessionKey, ids] of expanded) {
+      const items = store.items(sessionKey);
+      for (const id of ids) if (!items.has(id)) ids.delete(id);
+      if (!ids.size) expanded.delete(sessionKey);
+    }
+    const openInputs = new Set();
+    for (const session of sessions.values()) {
+      for (const ticket of session.approvals) if (ticket.kind === "input") openInputs.add(ticket.approval_id);
+    }
+    for (const id of drafts.keys()) if (!openInputs.has(id)) drafts.delete(id);
+  }
+
+  store.on("snapshot", () => {
+    pruneViews();
+    renderAll();
+  });
   store.on("selection", renderAll);
   store.on("patch", ({ key: changed, op, id }) => {
+    if (op === "remove") {
+      const ids = expanded.get(changed);
+      if (ids) {
+        ids.delete(id);
+        if (!ids.size) expanded.delete(changed);
+      }
+    }
     if (changed !== key) return;
     const item = store.items(key).get(id);
     if (op === "append" && item && nodes.has(id)) {
@@ -463,6 +506,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       if (op === "remove") {
         if (nodes.has(id)) nodes.get(id).remove();
         nodes.delete(id);
+        cardStates.delete(`${key}\u001f${id}`);
       } else if (item) {
         dirty.delete(id);
         place(item);
@@ -480,7 +524,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       else if (item.type === "input" && cardStates.get(`${key}\u001f${item.id}`) !== questionStatus(item).signature) place(item);
     }
   };
-  store.on("sessions", () => {
+  const refreshSession = () => {
     if (!store.selected()) {
       renderAll();
       return;
@@ -489,7 +533,12 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       refreshApprovals();
       renderTail();
     });
+  };
+  store.on("sessions", () => {
+    pruneViews();
+    refreshSession();
   });
+  store.on("connection", refreshSession);
   store.on("approvals", () => {
     refreshApprovals();
     renderTail();

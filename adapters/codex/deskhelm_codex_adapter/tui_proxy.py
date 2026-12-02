@@ -3,7 +3,8 @@ from __future__ import annotations
 import base64
 from copy import deepcopy
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from concurrent.futures import Future
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from pathlib import Path
@@ -15,6 +16,8 @@ from threading import Event, RLock, Thread
 import time
 from typing import Any, Protocol
 
+from deskhelm_protocol import EffectOutcome
+
 from .controls import ControlUndelivered
 
 from .app_server_transport import (
@@ -25,6 +28,7 @@ from .app_server_transport import (
     UnixWebSocketTransport,
     WEBSOCKET_GUID,
 )
+from .tui_permissions import CodexLaunchPermissions
 
 
 _COMMAND_APPROVAL_METHOD = "item/commandExecution/requestApproval"
@@ -41,6 +45,12 @@ _CONNECTION_POLL_SECONDS = 0.02
 _QUEUE_POLL_SECONDS = 0.1
 _RESOLVED_SUPPRESSION_MILLISECONDS = 30_000
 _MAX_TUI_CONNECTIONS = 2
+_THREAD_SELECTION_METHODS = {"thread/start", "thread/resume", "thread/fork"}
+_PROVIDER_RESUME_ERROR_FIELDS = {
+    "modelProviderMismatch": ("currentModelProvider",),
+    "modelProviderNotConfigured": (),
+    "modelProviderPolicyConflict": ("requiredModelProvider",),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,10 +66,12 @@ class TuiApprovalProxy(Protocol):
         self,
         on_approval_request: Callable[[ProxiedApprovalRequest], None],
         on_approval_resolved: Callable[[str], None],
-        on_thread_resumed: Callable[[str], None],
+        on_thread_resumed: Callable[[str | None], None],
     ) -> None: ...
 
-    def resolve_approval(self, token: str, decision: str) -> None: ...
+    def resolve_approval(
+        self, token: str, decision: str, *, receipt: Future[EffectOutcome] | None = None
+    ) -> None: ...
 
     def close(self) -> None: ...
 
@@ -81,19 +93,21 @@ class _SuppressedApproval:
     server_resolved: bool = False
     tui_response_seen: bool = False
     notified: bool = False
+    receipt: Future[EffectOutcome] | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class _UpstreamMessage:
     value: dict[str, Any]
     track_approvals: bool
-    resume_requests: set[tuple[str, str]]
+    resume_requests: dict[tuple[str, str], str]
 
 
 @dataclass(frozen=True, slots=True)
 class _VoiceDecision:
     pending: _PendingApproval
     decision: str
+    receipt: Future[EffectOutcome] | None
 
 
 @dataclass(slots=True)
@@ -106,6 +120,7 @@ class CodexTuiProxy:
     max_pending_approvals: int = 16
     max_queued_events: int = 64
     transport_factory: Callable[[], AppServerTransport] | None = None
+    launch_permissions: CodexLaunchPermissions | None = None
     _lock: RLock = field(default_factory=RLock, init=False, repr=False)
     _stop: Event = field(default_factory=Event, init=False, repr=False)
     _listener: socket.socket | None = field(default=None, init=False, repr=False)
@@ -160,7 +175,7 @@ class CodexTuiProxy:
         init=False,
         repr=False,
     )
-    _on_thread_resumed: Callable[[str], None] | None = field(
+    _on_thread_resumed: Callable[[str | None], None] | None = field(
         default=None,
         init=False,
         repr=False,
@@ -197,7 +212,7 @@ class CodexTuiProxy:
         self,
         on_approval_request: Callable[[ProxiedApprovalRequest], None],
         on_approval_resolved: Callable[[str], None],
-        on_thread_resumed: Callable[[str], None],
+        on_thread_resumed: Callable[[str | None], None],
     ) -> None:
         if not all(
             callable(callback)
@@ -237,7 +252,9 @@ class CodexTuiProxy:
             self._worker = worker
             worker.start()
 
-    def resolve_approval(self, token: str, decision: str) -> None:
+    def resolve_approval(
+        self, token: str, decision: str, *, receipt: Future[EffectOutcome] | None = None
+    ) -> None:
         if not isinstance(token, str) or not token.strip():
             raise ValueError("approval token must not be empty")
         if decision not in {"accept", "decline"}:
@@ -259,9 +276,10 @@ class CodexTuiProxy:
             self._suppressed_by_rpc[pending.rpc_key] = _SuppressedApproval(
                 token=token,
                 expires_at=pending.expires_at,
+                receipt=receipt,
             )
             try:
-                decisions.put_nowait(_VoiceDecision(pending, decision))
+                decisions.put_nowait(_VoiceDecision(pending, decision, receipt))
             except Full as error:
                 self._suppressed_by_rpc.pop(pending.rpc_key, None)
                 self._pending_by_token[token] = pending
@@ -360,7 +378,7 @@ class CodexTuiProxy:
         events: Queue[object] = Queue(maxsize=self.max_queued_events)
         decisions: Queue[object] = Queue(maxsize=self.max_pending_approvals)
         connection_stop = Event()
-        resume_requests: set[tuple[str, str]] = set()
+        resume_requests: dict[tuple[str, str], str] = {}
         with self._lock:
             if self._stop.is_set():
                 upstream.close()
@@ -402,6 +420,7 @@ class CodexTuiProxy:
                     message = frontend.receive_message(0.1)
                     if message is not None:
                         self._handle_tui_message(
+                            frontend,
                             upstream,
                             message,
                             track_approvals=is_primary,
@@ -435,7 +454,7 @@ class CodexTuiProxy:
         events: Queue[object],
         connection_stop: Event,
         track_approvals: bool,
-        resume_requests: set[tuple[str, str]],
+        resume_requests: dict[tuple[str, str], str],
     ) -> None:
         try:
             while not self._stop.is_set() and not connection_stop.is_set():
@@ -476,15 +495,35 @@ class CodexTuiProxy:
                 resume_requests=event.resume_requests,
             )
         elif isinstance(event, _VoiceDecision):
-            upstream.send_message(
-                {
-                    "id": event.pending.rpc_id,
-                    "result": _approval_result(event.pending, event.decision),
-                }
-            )
+            self._send_decision(upstream, event)
         else:
             raise RuntimeError("Codex TUI proxy received an unknown event")
         return True
+
+    def _send_decision(self, upstream: AppServerTransport, event: _VoiceDecision) -> None:
+        pending, receipt = event.pending, event.receipt
+        if receipt is not None and not receipt.set_running_or_notify_cancel():
+            # Cutover cancelled the write. The original TUI can still decide.
+            with self._lock:
+                suppressed = self._suppressed_by_rpc.get(pending.rpc_key)
+                if suppressed is not None and suppressed.token == pending.token:
+                    self._suppressed_by_rpc.pop(pending.rpc_key)
+                    if (
+                        not suppressed.server_resolved and not suppressed.tui_response_seen
+                        and len(self._pending_by_token) < self.max_pending_approvals
+                        and pending.expires_at > int(time.time() * 1000)
+                    ):
+                        self._pending_by_token[pending.token] = pending
+                        self._pending_by_rpc[pending.rpc_key] = pending.token
+            return
+        try:
+            upstream.send_message({"id": pending.rpc_id, "result": _approval_result(pending, event.decision)})
+        except Exception as error:
+            if receipt is not None:
+                receipt.set_exception(error)
+            raise
+        if receipt is not None:
+            receipt.set_result(EffectOutcome.ACCEPTED)
 
     def _drain_events(
         self,
@@ -507,11 +546,29 @@ class CodexTuiProxy:
         message: dict[str, Any],
         *,
         track_approvals: bool,
-        resume_requests: set[tuple[str, str]],
+        resume_requests: dict[tuple[str, str], str],
     ) -> None:
+        expected = _take_resume_request(message, resume_requests)
+        selected = None
+        permissions = self.launch_permissions
+        if expected and permissions is not None and _resume_may_open_read_only(message.get("error")):
+            # Codex can switch the TUI to history after this error. Retire the
+            # old target before the TUI sees it, even if loading history fails.
+            self._notify_thread_resumed(None)
+        if expected is not None and "error" not in message:
+            result = message.get("result")
+            if isinstance(result, dict):
+                selected = _selected_thread(result, expected)
+            if permissions is not None and (selected is None or not permissions.matches(result)):
+                frontend.send_message(_selection_error(
+                    message["id"], "The Codex thread's workspace or permissions do not match this DeskHelm launch."
+                ))
+                return
+        resumed_thread_id = selected["id"] if selected is not None and selected.get("ephemeral") is not True else ""
+        if resumed_thread_id and permissions is None:
+            self._notify_thread_resumed(resumed_thread_id)
         frontend.send_message(message)
-        resumed_thread_id = _resumed_thread_id(message, resume_requests)
-        if resumed_thread_id:
+        if resumed_thread_id and permissions is not None:
             self._notify_thread_resumed(resumed_thread_id)
         if not track_approvals:
             return
@@ -572,15 +629,36 @@ class CodexTuiProxy:
 
     def _handle_tui_message(
         self,
+        frontend: _ServerWebSocketConnection,
         upstream: AppServerTransport,
         message: dict[str, Any],
         *,
         track_approvals: bool,
-        resume_requests: set[tuple[str, str]],
+        resume_requests: dict[tuple[str, str], str],
     ) -> None:
-        resume_request = _resume_request_key(message)
-        if resume_request is not None:
-            resume_requests.add(resume_request)
+        resume_request = _resume_request(message, track_approvals)
+        permissions = self.launch_permissions
+        method = message.get("method")
+        if permissions is not None and isinstance(method, str) and method in _THREAD_SELECTION_METHODS:
+            if resume_request is None:
+                if "id" in message:
+                    frontend.send_message(_selection_error(message["id"], "Invalid Codex thread selection request."))
+                return
+            key, _ = resume_request
+            if key in resume_requests:
+                raise ValueError("Codex repeated an outstanding thread selection request ID")
+            if len(resume_requests) >= self.max_queued_events:
+                frontend.send_message(_selection_error(message["id"], "DeskHelm is waiting for Codex thread selections."))
+                return
+            if method == "thread/start":
+                params = message.get("params")
+                if params is not None and not isinstance(params, dict):
+                    frontend.send_message(_selection_error(message["id"], "Invalid Codex thread selection request."))
+                    return
+                message = {**message, "params": permissions.thread_start(params or {})}
+        if resume_request is not None and len(resume_requests) < self.max_queued_events:
+            key, thread_id = resume_request
+            resume_requests[key] = thread_id
         if not track_approvals:
             upstream.send_message(message)
             return
@@ -602,17 +680,16 @@ class CodexTuiProxy:
             else:
                 suppressed = self._suppressed_by_rpc.get(rpc_key)
                 if suppressed is not None:
-                    if suppressed.server_resolved:
-                        self._suppressed_by_rpc.pop(rpc_key, None)
+                    if not suppressed.server_resolved and suppressed.receipt is not None and suppressed.receipt.cancel():
+                        # A native answer can win while the remote decision is unwritten.
+                        self._suppressed_by_rpc.pop(rpc_key)
+                        callback_token = suppressed.token
                     else:
-                        self._suppressed_by_rpc[rpc_key] = _SuppressedApproval(
-                            token=suppressed.token,
-                            expires_at=suppressed.expires_at,
-                            server_resolved=False,
-                            tui_response_seen=True,
-                            notified=suppressed.notified,
-                        )
-                    suppress = True
+                        if suppressed.server_resolved:
+                            self._suppressed_by_rpc.pop(rpc_key)
+                        else:
+                            self._suppressed_by_rpc[rpc_key] = replace(suppressed, tui_response_seen=True)
+                        suppress = True
         if suppress:
             return
         try:
@@ -634,20 +711,21 @@ class CodexTuiProxy:
                 self._pending_by_token.pop(token, None)
             suppressed = self._suppressed_by_rpc.get(rpc_key)
             if suppressed is not None:
+                if suppressed.receipt is not None:
+                    suppressed.receipt.cancel()
                 if not suppressed.notified:
                     suppressed_token = suppressed.token
                 if suppressed.tui_response_seen:
                     self._suppressed_by_rpc.pop(rpc_key, None)
                 else:
-                    self._suppressed_by_rpc[rpc_key] = _SuppressedApproval(
-                        token=suppressed.token,
+                    self._suppressed_by_rpc[rpc_key] = replace(
+                        suppressed,
                         expires_at=min(
                             suppressed.expires_at,
                             int(time.time() * 1000)
                             + _RESOLVED_SUPPRESSION_MILLISECONDS,
                         ),
                         server_resolved=True,
-                        tui_response_seen=False,
                         notified=True,
                     )
         if token:
@@ -698,6 +776,7 @@ class CodexTuiProxy:
                 for suppressed in self._suppressed_by_rpc.values()
                 if not suppressed.notified
             )
+            decisions = self._decisions
             self._pending_by_token.clear()
             self._pending_by_rpc.clear()
             self._suppressed_by_rpc.clear()
@@ -707,6 +786,14 @@ class CodexTuiProxy:
             self._decisions = None
             self._connection_stop = None
             self._primary_connection_generation = 0
+        if decisions is not None:
+            while True:
+                try:
+                    event = decisions.get_nowait()
+                except Empty:
+                    break
+                if isinstance(event, _VoiceDecision) and event.receipt is not None:
+                    event.receipt.cancel()
         for token in unresolved:
             self._notify_resolved(token)
 
@@ -719,7 +806,7 @@ class CodexTuiProxy:
         except Exception:
             pass
 
-    def _notify_thread_resumed(self, thread_id: str) -> None:
+    def _notify_thread_resumed(self, thread_id: str | None) -> None:
         callback = self._on_thread_resumed
         if callback is None:
             return
@@ -947,35 +1034,63 @@ def _rpc_key(value: str | int) -> tuple[str, str]:
     return ("string" if isinstance(value, str) else "integer", str(value))
 
 
-def _resume_request_key(message: dict[str, Any]) -> tuple[str, str] | None:
-    if message.get("method") != "thread/resume":
+def _resume_request(
+    message: dict[str, Any], primary: bool
+) -> tuple[tuple[str, str], str] | None:
+    method = message.get("method")
+    if method == "thread/resume":
+        params = message.get("params")
+        thread_id = params.get("threadId") if isinstance(params, dict) else None
+        if not isinstance(thread_id, str) or not thread_id or len(thread_id) > 512:
+            return None
+    elif method in {"thread/start", "thread/fork"} and primary:
+        thread_id = ""
+    else:
         return None
     try:
-        return _rpc_key(_rpc_id(message.get("id")))
+        return _rpc_key(_rpc_id(message.get("id"))), thread_id
     except ValueError:
         return None
 
 
-def _resumed_thread_id(
+def _take_resume_request(
     message: dict[str, Any],
-    resume_requests: set[tuple[str, str]],
-) -> str:
-    if "method" in message or "error" in message:
-        return ""
+    resume_requests: dict[tuple[str, str], str],
+) -> str | None:
+    if "method" in message:
+        return None
     try:
         request_key = _rpc_key(_rpc_id(message.get("id")))
     except ValueError:
-        return ""
-    if request_key not in resume_requests:
-        return ""
-    resume_requests.discard(request_key)
-    result = message.get("result")
-    if not isinstance(result, dict):
-        return ""
+        return None
+    return resume_requests.pop(request_key, None)
+
+
+def _selected_thread(result: dict[str, Any], expected: str) -> dict[str, Any] | None:
     thread = result.get("thread")
     if not isinstance(thread, dict):
-        return ""
+        return None
     thread_id = thread.get("id")
     if not isinstance(thread_id, str) or not thread_id or len(thread_id) > 512:
-        return ""
-    return thread_id
+        return None
+    if expected and expected != thread_id:
+        return None
+    return thread
+
+
+def _resume_may_open_read_only(error: object) -> bool:
+    if not isinstance(error, dict):
+        return False
+    message = error.get("message")
+    if isinstance(message, str) and "already has an active writer" in message:
+        return True
+    data = error.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("modelProvider"), str):
+        return False
+    kind = data.get("type")
+    fields = _PROVIDER_RESUME_ERROR_FIELDS.get(kind) if isinstance(kind, str) else None
+    return fields is not None and all(isinstance(data.get(field), str) for field in fields)
+
+
+def _selection_error(rpc_id: Any, message: str) -> dict[str, Any]:
+    return {"id": rpc_id, "error": {"code": -32000, "message": message}}

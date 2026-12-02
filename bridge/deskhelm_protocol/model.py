@@ -42,6 +42,7 @@ class MessageType(StrEnum):
     EFFECT_RESULT = "effect_result"
     SESSION_CLOSE = "session_close"
     SUBSCRIBE = "subscribe"
+    SUBSCRIBED = "subscribed"
     SNAPSHOT = "snapshot"
     DELTA = "delta"
     INTERACTION = "interaction"

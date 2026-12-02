@@ -49,7 +49,7 @@ def session_for(agent: str, cwd: Path, project_id: str | None = None, session_id
 def _session_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--socket", type=Path, default=None)
     parser.add_argument("--project-id", default=None)
-    parser.add_argument("--session-id", default=None)
+    parser.add_argument("--session-id", default=None, help="session ID, or an ID prefix for Codex")
     parser.add_argument("--agent-workdir", type=Path, default=None, help="the project directory; defaults to here")
 
 
@@ -130,6 +130,7 @@ def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             sandbox=args.codex_sandbox,
             yolo=args.yolo,
             voice=voice,
+            session_id_prefix=args.session_id,
         )
 
     driver = build_driver(args.agent, cwd, digest)

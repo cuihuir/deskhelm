@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -28,6 +29,8 @@ from deskhelm_voice_host.launch import VOICE_ENVIRONMENT, voice_host_command
 
 from .app_server import detect_codex_version
 from .driver import CodexSession
+from .tui_permissions import CodexLaunchPermissions
+from .tui_proxy import CodexTuiProxy
 
 START_TIMEOUT_SECONDS = 15.0
 STOP_TIMEOUT_SECONDS = 5.0
@@ -52,8 +55,16 @@ def codex_sockets(digest: str) -> tuple[Path, Path]:
     return root / f"codex-{digest}-app.sock", root / f"codex-{digest}-tui.sock"
 
 
-def tui_command(codex: str, proxy_socket: Path, *, sandbox: str, yolo: bool) -> list[str]:
+def _uses_managed_resume_permissions(version: str) -> bool:
+    match = re.fullmatch(r"codex-cli (\d+)\.(\d+)\.\d+(?:[-+].+)?", version)
+    return match is not None and tuple(map(int, match.groups())) >= (0, 172)
+
+
+def tui_command(codex: str, proxy_socket: Path, *, sandbox: str, yolo: bool, version: str = "") -> list[str]:
     command = [codex, "--remote", f"unix://{proxy_socket}"]
+    if _uses_managed_resume_permissions(version):
+        # 0.172 rejects /resume in a remote TUI with launch permission flags.
+        return command
     if yolo:
         return [*command, "--yolo"]
     return [*command, "--sandbox", sandbox, "--ask-for-approval", "on-request"]
@@ -70,6 +81,7 @@ def run_codex_host(
     sandbox: str = "read-only",
     yolo: bool = False,
     voice: list[str] | None = None,
+    session_id_prefix: str | None = None,
 ) -> int:
     """Run the managed TUI; ``voice`` holds voice host arguments to start it too."""
     if sandbox not in SANDBOXES:
@@ -92,20 +104,34 @@ def run_codex_host(
         # A missing microphone is found before the TUI takes the terminal.
         return 1
 
+    proxy_factory = None
+    managed_permissions = _uses_managed_resume_permissions(version)
+    if managed_permissions:
+        permissions = CodexLaunchPermissions(cwd, "danger-full-access" if yolo else sandbox)
+        proxy_factory = lambda: CodexTuiProxy(proxy_socket, app_socket, launch_permissions=permissions)
+
     driver = CodexSession(
         session,
         socket_path=app_socket,
         runtime_version=version,
         tui_proxy_socket_path=proxy_socket,
+        tui_proxy_factory=proxy_factory,
+        require_tui_selection=managed_permissions,
         approvals=ApprovalSupport.NONE if yolo else ApprovalSupport.ANSWERABLE,
+        bind=lambda binding: link.bind(binding),
+        session_id_prefix=session_id_prefix,
     )
-    link = BridgeLink(socket_path, session, driver, client_id=client_id, ensure_bridge=ensure_bridge)
+    link = BridgeLink(
+        socket_path, None, driver, client_id=client_id, ensure_bridge=ensure_bridge,
+        perform_bound=driver.perform_bound, capture_state=driver.state,
+    )
     terminal = termios.tcgetattr(sys.stdin.fileno())
     stderr = sys.stderr
     app_server: subprocess.Popen[bytes] | None = None
     relay: subprocess.Popen[bytes] | None = None
     speech: subprocess.Popen[bytes] | None = None
     speech_noted = False
+    voice_focused = False
     log: Any = None
     signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     previous = {number: signal.getsignal(number) for number in signals}
@@ -128,16 +154,9 @@ def run_codex_host(
         )
         _wait_for_socket(app_socket, app_server, "the Codex app-server")
         link.start()
-        # Facts sent before the session opens would be lost, so wait briefly.
-        if not link.opened.wait(OPEN_TIMEOUT_SECONDS):
-            print("deskhelm host: the Bridge is not reachable yet; continuing", file=sys.stderr)
         driver.start(link.emit)
         _wait_for_socket(proxy_socket, app_server, "the Codex TUI proxy")
-        print(f"deskhelm host: codex session {session.session_id} on {socket_path}", file=sys.stderr)
         if voice is not None:
-            # Starting this session with voice is the explicit choice to
-            # speak to it, as `deskhelm codex --voice` always meant.
-            _focus(socket_path, session, f"{client_id}-focus")
             speech = _start_voice(voice, runtime_directory() / f"codex-{digest}-voice.log")
         # The TUI owns the terminal now; diagnostics from host threads go to
         # an owner-only log instead of the screen.
@@ -153,7 +172,7 @@ def run_codex_host(
                 *redaction_arguments(),
                 "--guard-ctrl-c",
                 "--",
-                *tui_command(codex, proxy_socket, sandbox=sandbox, yolo=yolo),
+                *tui_command(codex, proxy_socket, sandbox=sandbox, yolo=yolo, version=version),
             ],
             cwd=cwd,
         )
@@ -170,6 +189,12 @@ def run_codex_host(
                 # The TUI goes on without voice; the voice log says why.
                 print(f"deskhelm host: the voice host stopped with code {speech.returncode}", file=sys.stderr)
                 speech_noted = True
+            if speech is not None and not speech_noted and not voice_focused:
+                binding = link.connected_session()
+                if binding is not None and binding == driver.initial_binding():
+                    # --voice explicitly focuses the first confirmed selection once.
+                    voice_focused = True
+                    _focus(socket_path, binding, f"{client_id}-focus")
             time.sleep(0.1)
     except _Stopped as stopped:
         stopped_by = stopped.signal_number

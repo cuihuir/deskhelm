@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "bridge/deskhelm_web/assets/index.html"
+        ],
+        "createdAt": "2026-12-02T03:04:49.152Z",
+        "reason": "Codex review: the labeled indicator follows a live connection attempt or a synchronized starting/working session; reduced-motion disables the animation."
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "bridge/deskhelm_web/assets/app.css"
+        ],
+        "createdAt": "2026-12-02T03:04:55.048Z",
+        "reason": "Codex review: line 269 styles a semantic Markdown blockquote with a neutral quote rule marking the extent of the quoted passage."
+      }
+    ]
+  }
+}

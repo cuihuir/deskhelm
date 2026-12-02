@@ -3,7 +3,7 @@
 import { catalog, control, openStream, sessionFields } from "./api.js";
 import { newId } from "./dom.js";
 import { createStore, storageGet, storageSet } from "./store.js";
-import { countdown, relativeTime, resultText } from "./text.js";
+import { UNKNOWN_OUTCOMES, countdown, relativeTime, resultText } from "./text.js";
 import { mountComposer } from "./views/composer.js";
 import { mountDetails } from "./views/details.js";
 import { mountHeader } from "./views/header.js";
@@ -25,47 +25,51 @@ function announce(text) {
 
 async function run(kind, session, extra) {
   const result = await control({ kind, ...sessionFields(session), command_id: newId(), ...extra });
+  if (UNKNOWN_OUTCOMES.has(result.payload.code || result.payload.error)) store.setUnknown(session.key, true);
   announce(resultText(result.payload, result.ok));
   return result;
+}
+
+async function respond(kind, session, epoch, approvalId, answers) {
+  if (epoch !== store.state.epoch || !store.canControl(session) || store.state.selected !== session.key
+      || store.state.deciding.has(approvalId)) return;
+  const ticket = store.selected().approvals.find((entry) => entry.approval_id === approvalId);
+  if (!ticket || !ticket.answerable || ticket.expires_at <= Date.now()
+      || ticket.kind !== (kind === "answer" ? "input" : "approval")) return;
+  store.setDeciding(approvalId, true);
+  await run(kind, session, { approval_id: approvalId, answers });
+  if (epoch === store.state.epoch) store.setDeciding(approvalId, false);
 }
 
 const actions = {
   announce,
   async focus() {
     const session = store.selected();
-    if (session) await run("focus", session);
+    if (store.canControl(session)) await run("focus", session);
   },
   async interrupt() {
     const session = store.selected();
-    if (session) await run("interrupt", session);
+    if (store.canControl(session)) await run("interrupt", session);
   },
-  async decide(kind, approvalId) {
-    const session = store.selected();
-    if (!session || store.state.deciding.has(approvalId)) return;
-    store.setDeciding(approvalId, true);
-    await run(kind, session, { approval_id: approvalId });
-    store.setDeciding(approvalId, false);
-  },
-  // Answers by question id; true once the agent has them.
-  async answer(approvalId, answers) {
-    const session = store.selected();
-    if (!session || store.state.deciding.has(approvalId)) return false;
-    store.setDeciding(approvalId, true);
-    const result = await run("answer", session, { approval_id: approvalId, answers });
-    store.setDeciding(approvalId, false);
-    return result.ok && result.payload.code === "dispatched";
-  },
+  respond,
   async loadCatalog(session) {
+    if (!store.canControl(session)) return;
     const rev = session.catalog_rev;
-    store.setCatalog(session.key, { status: "loading", data: null, rev });
+    const loading = { status: "loading", data: null, rev };
+    store.setCatalog(session.key, loading);
     const result = await catalog(session);
-    store.setCatalog(session.key, { status: result.ok ? "ready" : "failed", data: result.payload, rev });
+    if (store.state.catalogs.get(session.key) === loading) {
+      store.setCatalog(session.key, { status: result.ok ? "ready" : "failed", data: result.payload, rev });
+    }
   },
-  async configure(session, model, effort) {
+  async configure(session, epoch, model, effort) {
+    if (epoch !== store.state.epoch || !store.canControl(session) || store.state.selected !== session.key) return;
     const entry = store.state.catalogs.get(session.key);
     if (!entry || entry.status !== "ready" || entry.applying) return;
-    store.setCatalog(session.key, { ...entry, applying: true });
+    const applying = { ...entry, applying: true };
+    store.setCatalog(session.key, applying);
     const result = await run("configure_session", session, { model, effort: effort || null });
+    if (store.state.catalogs.get(session.key) !== applying) return;
     const data = { ...entry.data };
     // A choice shows at once and the host's next catalog confirms it; a reset
     // waits for that catalog to name the agent's own model.
@@ -82,8 +86,8 @@ const actions = {
       actions.loadCatalog(session);
     }
   },
-  insertText(text) {
-    if (composer) composer.insert(text);
+  insertText(session, text) {
+    if (composer && store.state.selected === session.key) composer.insert(text);
   },
   toggleTheme() {
     applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light", true);
