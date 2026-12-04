@@ -1,0 +1,335 @@
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+import socket
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import time
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from deskhelm_claude_adapter.live_host import LiveClaude
+from deskhelm_claude_adapter import discovery, live_host, live_transport
+from deskhelm_claude_adapter.live_transport import LiveTransport, process_start_time
+from deskhelm_client.connection import BridgeClient
+from deskhelm_core.server import BridgeServer
+from deskhelm_protocol import EffectKind, EffectOutcome
+
+
+class _UnixHTTP(HTTPConnection):
+    def __init__(self, path):
+        super().__init__("localhost", timeout=3)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(str(self.path))
+
+
+class ClaudeLiveHostTests(unittest.TestCase):
+    def setUp(self):
+        self.project = Path(self.enterContext(TemporaryDirectory(prefix="dcl-")))
+        self.path = self.project / "m.sock"
+        self.bridge = BridgeServer(self.project / "bridge.sock")
+        self.bridge.start()
+        self.addCleanup(self.bridge.close)
+        pid = os.getpid()
+        start = process_start_time(pid)
+        self.assertIsNotNone(start)
+        self.foreground = True
+        self.enterContext(patch.object(live_transport, "process_start_time", side_effect=lambda pid, *, foreground:
+                                       start if self.foreground else None))
+        self.host = LiveClaude(self.project, self.bridge.socket_path, "fixture", pid, start)
+        self.enterContext(patch.object(self.host, "_foreground", side_effect=lambda: self.foreground))
+        self.host.link.start()
+        self.addCleanup(self.host.close)
+        self.session_id = str(uuid4())
+        self.selection = 1
+        self.token = uuid4().hex
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(self.path))
+        listener.listen(12)
+        self.transport = LiveTransport(listener, self.host, self.token, pid, start)
+        server = Thread(target=self.transport.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        server.start()
+        self.addCleanup(self.transport.server_close)
+        self.addCleanup(server.join, 2)
+        self.addCleanup(self.transport.shutdown)
+        self.work = self.enterContext(ThreadPoolExecutor(max_workers=2))
+        self.interactions = []
+        self.client = BridgeClient(self.bridge.socket_path, client_id="fixture", interaction=True,
+                                   on_interaction=lambda event, _: self.interactions.append(event))
+        self.client.start()
+        self.addCleanup(self.client.close)
+        self.assertTrue(self.client.wait_ready(2))
+
+    def _until(self, lookup):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            self.host.tick()
+            result = lookup()
+            if result:
+                return result
+            time.sleep(0.01)
+        self.fail("expected state did not arrive")
+
+    def _post(self, path, *, token=None, **fields):
+        connection = _UnixHTTP(self.path)
+        message = {"session_id": self.session_id, "selection": self.selection, **fields}
+        try:
+            connection.request("POST", path, json.dumps(message), {
+                "Content-Type": "application/json", "X-DeskHelm-Launch": self.token if token is None else token,
+            })
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            connection.close()
+
+    def _event(self, name, **fields):
+        self.assertEqual(self._post("/event", type=name, **fields), (200, {}))
+
+    def _select(self, approvals=False):
+        self._event("select", cwd=str(self.project), approvals=approvals)
+        return self._until(lambda: next(iter(self.client.console().sessions), None))
+
+    def _messages(self):
+        return [event["payload"]["text"] for event in self.interactions if event["kind"] == "message"]
+
+    def _wait_for_completed_turn(self, key):
+        def idle_after_completion():
+            session = self.client.console().session(key)
+            return (session is not None and session["activity"] == "idle"
+                    and (session["last_outcome"] or {}).get("status") == "completed")
+
+        self._until(idle_after_completion)
+
+    def test_remote_submit_and_keyboard_observation_are_once_on_the_same_lease(self):
+        key = self._select()
+        self.assertNotIn(self.session_id, key.session_id)
+        self.assertEqual(self._messages(), [])
+        self._event("user", text="Native first")
+        self._event("turn_start", turn_id="native-turn")
+        self._event("turn_complete", turn_id="native-turn", reason="answer", answer="Native reply")
+        self._until(lambda: self._messages() == ["Native first", "Native reply"])
+        self._wait_for_completed_turn(key)
+        result = self.work.submit(self.client.command, "submit_prompt", key, {"text": "Remote"}, command_id="remote")
+        offered = self._until(lambda: self._post("/poll")[1].get("command"))
+        self.assertEqual(offered, {"id": "remote", "text": "Remote"})
+        self.assertEqual(self._post("/poll"), (200, {}))
+        self._event("user", text="Remote", command_id="remote")
+        self._event("turn_start", turn_id="remote-turn", command_id="remote")
+        self.assertEqual(self._post("/result", id="remote", status="accepted"), (200, {}))
+        self._event("turn_complete", turn_id="remote-turn", reason="answer", answer="Remote reply")
+        self.assertEqual(result.result(timeout=2).code, "dispatched")
+        self._until(lambda: len(self._messages()) == 4)
+        self.assertEqual(self._messages(), ["Native first", "Native reply", "Remote", "Remote reply"])
+        self.assertEqual(tuple(self.client.console().sessions), (key,))
+
+    def test_retry_and_wrong_scope_cannot_deliver_a_command(self):
+        key = self._select()
+        outcome = self.host.perform_bound(key, EffectKind.SUBMIT, {"command_id": "offered", "text": "once"})
+        self.assertEqual(self._post("/poll")[1]["command"]["text"], "once")
+        self.assertEqual(self._post("/poll"), (200, {}))
+        self._event("end")
+        with self.assertRaisesRegex(RuntimeError, "unknown"):
+            outcome.result(timeout=1)
+        self.assertEqual(self._post("/result", id="offered", status="accepted"), (409, {}))
+        self.assertEqual(self._post("/event", type="select", cwd=str(self.project)), (409, {}))
+        self._until(lambda: not self.client.console().sessions)
+        self.selection += 1
+        current = self._select()
+        self.assertNotEqual(current, key)
+        self.assertEqual(self.host.perform_bound(key, EffectKind.SUBMIT, {"text": "stale"}),
+                         EffectOutcome.UNDELIVERED)
+        self.assertEqual(self._post("/poll"), (200, {}))
+        for text in (" /clear", "\ufeff\t /path", "\x1b[A"):
+            self.assertEqual(self.client.command("submit_prompt", current, {"text": text}).code, "unsupported")
+
+    def test_idle_poll_wakes_for_a_single_offer(self):
+        key = self._select()
+        waiter = self.work.submit(self._post, "/poll", wait=True)
+        self._until(lambda: self.host._poll_waiter is not None)
+        self.assertEqual(self._post("/poll", wait=True), (200, {}))
+        result = self.work.submit(self.client.command, "submit_prompt", key, {"text": "Wake"}, command_id="wake")
+        self.assertEqual(waiter.result(timeout=1), (200, {"command": {"id": "wake", "text": "Wake"}}))
+        self.assertEqual(self._post("/poll", wait=True), (200, {}))
+        self.assertEqual(self._post("/result", id="wake", status="accepted"), (200, {}))
+        self.assertEqual(result.result(timeout=2).code, "dispatched")
+
+    def test_waiting_poll_tears_down_on_selection_change_and_host_close(self):
+        key = self._select()
+        old_waiter = self.work.submit(self._post, "/poll", wait=True)
+        self._until(lambda: self.host._poll_waiter is not None)
+        self.selection += 1
+        self._event("select", cwd=str(self.project))
+        self.assertEqual(old_waiter.result(timeout=1), (409, {}))
+        self._until(lambda: any(current != key for current in self.client.console().sessions))
+        current_waiter = self.work.submit(self._post, "/poll", wait=True)
+        self._until(lambda: self.host._poll_waiter is not None)
+        self.host.close()
+        self.assertEqual(current_waiter.result(timeout=1), (409, {}))
+
+    def test_idle_poll_expires_and_busy_poll_returns_immediately(self):
+        self._select()
+        self.assertEqual(self._post("/poll", wait=True, busy=True), (200, {}))
+        with patch.object(live_host, "_POLL_WAIT_SECONDS", 0.15):
+            waiter = self.work.submit(self._post, "/poll", wait=True)
+            self._until(lambda: self.host._poll_waiter is not None)
+            self.assertEqual(waiter.result(timeout=1), (200, {}))
+            self.assertIsNone(self.host._poll_waiter)
+
+    def test_token_wrong_peer_and_nested_events_cannot_replace_the_selection(self):
+        self.assertEqual(self._post("/event", type="select", token="wrong", cwd=str(self.project)), (403, {}))
+        key = self._select()
+        self.assertEqual(self._post("/event", type="select", selection=2, cwd=str(self.project),
+                                    agent_id="subagent"), (400, {}))
+        body = json.dumps({"type": "select", "selection": 2, "session_id": str(uuid4()), "cwd": str(self.project)})
+        request = (f"POST /event HTTP/1.1\r\nHost: localhost\r\nX-DeskHelm-Launch: {self.token}\r\n"
+                   f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n{body}")
+        completed = subprocess.run([sys.executable, "-c", """
+import socket, sys
+with socket.socket(socket.AF_UNIX) as sock:
+    sock.connect(sys.argv[1])
+    try:
+        sock.sendall(sys.stdin.buffer.read())
+        assert sock.recv(4096) == b''
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+""", str(self.path)], input=request, text=True, timeout=3, capture_output=True)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(tuple(self.client.console().sessions), (key,))
+
+    def test_background_job_loses_the_lease_and_foreground_gets_a_fresh_key(self):
+        key = self._select()
+        self.foreground = False
+        with self.assertRaises(OSError):
+            self._post("/poll")
+        self._until(lambda: not self.client.console().sessions)
+        self.foreground = True
+        self.selection += 1
+        self.assertNotEqual(self._select(), key)
+
+    def test_approval_uses_one_native_exchange_and_native_settlement_retires_ticket(self):
+        key = self._select(approvals=True)
+        self._event("turn_start", turn_id="tool-turn")
+        self.assertEqual(self._post("/permission", id="question", tool="AskUserQuestion"), (200, {}))
+
+        native = self.work.submit(self._post, "/permission", id="native-request", tool="Bash", detail="native")
+        ticket = self._until(lambda: self.client.console().approvals(key))[0]
+        self._event("permission_end", id="native-request", reason="native")
+        self.assertEqual(native.result(timeout=1), (200, {}))
+        self._until(lambda: not self.client.console().approvals(key))
+        self.assertEqual(self.client.command("approve", key, {"approval_id": ticket["approval_id"]}).code,
+                         "approval_already_decided")
+
+        remote = self.work.submit(self._post, "/permission", id="remote-request", tool="Bash", detail="remote")
+        ticket = self._until(lambda: self.client.console().approvals(key))[0]
+        decision = self.work.submit(self.client.command, "reject", key, {"approval_id": ticket["approval_id"]})
+        self.assertEqual(remote.result(timeout=1), (200, {"decision": "reject"}))
+        self.assertFalse(decision.done())
+        self.assertEqual(self._post("/permission-result", id="remote-request", status="accepted"), (200, {}))
+        self.assertEqual(decision.result(timeout=2).code, "dispatched")
+        self.assertEqual(self._post("/permission", id="remote-request", tool="Bash", detail="remote"), (200, {}))
+        self._until(lambda: not self.client.console().approvals(key))
+
+    def test_competing_writer_fences_remote_decisions_and_leaves_native_terminal_usable(self):
+        self.host._executable = "claude"
+        key = self._select(approvals=True)
+        self._event("turn_start", turn_id="tool-turn")
+        permission = self.work.submit(self._post, "/permission", id="permission", tool="Bash", detail="test")
+        ticket = self._until(lambda: self.client.console().approvals(key))[0]
+        with patch.object(discovery, "_competing_writer", return_value=True) as writer:
+            self.assertEqual(self.client.command("approve", key, {"approval_id": ticket["approval_id"]}).code,
+                             "undelivered")
+            self.assertEqual(permission.result(timeout=1), (200, {}))
+            self._event("turn_complete", turn_id="tool-turn", reason="answer", answer="Native reply")
+            self._wait_for_completed_turn(key)
+            self.assertEqual(self.client.command("submit_prompt", key, {"text": "Blocked"}).code, "undelivered")
+            self.assertEqual(self._post("/poll"), (200, {}))
+            self._until(lambda: "Native reply" in self._messages())
+            self.assertEqual(sum("Another Claude process" in text for text in self._messages()), 1)
+            self.assertEqual(writer.call_count, 1)
+
+    def test_bridge_restart_reopens_the_same_key_with_native_turn_and_pending_approval(self):
+        key = self._select(approvals=True)
+        self._event("turn_start", turn_id="tool-turn")
+        native = self.work.submit(self._post, "/permission", id="native-request", tool="Bash", detail="native")
+        self._until(lambda: self.client.console().approvals(key))
+        original = self.client.console().instance_id
+        self.bridge.close()
+        replacement = BridgeServer(self.bridge.socket_path)
+        replacement.start()
+        self.addCleanup(replacement.close)
+        self._until(lambda: self.client.console().instance_id != original and self.client.console().approvals(key))
+        self.assertEqual(tuple(self.client.console().sessions), (key,))
+        self._event("permission_end", id="native-request", reason="native")
+        self.assertEqual(native.result(timeout=1), (200, {}))
+        self._event("turn_complete", turn_id="tool-turn", reason="answer", answer="Continued")
+        self._until(lambda: "Continued" in self._messages())
+
+
+class ClaudeLiveCleanupTests(unittest.TestCase):
+    def test_sidecar_cleans_only_the_private_mod_and_listener(self):
+        for stop_sidecar in (False, True):
+            with self.subTest(stop_sidecar=stop_sidecar):
+                self._check_cleanup(stop_sidecar)
+
+    def _check_cleanup(self, stop_sidecar):
+        with TemporaryDirectory(prefix="dcl-") as directory:
+            runtime = Path(directory) / "deskhelm"
+            runtime.mkdir(mode=0o700)
+            private = runtime / "cl-fixture"
+            private.mkdir(mode=0o700)
+            original = runtime / "original-assets"
+            original.mkdir(mode=0o700)
+            original_file = original / "mod.js"
+            original_file.write_text("original")
+            shutil.copytree(original, private / "mod")
+            (private / "mod" / "generated.d.ts").write_text("vendor managed")
+            unrelated = runtime / "unrelated"
+            unrelated.write_text("unrelated")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                path = private / "m.sock"
+                listener.bind(str(path))
+                path.chmod(0o600)
+                listener.listen(12)
+                with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                                      stdin=subprocess.PIPE) as native:
+                    start_time = process_start_time(native.pid)
+                    self.assertIsNotNone(start_time)
+                    args = [sys.executable, "-m", "deskhelm_claude_adapter.live_host", "--listener-fd",
+                            str(listener.fileno()), "--bridge", str(runtime / "bridge.sock"),
+                            "--native-pid", str(native.pid), "--native-start-time", str(start_time),
+                            "--version", "fixture"]
+                    env = {**os.environ, "XDG_RUNTIME_DIR": directory, "DESKHELM_CLAUDE_LIVE_TOKEN": uuid4().hex}
+                    with subprocess.Popen(args, pass_fds=(listener.fileno(),), env=env,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as sidecar:
+                        if stop_sidecar:
+                            # Wait for the sidecar to reject a different peer.
+                            # Its signal handler is installed by then.
+                            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                                probe.settimeout(2)
+                                probe.connect(str(path))
+                                self.assertEqual(probe.recv(4096), b"")
+                            sidecar.terminate()
+                        else:
+                            native.communicate(timeout=2)
+                        _, stderr = sidecar.communicate(timeout=3)
+                        self.assertEqual(sidecar.returncode, 0, stderr.decode())
+                    if stop_sidecar:
+                        native.communicate(timeout=2)
+            self.assertFalse(private.exists())
+            self.assertEqual(original_file.read_text(), "original")
+            self.assertEqual(unrelated.read_text(), "unrelated")
+            self.assertFalse((runtime / "bridge.sock").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

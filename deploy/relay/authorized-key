@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 2
+}
+
+[ "$#" -eq 2 ] || fail 'Usage: authorized-key PUBLIC_PORT PUBLIC_KEY_FILE'
+
+port=$1
+public_key_file=$2
+case "$port" in
+    ''|*[!0-9]*|0*|??????*) fail 'Public port must be between 1024 and 65535' ;;
+esac
+[ "$port" -ge 1024 ] && [ "$port" -le 65535 ] ||
+    fail 'Public port must be between 1024 and 65535'
+
+key=$(LC_ALL=C awk '
+    NR == 1 && $1 == "ssh-ed25519" && $2 ~ /^[a-zA-Z0-9+\/=]+$/ {
+        print $1, $2
+        next
+    }
+    { exit 1 }
+' < "$public_key_file") || fail 'Expected one Ed25519 public key'
+[ -n "$key" ] && printf '%s\n' "$key" | ssh-keygen -l -f /dev/stdin > /dev/null 2>&1 ||
+    fail 'Invalid Ed25519 public key'
+
+printf 'restrict,port-forwarding,permitlisten="0.0.0.0:%s" %s\n' "$port" "$key"

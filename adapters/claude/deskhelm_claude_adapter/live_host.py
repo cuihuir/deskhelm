@@ -1,0 +1,544 @@
+"""Bridge host for the mod inside one native foreground Claude terminal."""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import Future
+from contextlib import ExitStack, suppress
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import signal
+import socket
+import stat
+from threading import Condition, Event
+import time
+from typing import Any, Callable
+from uuid import UUID, uuid4
+
+from deskhelm_host.driver import SessionState
+from deskhelm_host.link import BridgeLink
+from deskhelm_protocol import (
+    ApprovalOverflow, ApprovalSupport, CapabilityMatrix, EffectKind, EffectOutcome, FactKind,
+    Failure, InputSupport, OpenRequest, PromptWhileBusy, RequestKind, RuntimeIdentity, SessionKey,
+)
+from deskhelm_protocol.model import MAX_DETAIL_CHARS, MAX_TEXT_CHARS, identity_field
+from deskhelm_protocol.paths import runtime_directory
+
+from .command import NativeSessionUnavailable, native_session_lease
+from .discovery import WriterConflict
+from .driver import _clip, _label
+from .live_transport import LiveTransport, live_marker_address, process_start_time
+
+_HEARTBEAT_SECONDS = 12
+_POLL_WAIT_SECONDS = 4
+_OFFER_SECONDS = 2
+_ACK_SECONDS = 4
+_APPROVAL_SECONDS = 25  # The mod's HTTP API gives one call 30 seconds.
+_MAX_APPROVALS = 8
+_MAX_PER_TURN_APPROVALS = 64
+_MAX_STARTUP_FACTS = 32
+_NATIVE_COMMAND = re.compile(r"^[\s\ufeff]*/")
+
+
+@dataclass(slots=True)
+class _Submit:
+    command_id: str
+    text: str
+    result: Future[EffectOutcome]
+    deadline: float
+    offered: bool = False
+    published: bool = False
+
+
+@dataclass(slots=True)
+class _Permission:
+    request: OpenRequest
+    deadline: float
+    decision: str | None = None
+    result: Future[EffectOutcome] | None = None
+    ack_deadline: float = 0
+    offered: bool = False
+
+
+def _capabilities(approvals: bool = False) -> CapabilityMatrix:
+    return CapabilityMatrix(
+        version=1, prompt_while_busy=PromptWhileBusy.REJECT, interrupt=False,
+        approvals=ApprovalSupport.ANSWERABLE if approvals else ApprovalSupport.NONE,
+        approval_overflow=ApprovalOverflow.NATIVE_UI, user_input=InputSupport.NATIVE_UI, resume=False,
+    )
+
+
+def _text(value: object, limit: int = MAX_TEXT_CHARS) -> str:
+    if not isinstance(value, str):
+        raise ValueError("expected text")
+    return _clip(value.encode("utf-8", "replace").decode("utf-8"), limit)
+
+
+def _settle(result: Future[EffectOutcome], status: str) -> None:
+    if status == "unknown":
+        # BridgeLink leaves an exception from an effect pending until its
+        # dispatch deadline. The command must never be offered again.
+        result.set_exception(RuntimeError("the native outcome is unknown"))
+    else:
+        result.set_result(EffectOutcome(status))
+
+
+def _peer_left(connection: socket.socket) -> bool:
+    # A one-request HTTP connection has no more client bytes to send.
+    try:
+        return bool(select.select([connection], [], [], 0)[0])
+    except (OSError, ValueError):
+        return True
+
+
+def _cleanup_launch(path: Path, expected: os.stat_result) -> None:
+    directory = path.parent
+    if path.name != "m.sock" or not directory.name.startswith("cl-") or directory.parent != runtime_directory():
+        return
+    with suppress(OSError):
+        private = directory.lstat()
+        current = path.lstat()
+        if (stat.S_ISDIR(private.st_mode) and private.st_uid == os.geteuid() and private.st_mode & 0o077 == 0
+                and (current.st_dev, current.st_ino) == (expected.st_dev, expected.st_ino)):
+            path.unlink()
+            shutil.rmtree(directory / "mod", ignore_errors=True)
+            directory.rmdir()
+
+
+class LiveClaude:
+    def __init__(
+        self, project: Path, bridge: Path, version: str, pid: int, start_time: int,
+        executable: str | None = None,
+    ) -> None:
+        self.runtime = RuntimeIdentity("deskhelm-claude-live", "0.4.0", "claude-code", version[:128] or "claude-code")
+        self.capabilities = _capabilities()
+        self._project = project.resolve()
+        self._pid = pid
+        self._start_time = start_time
+        self._executable = executable
+        self._writer_conflict = WriterConflict(executable)
+        self._changed = Condition()
+        self._key: SessionKey | None = None
+        self._native_id: UUID | None = None
+        self._sequence = 0
+        self._last_seen = 0.0
+        self._reservation: ExitStack | None = None
+        self._marker: socket.socket | None = None
+        self._turn: str | None = None
+        self._submit: _Submit | None = None
+        self._poll_waiter: socket.socket | None = None
+        self._permissions: dict[str, _Permission] = {}
+        self._seen_permissions: set[str] = set()
+        self._first_facts: list[tuple[FactKind, dict[str, Any], dict[str, Any]]] | None = None
+        self.link = BridgeLink(
+            bridge, None, self, client_id=f"claude-live-{uuid4().hex}",
+            perform_bound=self.perform_bound, capture_state=self.state, io_timeout=1,
+        )
+
+    def _select(self, message: dict[str, Any], native_id: UUID, sequence: int) -> bool:
+        if sequence <= self._sequence:
+            return False
+        self._sequence = sequence
+        self._retire()
+        cwd = message.get("cwd")
+        if not isinstance(cwd, str) or not Path(cwd).is_absolute() or Path(cwd).resolve() != self._project:
+            return False
+        reservation = ExitStack()
+        try:
+            reserve = reservation.enter_context(native_session_lease(None, resume=False, executable=""))
+            reserve(native_id)
+        except (NativeSessionUnavailable, OSError):
+            reservation.close()
+            return False
+        self._reservation = reservation
+        self._native_id = native_id
+        self._writer_conflict = WriterConflict(self._executable)
+        project = "project"
+        with suppress(ValueError):
+            project = identity_field(self._project.name, "project id")
+        self._key = SessionKey("claude", f"claude-live-{uuid4().hex}", project)
+        self._last_seen = time.monotonic()
+        self.capabilities = _capabilities(message.get("approvals") is True)
+        self._first_facts = []
+        self.link.bind(self._key)
+        return True
+
+    def _retire(self) -> None:
+        self._key = None
+        self._native_id = None
+        self._turn = None
+        self._first_facts = None
+        self._poll_waiter = None
+        self.link.bind(None)
+        if self._submit is not None:
+            _settle(self._submit.result, "unknown" if self._submit.offered else "undelivered")
+            self._submit = None
+        for permit in self._permissions.values():
+            if permit.result is not None:
+                _settle(permit.result, "unknown" if permit.offered else "undelivered")
+        self._permissions.clear()
+        self._seen_permissions.clear()
+        self._changed.notify_all()
+        self._close_marker()
+        if self._reservation is not None:
+            self._reservation.close()
+            self._reservation = None
+
+    def _close_marker(self) -> None:
+        if self._marker is not None:
+            self._marker.close()
+            self._marker = None
+
+    def _foreground(self) -> bool:
+        return process_start_time(self._pid, foreground=True) == self._start_time
+
+    def tick(self) -> None:
+        with self._changed:
+            if self._key is None:
+                return
+            now = time.monotonic()
+            if not self._foreground() or now - self._last_seen >= _HEARTBEAT_SECONDS:
+                self._retire()
+                return
+            if self._submit is not None and now >= self._submit.deadline:
+                _settle(self._submit.result, "unknown" if self._submit.offered else "undelivered")
+                self._submit = None
+            for provider_ref, permit in tuple(self._permissions.items()):
+                if permit.offered and now >= permit.ack_deadline:
+                    self._end_permission(provider_ref, "cancelled", "unknown")
+                elif now >= permit.deadline:
+                    self._end_permission(provider_ref, "expired")
+            if self.link.connected_session() != self._key:
+                self._close_marker()
+                return
+            self._flush_first_facts()
+            if self._marker is None and self._native_id is not None:
+                marker = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+                try:
+                    marker.bind(live_marker_address(self._native_id, self._pid, self._start_time))
+                except OSError:
+                    marker.close()
+                    self._retire()
+                    return
+                self._marker = marker
+
+    def close(self) -> None:
+        with self._changed:
+            self._retire()
+        self.link.close()
+
+    def state(self, on_capture: Callable[[], None] | None = None) -> SessionState:
+        with self._changed:
+            if on_capture is not None:
+                on_capture()
+            if self._first_facts is not None:
+                return SessionState(ready=self._key is not None)
+            return SessionState(ready=self._key is not None, turn_ref=self._turn, open_requests=tuple(
+                permit.request for permit in self._permissions.values() if not permit.offered
+            ))
+
+    def _flush_first_facts(self) -> None:
+        if self._first_facts is not None:
+            for kind, meta, content in self._first_facts:
+                self.link.emit(kind, meta, content)
+            self._first_facts = None
+
+    def _emit(self, kind: FactKind, meta: dict[str, Any], content: dict[str, Any] | None = None) -> None:
+        if self._first_facts is not None:
+            if self.link.connected_session() == self._key:
+                self._flush_first_facts()
+            elif len(self._first_facts) >= _MAX_STARTUP_FACTS:
+                self._retire()
+                return
+            else:
+                self._first_facts.append((kind, meta, content or {}))
+                return
+        self.link.emit(kind, meta, content)
+
+    def perform_bound(
+        self, session: SessionKey, kind: EffectKind, payload: dict[str, Any],
+    ) -> EffectOutcome | Future[EffectOutcome]:
+        with self._changed:
+            if session != self._key or self._writer_conflict.detected:
+                return EffectOutcome.UNDELIVERED
+            if kind not in {EffectKind.SUBMIT, EffectKind.RESPOND}:
+                return EffectOutcome.UNSUPPORTED
+            conflict, native_id = self._writer_conflict, self._native_id
+        # Inventory has a bounded subprocess lookup. Keep native events and
+        # permission hooks responsive while it runs, then recheck the binding.
+        detected = conflict.check(native_id, self._pid)
+        with self._changed:
+            now = time.monotonic()
+            if session != self._key or not self._foreground() or now - self._last_seen >= _HEARTBEAT_SECONDS:
+                return EffectOutcome.UNDELIVERED
+            if detected:
+                self._message("system", "Another Claude process has this session open. DeskHelm paused prompts "
+                              "and approval decisions. Close the duplicate and restart this managed Claude "
+                              "terminal to restore DeskHelm control.")
+                if self._submit is not None and not self._submit.offered:
+                    _settle(self._submit.result, "undelivered")
+                    self._submit = None
+                for provider_ref, permit in tuple(self._permissions.items()):
+                    if not permit.offered:
+                        self._end_permission(provider_ref, "cancelled")
+                self._changed.notify_all()
+                return EffectOutcome.UNDELIVERED
+            if kind is EffectKind.SUBMIT:
+                if self._turn or self._submit or self._permissions:
+                    return EffectOutcome.UNDELIVERED
+                text = payload["text"]
+                if ("attachment" in payload or _NATIVE_COMMAND.match(text)
+                        or any((ord(character) < 32 and character not in "\t\n\r") or character == "\x7f"
+                               for character in text)):
+                    return EffectOutcome.UNSUPPORTED
+                result: Future[EffectOutcome] = Future()
+                self._submit = _Submit(payload["command_id"], text, result, now + _OFFER_SECONDS)
+                self._changed.notify_all()
+                return result
+            permit = self._permissions.get(payload["provider_ref"])
+            if permit is None or permit.result is not None or now >= permit.deadline:
+                return EffectOutcome.UNDELIVERED
+            permit.decision = payload["decision"]
+            permit.result = Future()
+            self._changed.notify_all()
+            return permit.result
+
+    def receive(
+        self, path: str, message: dict[str, Any], connection: socket.socket,
+    ) -> tuple[int, dict[str, Any]]:
+        try:
+            sequence = message["selection"]
+            if type(sequence) is not int or not 0 < sequence < 2**53 or "agent_id" in message:
+                return 400, {}
+            native_id = UUID(message["session_id"])
+            with self._changed:
+                if not self._foreground():
+                    self._retire()
+                    return 409, {}
+                if path == "/event" and message.get("type") == "select":
+                    return (200 if self._select(message, native_id, sequence) else 409), {}
+                if self._native_id != native_id or self._sequence != sequence or self._key is None:
+                    return 409, {}
+                if time.monotonic() - self._last_seen >= _HEARTBEAT_SECONDS:
+                    self._retire()
+                    return 409, {}
+                self._last_seen = time.monotonic()
+                if path == "/event":
+                    self._event(message)
+                elif path == "/poll":
+                    return self._poll(message.get("busy") is True, message.get("wait") is True, connection)
+                elif path == "/result":
+                    self._submit_result(message)
+                elif path == "/permission":
+                    return 200, self._open_permission(message, connection)
+                elif path == "/permission-result":
+                    self._permission_result(message)
+                else:
+                    return 404, {}
+                return 200, {}
+        except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+            return 400, {}
+
+    def _event(self, message: dict[str, Any]) -> None:
+        event = message["type"]
+        if event == "end":
+            self._retire()
+        elif event == "user":
+            command_id = message.get("command_id")
+            submit = self._submit
+            if command_id is None:
+                self._message("user", _text(message["text"]))
+            elif submit is not None and submit.offered and not submit.published and submit.command_id == command_id:
+                self._message("user", _text(message["text"]), submit.command_id)
+                submit.published = True
+        elif event == "turn_start":
+            turn = identity_field(message.get("turn_id"), "turn id")
+            if self._turn is None:
+                self._turn = turn
+                self._changed.notify_all()
+                meta = {"turn_ref": turn}
+                if self._submit is not None and self._submit.command_id == message.get("command_id"):
+                    meta["command_id"] = self._submit.command_id
+                self._emit(FactKind.TURN_STARTED, meta)
+        elif event == "turn_complete":
+            self._turn_complete(message)
+        elif event == "permission_end":
+            reason = message["reason"]
+            if reason not in {"native", "cancelled"}:
+                raise ValueError("unknown permission resolution")
+            self._end_permission(identity_field(message.get("id"), "permission id"), reason)
+        else:
+            raise ValueError("unknown event")
+
+    def _turn_complete(self, message: dict[str, Any]) -> None:
+        if self._turn is None or self._turn != message.get("turn_id"):
+            return
+        reason = message["reason"]
+        if reason not in {"aborted", "error", "answer", "refusal"}:
+            raise ValueError("unknown turn outcome")
+        meta = {"turn_ref": self._turn, "status": "completed"}
+        self._turn = None
+        for provider_ref in tuple(self._permissions):
+            self._end_permission(provider_ref, "cancelled")
+        self._seen_permissions.clear()
+        if reason == "aborted":
+            meta["status"] = "interrupted"
+        elif reason == "error":
+            meta.update(status="failed", failure=Failure.PROVIDER.value)
+        else:
+            self._message("assistant", _text(message.get("answer", "")))
+        self._emit(FactKind.TURN_TERMINAL, meta)
+
+    def _message(self, role: str, text: str, command_id: str | None = None) -> None:
+        if text:
+            meta = {"role": role, "phase": "complete", "message_ref": uuid4().hex}
+            if command_id is not None:
+                meta["command_id"] = command_id
+            self._emit(FactKind.MESSAGE, meta, {"text": text})
+
+    def _poll(self, busy: bool, wait: bool, connection: socket.socket) -> tuple[int, dict[str, Any]]:
+        if busy or self._turn or self._permissions or self._poll_waiter is not None:
+            return 200, {}
+        key = self._key
+        if wait and self._submit is None:
+            self._poll_waiter = connection
+            try:
+                deadline = time.monotonic() + _POLL_WAIT_SECONDS
+                while self._key == key and self._submit is None and self._turn is None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._changed.wait(remaining)
+            finally:
+                if self._poll_waiter is connection:
+                    self._poll_waiter = None
+        if self._key != key:
+            return 409, {}
+        if not self._foreground():
+            self._retire()
+            return 409, {}
+        pending = self._submit
+        now = time.monotonic()
+        if (pending is None or pending.offered or self._turn or self._permissions or self._writer_conflict.detected
+                or now >= pending.deadline
+                or self.link.connected_session() != key or _peer_left(connection)):
+            return 200, {}
+        pending.offered = True
+        pending.deadline = now + _ACK_SECONDS
+        return 200, {"command": {"id": pending.command_id, "text": pending.text}}
+
+    def _submit_result(self, message: dict[str, Any]) -> None:
+        pending = self._submit
+        if pending is None or pending.command_id != message.get("id") or not pending.offered:
+            return
+        status = message["status"]
+        if status not in {"accepted", "undelivered", "unknown"}:
+            raise ValueError("unknown submit result")
+        self._submit = None
+        if status == "accepted" and not pending.published:
+            self._message("user", pending.text, pending.command_id)
+        _settle(pending.result, status)
+
+    def _open_permission(self, message: dict[str, Any], connection: socket.socket) -> dict[str, Any]:
+        provider_ref = identity_field(message.get("id"), "permission id")
+        tool = _label(message.get("tool"))
+        if (self._turn is None or tool == "AskUserQuestion" or tool == "tool"
+                or self.capabilities.approvals is not ApprovalSupport.ANSWERABLE
+                or self._writer_conflict.detected
+                or provider_ref in self._seen_permissions or len(self._permissions) >= _MAX_APPROVALS
+                or len(self._seen_permissions) >= _MAX_PER_TURN_APPROVALS):
+            return {}
+        detail = message.get("detail")
+        if not isinstance(detail, str) or not detail or len(detail) > MAX_DETAIL_CHARS:
+            return {}
+        detail = _text(detail, MAX_DETAIL_CHARS)
+        expires = int((time.time() + _APPROVAL_SECONDS) * 1000)
+        request = OpenRequest(provider_ref, RequestKind.APPROVAL, f"Allow {tool}?", expires, True, detail)
+        permit = _Permission(request, time.monotonic() + _APPROVAL_SECONDS)
+        self._seen_permissions.add(provider_ref)
+        self._permissions[provider_ref] = permit
+        self._emit(FactKind.REQUEST_OPENED, {
+            "provider_ref": provider_ref, "kind": request.kind.value, "summary": request.summary,
+            "expires_at": expires, "answerable": True,
+        }, {"detail": detail})
+        while self._permissions.get(provider_ref) is permit:
+            # EOF or unexpected additional bytes means the native hook has
+            # already left this exchange. No response can answer its dialog.
+            now = time.monotonic()
+            disconnected = _peer_left(connection)
+            if disconnected or now >= permit.deadline:
+                self._end_permission(provider_ref, "cancelled" if disconnected else "expired")
+                break
+            if permit.decision is not None:
+                if self._writer_conflict.detected:
+                    break
+                if not self._foreground():
+                    self._retire()
+                    break
+                permit.offered = True
+                permit.ack_deadline = now + _ACK_SECONDS
+                return {"decision": permit.decision}
+            self._changed.wait(min(0.1, permit.deadline - now))
+        return {}
+
+    def _permission_result(self, message: dict[str, Any]) -> None:
+        provider_ref = identity_field(message.get("id"), "permission id")
+        permit = self._permissions.get(provider_ref)
+        if permit is None or not permit.offered:
+            return
+        status = message["status"]
+        if status not in {"accepted", "undelivered", "unknown"}:
+            raise ValueError("unknown permission result")
+        reason = "deskhelm" if status == "accepted" else "native" if status == "undelivered" else "cancelled"
+        self._end_permission(provider_ref, reason, status)
+
+    def _end_permission(self, provider_ref: str, by: str, status: str | None = None) -> None:
+        permit = self._permissions.pop(provider_ref, None)
+        if permit is None:
+            return
+        self._changed.notify_all()
+        self._emit(FactKind.REQUEST_RESOLVED, {"provider_ref": provider_ref, "by": by})
+        if permit.result is not None:
+            _settle(permit.result, status or ("unknown" if permit.offered else "undelivered"))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--listener-fd", required=True, type=int)
+    parser.add_argument("--bridge", required=True, type=Path)
+    parser.add_argument("--native-pid", required=True, type=int)
+    parser.add_argument("--native-start-time", required=True, type=int)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--claude-executable")
+    args = parser.parse_args()
+    token = os.environ.pop("DESKHELM_CLAUDE_LIVE_TOKEN", "")
+    if not token.isascii() or len(token) < 32 or len(token) > 128:
+        return 2
+    stop = Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    with socket.socket(fileno=args.listener_fd) as listener:
+        path = Path(os.fsdecode(listener.getsockname()))
+        details = path.lstat()
+        if not stat.S_ISSOCK(details.st_mode) or details.st_mode & 0o077 or details.st_uid != os.geteuid():
+            return 2
+        host = LiveClaude(Path.cwd(), args.bridge, args.version, args.native_pid, args.native_start_time,
+                          args.claude_executable)
+        with LiveTransport(listener, host, token, args.native_pid, args.native_start_time) as server:
+            host.link.start()
+            try:
+                while not stop.is_set() and process_start_time(args.native_pid) == args.native_start_time:
+                    server.handle_request()
+                    host.tick()
+            finally:
+                host.close()
+                _cleanup_launch(path, details)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

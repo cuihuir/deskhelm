@@ -1,0 +1,285 @@
+const maxText = 64 * 1024;
+const maxDetail = 8 * 1024;
+const staleScope = {};
+
+let connection;
+let timer;
+let current;
+let sequence = 0;
+let retiredId;
+let pickingSession = false;
+let polling = false;
+let eventTail = Promise.resolve();
+let eventCount = 0;
+
+async function post($, path, scope, data = {}) {
+  try {
+    const response = await $.http.fetch("http://localhost" + path, {
+      method: "POST",
+      socketPath: connection.socketPath,
+      headers: {
+        "Content-Type": "application/json",
+        "X-DeskHelm-Launch": connection.token,
+      },
+      body: JSON.stringify({ ...data, session_id: scope.id, selection: scope.number }),
+    });
+    if (response.status === 409) return staleScope;
+    return response.ok ? JSON.parse(response.text) : null;
+  } catch {
+    return null;
+  }
+}
+
+function event($, scope, type, data = {}) {
+  if (eventCount >= 64) {
+    // A stalled link must not stall the terminal or buffer its transcript.
+    scope.ready = false;
+    return Promise.resolve(null);
+  }
+  eventCount += 1;
+  const submitted = eventTail.then(() => post($, "/event", scope, { type, ...data }));
+  eventTail = submitted.then(() => { eventCount -= 1; });
+  return submitted;
+}
+
+function retire($, scope) {
+  if (current !== scope) return;
+  current = undefined;
+  retiredId = scope.id;
+  void event($, scope, "end");
+}
+
+async function select($, id) {
+  const [cwd, surfaces] = await Promise.all([$.session.cwd(), $.session.surfaces()]);
+  if (surfaces[0] !== "terminal" || await $.session.id() !== id) return;
+  const scope = { id, number: ++sequence, ready: false, tools: new Map() };
+  current = scope;
+  const response = await event($, scope, "select", { cwd, approvals: true });
+  scope.ready = response !== null && response !== staleScope;
+}
+
+async function poll($) {
+  if (polling) return;
+  polling = true;
+  try {
+    const id = await $.session.id();
+    if (current && current.id !== id) retire($, current);
+    if (id === retiredId) return;
+    if (!current && !pickingSession) await select($, id);
+    const scope = current;
+    if (!scope?.ready) return;
+    const response = await post($, "/poll", scope, {
+      busy: Boolean(pickingSession || scope.turn || scope.submitting || scope.tools.size),
+      wait: true,
+    });
+    if (response === staleScope && current === scope) {
+      // The vendor may reconnect after the host has expired this lease.
+      if (scope.turn) {
+        scope.ready = false;
+        scope.rebindAfterTurn = true;
+      } else {
+        current = undefined;
+      }
+      return;
+    }
+    if (response?.command) void submit($, scope, response.command);
+  } catch {
+    // The native terminal remains available when the mod API is unavailable.
+  } finally {
+    polling = false;
+  }
+}
+
+async function initialize($) {
+  try {
+    const [socketPath, token] = await Promise.all([
+      $.env.get("DESKHELM_CLAUDE_LIVE_SOCKET"),
+      $.env.get("DESKHELM_CLAUDE_LIVE_TOKEN"),
+    ]);
+    if (!socketPath?.startsWith("/") || !token || timer) return;
+    connection = { socketPath, token };
+    timer = $.clock.every(300, () => { void poll($); });
+    void poll($);
+  } catch {
+    // Claude can decline any mod capability under its own settings.
+  }
+}
+
+async function submit($, scope, command) {
+  const { id, text } = command;
+  if (typeof id !== "string") return;
+  let status = "undelivered";
+  try {
+    if (current === scope && scope.ready && !pickingSession && !scope.turn && !scope.submitting && !scope.tools.size
+        && typeof text === "string" && text.trim() && !text.trimStart().startsWith("/")
+        && await $.session.id() === scope.id && current === scope && !pickingSession && !scope.turn) {
+      scope.submitting = { id };
+      status = "unknown";
+      const submitted = await $.prompt.submit({ text, asUser: true });
+      if (submitted?.drop) status = "undelivered";
+      else if (typeof submitted?.text === "string") status = "accepted";
+    }
+  } catch {
+    // There is no safe retry after handing a command to the vendor.
+  } finally {
+    await eventTail;
+    await post($, "/result", scope, { id, status });
+    if (scope.submitting?.id === id) scope.submitting = undefined;
+  }
+}
+
+function approvalDetail(tool, input) {
+  if (tool === "Bash" || tool === "PowerShell") return input?.command;
+  if (tool === "Read" || tool === "Write" || tool === "Edit" || tool === "MultiEdit") return input?.file_path;
+  if (tool === "NotebookEdit") return input?.notebook_path;
+  return undefined;
+}
+
+function permissionEnded($, scope, tool, why) {
+  const ticket = tool.ticket;
+  if (!ticket) return;
+  tool.ticket = undefined;
+  ticket.finish();
+  void event($, scope, "permission_end", { id: ticket.id, reason: why });
+}
+
+async function offerPermission($, next, scope, tool) {
+  let finish;
+  const ended = new Promise(resolve => { finish = resolve; });
+  const ticket = { id: tool.id, finish };
+  tool.ticket = ticket;
+  const cancelled = () => permissionEnded($, scope, tool, "cancelled");
+  next.signal.addEventListener("abort", cancelled, { once: true });
+  try {
+    await eventTail;
+    if (tool.ticket !== ticket || current !== scope || next.signal.aborted) return;
+    const response = await Promise.race([
+      post($, "/permission", scope, { id: ticket.id, tool: tool.name, detail: tool.detail }),
+      ended,
+    ]);
+    if (response?.decision !== "approve" && response?.decision !== "reject") return;
+    const valid = await $.session.id() === scope.id
+      && current === scope && tool.ticket === ticket && !next.signal.aborted;
+    if (!valid) {
+      void post($, "/permission-result", scope, { id: ticket.id, status: "undelivered" });
+      return;
+    }
+    void post($, "/permission-result", scope, { id: ticket.id, status: "accepted" });
+    if (response.decision === "approve") return { decision: { behavior: "allow" } };
+    return { decision: { behavior: "deny", message: "Rejected in DeskHelm." } };
+  } finally {
+    next.signal.removeEventListener("abort", cancelled);
+    if (tool.ticket === ticket) tool.ticket = undefined;
+  }
+}
+
+export function register(on) {
+  on("session.start", ($, e, next) => {
+    if (e.isInteractive === true && e.surface === "terminal") void initialize($);
+    return next(e);
+  });
+
+  on("session.end", ($, e, next) => {
+    if (current?.id === e.sessionId) {
+      retire($, current);
+      if (e.reason !== "clear" && e.reason !== "resume") timer?.cancel();
+    }
+    return next(e);
+  });
+
+  on("command.run", async ($, e, next) => {
+    if (e.command !== "resume" && e.command !== "clear") return next(e);
+    pickingSession = true;
+    try {
+      return await next(e);
+    } finally {
+      pickingSession = false;
+    }
+  }).catch(($, e, next) => next(e));
+
+  on("session.append", { door: "prompt" }, ($, e, next) => {
+    const scope = current;
+    if (scope?.ready && !e.agentId && !e.message.isMeta && e.message.type === "user") {
+      const text = e.message.content
+        .filter(block => block.type === "text" && typeof block.text === "string")
+        .map(block => block.text).join("\n").slice(0, maxText);
+      if (text && e.origin?.kind === "composer") {
+        void event($, scope, "user", { text });
+      } else if (text && scope.submitting && !scope.submitting.observed
+          && e.origin?.kind === "plugin" && e.origin.name === "deskhelm-live" && e.origin.asUser === true) {
+        scope.submitting.observed = text;
+        void event($, scope, "user", { text, command_id: scope.submitting.id });
+      }
+    }
+    return next(e);
+  }).catch(($, e, next) => next(e));
+
+  on("turn.start", ($, e, next) => {
+    if (current?.ready && !e.agentId) {
+      current.turn = e.turnId;
+      const data = { turn_id: e.turnId };
+      if (current.submitting?.observed && current.submitting.observed === e.text) {
+        data.command_id = current.submitting.id;
+      }
+      void event($, current, "turn_start", data);
+    }
+    return next(e);
+  });
+
+  on("turn.complete", ($, e, next) => {
+    const scope = current;
+    if (scope?.turn === e.turnId && !e.agentId) {
+      for (const tool of scope.tools.values()) permissionEnded($, scope, tool, "cancelled");
+      scope.tools.clear();
+      scope.turn = undefined;
+      if (scope.rebindAfterTurn) {
+        current = undefined;
+      } else {
+        void event($, scope, "turn_complete", {
+          turn_id: e.turnId,
+          reason: e.reason,
+          answer: typeof e.answer === "string" ? e.answer.slice(0, maxText) : "",
+        });
+      }
+    }
+    return next(e);
+  });
+
+  on("tool.call", async ($, e, next) => {
+    const scope = current;
+    const detail = approvalDetail(e.tool, e);
+    if (!scope?.turn || e.agentId || next.origin.plugin !== "engine" || !e.tool_use_id
+        || typeof detail !== "string" || !detail || detail.length > maxDetail || scope.tools.size >= 32) {
+      return next(e);
+    }
+    const tool = { id: e.tool_use_id, name: e.tool, detail };
+    scope.tools.set(tool.id, tool);
+    try {
+      return await next(e);
+    } finally {
+      permissionEnded($, scope, tool, "native");
+      scope.tools.delete(tool.id);
+    }
+  }).catch(($, e, next) => next(e));
+
+  on("classic.PermissionRequest", async ($, e, next) => {
+    const scope = current;
+    if (!scope?.turn || !scope.ready || e.session_id !== scope.id || e.agent_id || next.signal.aborted) {
+      return next(e);
+    }
+    const detail = approvalDetail(e.tool_name, e.tool_input);
+    const matches = [...scope.tools.values()].filter(tool => tool.name === e.tool_name && tool.detail === detail);
+    if (matches.length !== 1 || matches[0].ticket || matches[0].offered) return next(e);
+    const [tool] = matches;
+    tool.offered = true;
+    // Claude's existing permission hooks settle first. The native dialog is
+    // still serviced by Claude while DeskHelm waits for a one-shot response.
+    const native = await next(e);
+    if (native?.decision || native?.block || native?.preventContinuation
+        || current !== scope || !scope.ready || scope.tools.get(tool.id) !== tool || next.signal.aborted) {
+      return native;
+    }
+    const decision = await offerPermission($, next, scope, tool);
+    return decision ? { ...native, ...decision } : native;
+  }).catch(($, e, next) => next(e));
+}

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 from pathlib import Path
 from dataclasses import replace
 import queue
@@ -26,6 +27,7 @@ from deskhelm_client.texts import (  # noqa: E402
 )
 from deskhelm_core.server import BridgeServer  # noqa: E402
 from deskhelm_host import BridgeLink  # noqa: E402
+from deskhelm_host.attachments import AttachmentError, stage_attachment, resolve_attachment
 from deskhelm_protocol import EffectKind, EffectOutcome, FactKind, InputSupport, SessionKey  # noqa: E402
 from deskhelm_web import WebSurface  # noqa: E402
 from deskhelm_web.http import load_web_token  # noqa: E402
@@ -47,6 +49,28 @@ def _wait(predicate, timeout: float = 3.0) -> None:
 
 
 class WebSurfaceTests(unittest.TestCase):
+    def test_private_uploads_bind_names_and_bytes_and_recover_capacity(self) -> None:
+        with tempfile.TemporaryDirectory() as runtime, mock.patch.dict(os.environ, XDG_RUNTIME_DIR=runtime), \
+                mock.patch("deskhelm_host.attachments.MAX_FILES", 1):
+            value = {"name": "a.txt", "data": "YQ=="}
+            for name in ("../a", "sub/file", ".", "..", "sub\\file", "line\nbreak"):
+                with self.subTest(name=name), self.assertRaises(AttachmentError):
+                    stage_attachment({**value, "name": name}, "web", KEY, "upload-1")
+            with self.assertRaises(AttachmentError):
+                stage_attachment({**value, "data": "@@=="}, "web", KEY, "upload-1")
+            ref = stage_attachment(value, "web", KEY, "upload-1")
+            self.assertEqual(stage_attachment(value, "web", KEY, "upload-1"), ref)
+            asset = resolve_attachment(ref, "upload-1")
+            self.assertEqual((asset.path.read_bytes(), asset.path.stat().st_mode & 0o777), (b"a", 0o600))
+            with self.assertRaises(ValueError):
+                resolve_attachment(ref, "upload-2")
+            with self.assertRaises(AttachmentError) as error:
+                stage_attachment(value, "web", KEY, "upload-2")
+            self.assertEqual(error.exception.status, 507)
+            os.utime(asset.path.parent.parent, (0, 0))
+            next_ref = stage_attachment(value, "web", KEY, "upload-2")
+            self.assertNotEqual(next_ref, ref)
+            self.assertFalse(asset.path.exists())
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

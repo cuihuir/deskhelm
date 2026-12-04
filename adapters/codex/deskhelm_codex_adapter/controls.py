@@ -15,6 +15,8 @@ import time
 from typing import Any, Protocol
 import uuid
 
+from deskhelm_protocol import ResolvedBy
+
 
 class ControlUndelivered(RuntimeError):
     """Raised by a handler that knows its command never reached the runtime."""
@@ -43,9 +45,11 @@ class SessionKey:
 @dataclass(frozen=True, slots=True)
 class SubmitPromptPayload:
     text: str
+    attachment: str | None = None
 
     def __post_init__(self) -> None:
-        _validate_non_empty_string(self.text, "prompt text")
+        if not isinstance(self.text, str) or (self.attachment is None and not self.text.strip()):
+            raise ValueError("prompt text must be a string and is required without an attachment")
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,7 +166,7 @@ class ControlHost(Protocol):
 
     def register_catalog_provider(self, provider: Callable[[str, str, str], dict[str, Any]]) -> Callable[[], None]: ...
 
-    def resolve_approval(self, request_id: str) -> None: ...
+    def resolve_approval(self, request_id: str, by: ResolvedBy) -> None: ...
 
 
 def _validate_config_value(value: object, field_name: str, limit: int) -> None:

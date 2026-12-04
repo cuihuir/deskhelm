@@ -17,6 +17,7 @@ from typing import Any
 
 from deskhelm_codex_adapter.controls import ApprovalDecisionPayload, ControlCommand, ControlKind, ControlUndelivered
 from deskhelm_codex_adapter.events import ApprovalRequestPayload, InteractionEvent, InteractionKind
+from deskhelm_protocol import ResolvedBy
 
 
 class ControlResultCode(StrEnum):
@@ -72,7 +73,7 @@ class FakeControlHost:
 
         return unregister
 
-    def resolve_approval(self, request_id: str) -> None:
+    def resolve_approval(self, request_id: str, by: ResolvedBy) -> None:
         with self._lock:
             if self._pending.pop(request_id, None) is not None:
                 self._decided.add(request_id)

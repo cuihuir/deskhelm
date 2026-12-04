@@ -3,7 +3,7 @@
 // opens and on refresh; it is never polled.
 
 import { copyText, h, icon } from "../dom.js";
-import { EFFORT_TEXT, MCP_STATUS, activityDetail, capabilityWords } from "../text.js";
+import { EFFORT_TEXT, MCP_STATUS, activityDetail, capabilityWords, presenceOnly } from "../text.js";
 import { runtimeLine } from "./header.js";
 
 export function mountDetails(store, root, actions) {
@@ -22,7 +22,7 @@ export function mountDetails(store, root, actions) {
 
   function load(force) {
     const session = store.selected();
-    if (!session || !store.state.ui.details) return;
+    if (!session || !store.state.ui.details || presenceOnly(session)) return;
     if (force) actions.loadCatalog(session);
     else actions.ensureCatalog(session);
   }
@@ -49,6 +49,8 @@ export function mountDetails(store, root, actions) {
       body.replaceChildren();
       return;
     }
+    const observed = presenceOnly(session);
+    refresh.hidden = observed;
     const opened = session.opened_at ? new Date(session.opened_at).toLocaleString("zh-CN", { hour12: false }) : "";
     const sections = [
       section(
@@ -62,12 +64,16 @@ export function mountDetails(store, root, actions) {
           row("会话", h("code", { text: session.session_id }), session.session_id),
           row("状态", activityDetail(session)),
           opened ? row("打开于", opened) : [],
-          row("语音", store.state.focus === session.key ? "按住右 Alt 说的话会发给这个会话" : "没有聚焦这个会话"),
+          observed ? [] : row("语音", store.state.focus === session.key ? "按住右 Alt 说的话会发给这个会话" : "没有聚焦这个会话"),
         ),
       ),
-      section("能力", h("div", { class: "chips" }, capabilityWords(session.capabilities).map((word) => h("span", { class: "tag", text: word })))),
     ];
-    sections.push(...catalogSections(session));
+    if (!observed) {
+      sections.push(
+        section("能力", h("div", { class: "chips" }, capabilityWords(session.capabilities).map((word) => h("span", { class: "tag", text: word })))),
+        ...catalogSections(session),
+      );
+    }
     body.replaceChildren(...sections);
   }
 

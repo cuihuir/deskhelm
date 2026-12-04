@@ -12,21 +12,21 @@ import java.util.Map;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
-final class LanPairing {
+final class PairingInvitation {
     private static final String PREFIX = "deskhelm://pair?";
     private static final Pattern PORT = Pattern.compile("[1-9][0-9]{0,4}");
     private static final Pattern CODE = Pattern.compile("[A-Za-z0-9_-]{32}");
 
-    private final LanHost host;
+    final PairingEndpoint host;
     private final byte[] body;
 
-    private LanPairing(LanHost host, String code) {
+    private PairingInvitation(PairingEndpoint host, String code) {
         this.host = host;
         // The validated code alphabet is safe in a JSON string literal.
         body = ("{\"code\":\"" + code + "\"}").getBytes(StandardCharsets.UTF_8);
     }
 
-    static LanPairing parse(String qr) {
+    static PairingInvitation parse(String qr) {
         if (qr == null || qr.length() > 256 || !qr.startsWith(PREFIX)) throw new IllegalArgumentException();
         String[] fields = qr.substring(PREFIX.length()).split("&", -1);
         if (fields.length != 5) throw new IllegalArgumentException();
@@ -41,11 +41,12 @@ final class LanPairing {
         String port = values.get("port");
         String pin = values.get("pin");
         String code = values.get("code");
-        if (!"1".equals(values.get("v")) || ip == null || port == null || pin == null || code == null
+        if (ip == null || port == null || pin == null || code == null
                 || !PORT.matcher(port).matches() || !CODE.matcher(code).matches()) {
             throw new IllegalArgumentException();
         }
-        return new LanPairing(new LanHost(ip, Integer.parseInt(port), pin), code);
+        PairingEndpoint.Mode mode = PairingEndpoint.Mode.fromVersion(values.get("v"));
+        return new PairingInvitation(new PairingEndpoint(mode, ip, Integer.parseInt(port), pin), code);
     }
 
     HttpURLConnection open(int timeoutMs) throws IOException {

@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>DeskHelm · Android 会话设计</title>
+<style>
+:root{color-scheme:light;--ink:#16181d;--muted:#535c6b;--blue:#2352ce;--line:#d8dce4;--paper:#fbfcff;--code:#f1f3f8;--soft:#e4ecff;--raised:#e6ebf5;font-family:Roboto,"MiSans VF","Noto Sans CJK SC",sans-serif;color:var(--ink)}
+*{box-sizing:border-box}body{margin:0;background:#edf0f5}button,input,textarea{font:inherit}button{color:inherit;cursor:pointer;border:0;background:transparent}button:focus-visible,textarea:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}[hidden]{display:none!important}h1,h2,p{margin:0}svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+main{max-width:1152px;padding:28px 42px 42px;margin:auto}.mast{display:flex;align-items:center;gap:12px;color:#475368;font-weight:650;font-size:14px;border-bottom:1px solid #ccd3df;padding:0 0 14px}.brand{color:var(--ink);font-size:18px;letter-spacing:-.035em}.mast i{height:14px;border-left:1px solid #a2aabb}.head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin:20px 0}h1{font-size:clamp(24px,3.2vw,34px);font-weight:650;letter-spacing:-.05em}.tabs{display:flex;gap:3px;flex-wrap:wrap;padding:3px;background:#e0e5ed;border-radius:9px}.tabs button{padding:6px 12px;border-radius:6px;font-size:13px}.tabs button[aria-pressed=true]{background:white;color:var(--blue);box-shadow:0 1px 3px #2436541a}
+.layout{display:grid;grid-template-columns:minmax(310px,360px) minmax(0,1fr);gap:clamp(22px,4vw,54px);align-items:start}.caption{font-weight:600;font-size:14px;margin:0 0 10px}.device{position:relative;isolation:isolate;border:1px solid #bbc5d4;border-radius:17px;overflow:hidden;background:var(--paper);display:flex;flex-direction:column;box-shadow:0 5px 18px -12px #28375050}.portrait{height:565px}.landscape{height:304px}.toolbar{height:48px;flex:none;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:1px;padding:0 4px}.tool{height:46px;min-width:44px;display:grid;place-items:center}.identity{flex:1;min-width:0;padding-left:3px}.identity strong,.identity small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.identity strong{font-size:16px}.identity small{font-size:11px;color:var(--muted)}.choose{color:var(--blue);font-size:13px;display:flex;align-items:center;gap:1px;max-width:126px;min-height:44px}.choose span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.choose svg{width:15px}.new{color:var(--blue)}.stream{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#c5cbd7 transparent;padding:14px 14px 10px;line-height:1.55;font-size:14px}.role{font-size:11px;font-weight:650;color:var(--muted);margin-bottom:4px}.user{margin:0 0 13px auto;background:#eaf0ff;padding:9px 12px;border-radius:11px;width:fit-content;max-width:91%}.assistant{margin-bottom:10px}.code{position:relative;border-radius:8px;background:var(--code);margin:8px 0 14px;isolation:isolate}.codehead{display:flex;align-items:center;background:var(--code);border-radius:8px 8px 0 0;padding:0 6px 0 12px;min-height:34px;z-index:1}.codefoot{display:flex;justify-content:flex-end;padding:0 5px 3px;pointer-events:none}
+.code.expanded .codefoot{position:sticky;bottom:0;z-index:2}
+.codefoot .fold{pointer-events:auto;display:inline-flex;align-items:center;gap:4px;background:var(--code);border:1px solid var(--line);border-radius:10px;font-weight:600;min-height:42px;padding:0 12px}
+.fold svg{width:16px}.code.expanded .fold svg{transform:rotate(180deg)}.codehead small{font:12px ui-monospace,monospace;color:var(--muted)}.fold{font-size:12px;font-weight:600;color:var(--blue);min-height:36px;padding:0 9px}.code pre{white-space:pre;overflow-x:auto;margin:0;padding:3px 12px 10px;color:#38475c;font:12px/1.65 "DejaVu Sans Mono",monospace}.tail{color:var(--muted);margin:7px 0}.compose{position:relative;background:var(--paper);border-top:1px solid var(--line);padding:4px 8px 6px}.status{display:flex;align-items:center;gap:7px;color:var(--blue);font-size:12px;line-height:18px;padding-left:4px}.beats{display:flex;align-items:center;gap:2px;width:17px;justify-content:center}.beats i{display:block;width:3px;height:3px;border-radius:50%;background:currentColor;animation:beat 1.12s ease-in-out infinite}.beats i:nth-child(2){animation-delay:.14s}.beats i:nth-child(3){animation-delay:.28s}@keyframes beat{0%,55%,100%{transform:translateY(0)}25%{transform:translateY(-3px)}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}.compose.idle .status{color:#1c7144}.compose.idle .beats i{animation:none}.compose.idle .beats i~i{display:none}.entry{display:flex;gap:4px;align-items:center;margin-top:1px} .entry .choose{max-width:31%;min-width:0;font-weight:600;padding:0 3px;min-height:48px}
+.entry .choose svg{width:12px;height:12px}
+textarea{width:0;flex:1;resize:none;padding:9px 10px;height:40px;line-height:20px;font-size:14px;border:1px solid #c5ccd8;border-radius:12px;background:var(--paper);color:var(--ink)}.primary-action,.stop{display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:12px}
+.primary-action{color:var(--blue);background:var(--soft)}
+.primary-action[data-mode=send]{color:white;background:var(--blue)}.stop{background:var(--raised)}.stop svg{width:15px}.gesture{height:12px;display:grid;place-items:center}.gesture::after{content:"";width:78px;height:3px;border-radius:4px;background:#475368}
+.landscape .toolbar{display:none}.landscape .stream{padding:8px 16px}.landscape .compose{padding-top:2px;padding-bottom:3px}.landscape .gesture{background:#dee3eb}.keys{background:#dee3eb;padding:4px 8% 3px;display:grid;gap:3px;user-select:none}.keyrow{display:flex;gap:3px;justify-content:center}.keyrow span{min-width:0;flex:1;max-width:10%;border-radius:4px;background:#f8faff;text-align:center;color:#3b4353;font:12px/19px Roboto,sans-serif;box-shadow:0 1px 0 #b7bdc8}.keyrow .space{max-width:none}.keys small{font-size:10px;color:#606d80;text-align:center}
+
+.pop{position:absolute;bottom:calc(100% - 14px);z-index:5;width:min(252px,calc(100% - 16px));border-radius:13px;background:#fff;border:1px solid #d7dce5;box-shadow:0 8px 22px #182b5026;display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain}
+.layout>section{min-width:0}
+.pop{bottom:calc(100% + 2px)}
+.model{left:8px;width:min(232px,calc(100% - 16px))}.files{right:8px;width:144px;padding:4px}
+.pop-title{font-size:13px;font-weight:650;padding:10px 12px 5px}
+.options{max-height:165px;overflow:auto;overscroll-behavior:contain;padding:0 5px}
+.option,.files button{display:flex;align-items:center;gap:8px;min-height:44px;width:100%;padding:6px 10px;text-align:left;font-size:14px;border-radius:7px}
+.option[aria-current=true]{background:var(--soft);color:var(--blue)}.option[aria-current=true] svg{margin-left:auto;width:16px}
+.option:hover,.files button:hover{background:var(--code)}.files svg{color:var(--muted);width:18px}
+.level-head{display:flex;align-items:center;border-bottom:1px solid var(--line);padding:0 9px;gap:6px;min-height:42px}
+.level-head button{width:34px;height:38px;display:grid;place-items:center;color:var(--blue)}.level-head button svg{width:18px}
+.level-head strong{font-size:14px;overflow:hidden;text-overflow:ellipsis}
+.level-row{display:flex;align-items:baseline;justify-content:space-between;padding:11px 13px 2px;font-size:12px;color:var(--muted)}.level-row output{color:var(--blue);font-weight:650}
+.energy{margin:0 10px 2px;position:relative;min-height:48px;display:flex;align-items:center}
+.energy input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;margin:0}
+.energy:focus-within{outline:2px solid var(--blue);outline-offset:1px;border-radius:6px}
+.segments{display:flex;align-items:flex-end;width:100%;gap:3px;pointer-events:none}.segment{flex:1;min-width:0;font-size:11px;text-align:center;color:var(--muted)}
+.segment i{display:block;margin-bottom:4px;height:var(--height);border-radius:3px;background:var(--raised)}.segment.lit i{background:var(--blue)}.segment.current{color:var(--blue);font-weight:700}
+.actions{display:flex;justify-content:space-between;align-items:center;padding:3px 7px;border-top:1px solid var(--line)}
+.actions button{font-size:12px;min-height:40px;padding:4px 8px;color:var(--blue)}.actions .apply{font-weight:700}
+.selected-file{display:flex;align-items:center;gap:6px;padding:4px 5px;color:var(--muted);font-size:12px}.selected-file span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.selected-file svg{width:15px}.selected-file button{font-size:12px;color:var(--blue);margin-left:auto}
+.note{color:#556174;font-size:13px;line-height:1.65;margin-top:10px}.details{margin-top:26px;border-top:1px solid #cbd3df}.details div{display:grid;grid-template-columns:83px 1fr;gap:14px;padding:10px 0;border-bottom:1px solid #d5dce5;font-size:13px;line-height:1.6}.details strong{font-weight:600}.details span{color:#536073}
+@media(max-width:760px){main{padding:18px 14px 32px}.head{display:block}.tabs{margin-top:12px;width:fit-content}.layout{grid-template-columns:1fr;gap:24px}.portrait{max-width:390px;height:min(620px,76dvh);min-height:440px}.landscape{height:285px}.details{margin-top:14px}.note{max-width:48ch}}
+</style>
+<main>
+<div class="mast"><span class="brand">DeskHelm</span><i></i>Android</div>
+<div class="head"><h1>会话页设计预览</h1><nav class="tabs" aria-label="竖屏预览场景"><button data-scene="chat">会话</button><button data-scene="code">长代码</button><button data-scene="model">模型与强度</button><button data-scene="attach">添加内容</button></nav></div>
+<div class="layout"><section><h2 class="caption">竖屏会话</h2><div class="device portrait"></div><p class="note">可滚动代码，或点输入框两侧的模型名和「＋」。</p></section>
+<section><h2 class="caption">横屏输入</h2><div class="device landscape"></div><p class="note">键盘压低可用高度时，顶栏暂时让出空间。示意键盘用于比较屏幕占用。</p>
+<div class="details"><div><strong>代码收起</strong><span>按钮贴在代码块可见区域的右下角，向下读时仍在拇指附近。</span></div><div><strong>添加与发送</strong><span>输入框留空时，点右侧「＋」选图片或文件。有文字或已选文件时，同一位置变成发送箭头。</span></div><div><strong>模型与强度</strong><span>点输入框左侧的模型名，先选模型，再用横向分段条调节推理强度。</span></div></div></section></div></main>
+<script>
+const paths={menu:'M3 6h18M3 12h15M3 18h11',plus:'M12 5v14M5 12h14',down:'m6 9 6 6 6-6',clip:'m8 13 7-7a2.3 2.3 0 0 1 3.3 3.3L9 18.5a4 4 0 0 1-5.7-5.7L13 3.1a5.4 5.4 0 0 1 7.7 7.6L11 20.4',send:'M12 20V4m-7 7 7-7 7 7',stop:'M6 6h12v12H6z',image:'M3 4h18v16H3zm1 13 5-5 4 4 3-3 4 4M8 8h.1',file:'M5 3h9l5 5v13H5zm9 0v6h5'};
+const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[k]+'"/></svg>';
+const sample=['def read_temperature(sensor):','    value = sensor.read()','    if value is None:','        return None','    return round(value, 1)','','def render_temperature(ui, sensor):','    temp = read_temperature(sensor)','    if temp is None:','        ui.show_unavailable()','        return','    ui.set_temperature(temp)','','def refresh(panel, sensors):','    for name, sensor in sensors.items():','        render_temperature(panel[name], sensor)','','class TemperaturePanel:','    def __init__(self, sensors, ui):','        self.sensors = sensors','        self.ui = ui','','    def draw(self):','        refresh(self.ui, self.sensors)','','    def on_sample(self):','        self.draw()'];
+
+const catalog = [
+  {name:"gpt-6-luna", levels:["低","中","高"]},
+  {name:"gpt-6-sol", levels:["低","中","高","极高"]},
+  {name:"gpt-6-astra", levels:["低","中","高","极高"]},
+  {name:"gpt-6.2-sol", levels:["低","中","高","极高"]},
+  {name:"gpt-6.2-astra", levels:["低","中","高","极高","最高"]}
+];
+paths.back = "m14 5-7 7 7 7";
+paths.check = "m4 12 5 5L20 6";
+const devices = [...document.querySelectorAll(".device")];
+
+function build(device, landscape) {
+  const keys = ["qwertyuiop","asdfghjkl","zxcvbnm"].map(row =>
+    '<div class="keyrow">' + [...row].map(c => "<span>"+c+"</span>").join("") + "</div>").join("");
+  const keyboard = landscape ? '<div aria-hidden="true" class="keys">' + keys
+    + '<div class="keyrow"><span>123</span><span class="space">空格</span><span>↵</span></div></div>' : "";
+  device.innerHTML = `
+    <div class="toolbar">
+      <span class="tool" aria-label="会话菜单">${icon("menu")}</span>
+      <div class="identity"><strong>klipper_screens</strong><small>Codex</small></div>
+      <span class="tool new" aria-label="新建会话">${icon("plus")}</span>
+    </div>
+    <div class="stream">
+      <div class="user">温度读数为空时，界面该怎么处理？</div>
+      <div class="role">Codex</div>
+      <p class="assistant">保留温度栏的位置，读数为空时显示「暂无读数」。传感器恢复后，再刷新数值。</p>
+      <div class="code">
+        <div class="codehead"><small>Python</small></div><pre></pre>
+        <div class="codefoot"><button class="fold"></button></div>
+      </div>
+      <p class="tail">我正在检查传感器断开后重新连接的情况。</p>
+    </div>
+    <div class="compose">
+      <div class="status"><span class="beats"><i></i><i></i><i></i></span><span class="activity">工作中</span></div>
+      <div class="selected-file" hidden>${icon("file")}<span></span><button aria-label="移除已选文件">移除</button></div>
+      <div class="entry">
+        <button class="choose" aria-haspopup="dialog" aria-expanded="false"><span></span>${icon("down")}</button>
+        <textarea aria-label="输入指令" rows="1" placeholder="输入指令"></textarea>
+        <button class="stop" aria-label="中断示例">${icon("stop")}</button>
+        <button class="primary-action"></button>
+      </div>
+      <div class="pop model" role="dialog" aria-label="模型与推理强度" hidden>
+        <div class="model-list"><div class="pop-title">选择模型</div><div class="options"></div></div>
+        <div class="effort-panel" hidden>
+          <div class="level-head"><button class="back" aria-label="返回模型列表">${icon("back")}</button><strong></strong></div>
+          <div class="level-row"><span>推理强度</span><output></output></div>
+          <div class="energy"><div class="segments" aria-hidden="true"></div><input type="range" min="0" step="1" aria-label="推理强度"></div>
+          <div class="actions"><button class="default">使用默认强度</button><button class="apply">应用</button></div>
+        </div>
+      </div>
+      <div class="pop files" role="dialog" aria-label="添加内容" hidden>
+        <button data-kind="image">${icon("image")}图片</button><button data-kind="file">${icon("file")}文件</button>
+      </div>
+      <input type="file" hidden>
+    </div>${keyboard}<div class="gesture"></div>`;
+
+  const $ = selector => device.querySelector(selector);
+  const stream = $(".stream"), block = $(".code"), model = $(".model"), files = $(".files");
+  const primary = $(".primary-action"), editor = $("textarea"), picker = $('input[type="file"]');
+  const range = $('.energy input');
+  let current = catalog[0], effort = "中", draft = current, level = effort, attachment = null;
+
+  function fitPopup() {
+    const available = $(".entry").getBoundingClientRect().top - device.getBoundingClientRect().top - 18;
+    for (const popup of [model,files]) popup.style.maxHeight = Math.max(48, available) + "px";
+  }
+  new ResizeObserver(fitPopup).observe(device);
+  function close() {
+    model.hidden = files.hidden = true;
+    $(".choose").setAttribute("aria-expanded","false");
+    if (primary.dataset.mode === "add") primary.setAttribute("aria-expanded","false");
+  }
+  function renderCode(expanded) {
+    block.classList.toggle("expanded", expanded);
+    $(".fold").innerHTML = (expanded ? "收起代码" : "展开代码") + icon("down");
+    $(".fold").setAttribute("aria-expanded", expanded);
+    $("pre").textContent = (expanded ? sample : sample.slice(0,8)).join("\n");
+  }
+  renderCode(false);
+  $(".fold").onclick = () => {
+    const wasOpen = block.classList.contains("expanded");
+    if (wasOpen) {
+      const offset = block.getBoundingClientRect().top - stream.getBoundingClientRect().top;
+      if (offset < 0) stream.scrollTop += offset;
+    }
+    renderCode(!wasOpen);
+  };
+
+  function renderCurrentModel() {
+    $(".choose span").textContent = current.name;
+    $(".choose").setAttribute("aria-label", "当前模型 " + current.name + "，选择模型与推理强度");
+  }
+  function showModels() {
+    close();
+    draft = current;
+    level = effort;
+    $(".options").replaceChildren();
+    for (const item of catalog) {
+      const option = document.createElement("button");
+      option.className = "option";
+      option.textContent = item.name;
+      option.setAttribute("aria-current", item === current);
+      if (item === current) option.insertAdjacentHTML("beforeend", icon("check"));
+      option.onclick = () => showLevels(item);
+      $(".options").append(option);
+    }
+    $(".effort-panel").hidden = true;
+    $(".model-list").hidden = false;
+    $(".choose").setAttribute("aria-expanded","true");
+    model.hidden = false;
+    fitPopup();
+  }
+  function renderGauge() {
+    const selected = draft.levels.indexOf(level);
+    const display = selected < 0 ? "默认" : level;
+    $(".level-row output").textContent = display;
+    range.value = Math.max(0,selected);
+    range.setAttribute("aria-valuetext",display);
+    $(".segments").replaceChildren();
+    draft.levels.forEach((label,index) => {
+      const cell = document.createElement("span");
+      cell.className = "segment" + (index <= selected ? " lit" : "") + (index === selected ? " current" : "");
+      cell.style.setProperty("--height", (6 + index * 2) + "px");
+      cell.innerHTML = "<i></i>";
+      cell.append(label);
+      $(".segments").append(cell);
+    });
+  }
+  function showLevels(item) {
+    draft = item;
+    level = item === current ? effort : null;
+    $(".model-list").hidden = true;
+    $(".effort-panel").hidden = false;
+    $(".level-head strong").textContent = item.name;
+    range.max = item.levels.length - 1;
+    renderGauge();
+    $(".back").focus({preventScroll:true});
+  }
+  range.oninput = () => { level = draft.levels[Number(range.value)]; renderGauge(); };
+  // Hit-test the visible segments directly so their centers and labels are tappable.
+  function pointLevel(event) {
+    const rect = range.getBoundingClientRect();
+    const index = Math.max(0,Math.min(draft.levels.length-1,
+      Math.floor((event.clientX-rect.left) / rect.width * draft.levels.length)));
+    level = draft.levels[index];
+    renderGauge();
+  }
+  range.style.touchAction = "none";
+  range.onpointerdown = event => {
+    event.preventDefault();
+    range.focus({preventScroll:true});
+    range.setPointerCapture(event.pointerId);
+    pointLevel(event);
+  };
+  range.onpointermove = event => { if (range.hasPointerCapture(event.pointerId)) pointLevel(event); };
+  range.onpointerup = event => {
+    if (range.hasPointerCapture(event.pointerId)) {
+      pointLevel(event);
+      range.releasePointerCapture(event.pointerId);
+    }
+  };
+  $(".choose").onclick = () => model.hidden ? showModels() : close();
+  $(".back").onclick = () => { showModels(); $(".option[aria-current=true]").focus(); };
+  $(".default").onclick = () => { level = null; renderGauge(); };
+  $(".apply").onclick = () => { current = draft; effort = level; renderCurrentModel(); close(); $(".choose").focus(); };
+  renderCurrentModel();
+
+  function updateAction() {
+    const canSend = !!editor.value.trim() || !!attachment;
+    primary.dataset.mode = canSend ? "send" : "add";
+    primary.innerHTML = icon(canSend ? "send" : "plus");
+    primary.setAttribute("aria-label", canSend ? "发送预览消息" : "添加图片或文件");
+    if (canSend) {
+      files.hidden = true;
+      primary.removeAttribute("aria-haspopup");
+      primary.removeAttribute("aria-expanded");
+    } else {
+      primary.setAttribute("aria-haspopup","dialog");
+      primary.setAttribute("aria-expanded", !files.hidden);
+    }
+  }
+  function setAttachment(file) {
+    attachment = file;
+    $(".selected-file").hidden = !file;
+    $(".selected-file span").textContent = file ? file.name : "";
+    picker.value = "";
+    updateAction();
+  }
+  function openAdd() {
+    close(); fitPopup(); files.hidden = false;
+    primary.setAttribute("aria-expanded","true");
+  }
+  editor.oninput = updateAction;
+  primary.onclick = () => {
+    if (primary.dataset.mode === "add") {
+      if (files.hidden) openAdd(); else close();
+      return;
+    }
+    const message = document.createElement("p");
+    message.className = "user";
+    message.textContent = [editor.value.trim(),attachment?.name].filter(Boolean).join(" · ");
+    stream.append(message);
+    editor.value = "";
+    setAttachment(null);
+    close();
+    stream.scrollTop = stream.scrollHeight;
+  };
+  files.onclick = event => {
+    const row = event.target.closest("button");
+    if (!row) return;
+    picker.accept = row.dataset.kind === "image" ? "image/*" : "";
+    close();
+    picker.click();
+  };
+  picker.onchange = () => { if (picker.files[0]) setAttachment(picker.files[0]); };
+  $(".selected-file button").onclick = () => setAttachment(null);
+  $(".stop").onclick = () => {
+    $(".compose").classList.add("idle"); $(".activity").textContent = "已中断"; $(".stop").hidden = true;
+  };
+  document.addEventListener("pointerdown",event => {
+    if (!device.contains(event.target) || !event.target.closest(".pop,.choose,.primary-action")) close();
+  });
+  device.addEventListener("keydown",event => {
+    if (event.key !== "Escape" || (model.hidden && files.hidden)) return;
+    const trigger = files.hidden ? $(".choose") : primary;
+    close(); trigger.focus();
+  });
+  if (landscape) {
+    editor.value = "加上断线恢复的测试";
+    stream.scrollTop = stream.scrollHeight;
+  }
+  updateAction();
+  return scene => {
+    close(); renderCode(scene === "code");
+    stream.scrollTop = 0;
+    if (scene === "model") { showModels(); }
+    if (scene === "attach") {
+      if (editor.value.trim() || attachment) { editor.value = ""; setAttachment(null); }
+      openAdd();
+    }
+    if (scene === "code") stream.scrollTop = block.getBoundingClientRect().top - stream.getBoundingClientRect().top + 85;
+  };
+}
+const showScene = build(devices[0],false);
+build(devices[1],true);
+function select(scene) {
+  document.querySelectorAll("nav button").forEach(button => button.setAttribute("aria-pressed",button.dataset.scene === scene));
+  showScene(scene);
+}
+document.querySelector("nav").onclick = event => { if (event.target.dataset.scene) select(event.target.dataset.scene); };
+select("chat");
+</script></html>

@@ -18,35 +18,43 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 final class OperatorWire {
+    private static final Pattern SESSION_CATALOG_PATH = Pattern.compile(
+            "/api/catalog\\?agent_id=[^&#\\s]+&session_id=[^&#\\s]+&project_id=[^&#\\s]+");
     static final int MAX_CONTROL_BYTES = 256 * 1024;
+    static final int MAX_ATTACHMENT_CONTROL_BYTES = 12 * 1024 * 1024;
     static final int MAX_EVENT_BYTES = 16 * 1024 * 1024;
     private static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9_-]{16,256}");
     private static final Pattern RESULT_CODE = Pattern.compile("[a-z][a-z0-9_]{0,63}");
+    private static final Pattern LAUNCH_RECEIPT_PATH =
+            Pattern.compile("/api/launch\\?epoch=[a-f0-9]{32}&command_id=[A-Za-z0-9_-]{8,64}");
 
     static final class Endpoint {
         private final URI origin;
         private final String token;
-        private final LanHost lanHost;
+        private final PairingEndpoint pairedEndpoint;
 
         private Endpoint(URI origin, String token) {
             this.origin = origin;
             this.token = token;
-            lanHost = null;
+            pairedEndpoint = null;
         }
 
         Endpoint(PairedHost saved) {
             origin = null;
             token = saved.token;
-            lanHost = saved.host;
+            pairedEndpoint = saved.host;
         }
 
         boolean isPaired() {
-            return lanHost != null;
+            return pairedEndpoint != null;
         }
 
         HttpURLConnection open(String path, int readTimeoutMs) throws IOException {
-            if (!path.equals("/api/events") && !path.equals("/api/control")) throw new IllegalArgumentException();
-            HttpURLConnection connection = isPaired() ? lanHost.open(path, readTimeoutMs)
+            if (!path.equals("/api/events") && !path.equals("/api/control")
+                    && !SESSION_CATALOG_PATH.matcher(path).matches()
+                    && !(isPaired() && (path.equals("/api/launch/catalog") || path.equals("/api/launch")
+                    || LAUNCH_RECEIPT_PATH.matcher(path).matches()))) throw new IllegalArgumentException();
+            HttpURLConnection connection = isPaired() ? pairedEndpoint.open(path, readTimeoutMs)
                     : OperatorWire.open(origin, path, readTimeoutMs);
             connection.setRequestProperty("Authorization", "Bearer " + token);
             return connection;
@@ -103,10 +111,13 @@ final class OperatorWire {
         return mediaType.equalsIgnoreCase((end == -1 ? raw : raw.substring(0, end)).trim());
     }
 
-    static String receipt(HttpURLConnection connection, String id) throws IOException, JSONException {
+    static String receipt(HttpURLConnection connection, String id, boolean attachment) throws IOException, JSONException {
         int status = connection.getResponseCode();
         if (status == 401) return "unauthorized";
-        if (status != 200 && status != 400 && status != 503) return "request_lost";
+        if (status != 200 && status != 400 && status != 503
+                && !(attachment && (status == 408 || status == 413 || status == 507))) {
+            return "request_lost";
+        }
         if (!hasMediaType(connection, "application/json")) return "request_lost";
         InputStream response = status == 200 ? connection.getInputStream() : connection.getErrorStream();
         if (response == null) return "request_lost";
@@ -116,6 +127,16 @@ final class OperatorWire {
         }
         if (status == 503 && "bridge_unavailable".equals(payload.opt("error"))) {
             return "bridge_unavailable";
+        }
+        if (attachment) {
+            Object error = payload.opt("error");
+            if (status == 400 && "invalid_attachment".equals(error)
+                    || status == 408 && "upload_timeout".equals(error)
+                    || status == 413 && "attachment_too_large".equals(error)
+                    || status == 507 && "attachment_storage_full".equals(error)
+                    || status == 503 && ("upload_busy".equals(error) || "attachment_unavailable".equals(error))) {
+                return (String) error;
+            }
         }
         Object code = payload.opt("code");
         Object resultStatus = payload.opt("status");

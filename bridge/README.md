@@ -49,15 +49,33 @@ The host's Bridge connection is the session lease.
 ```bash
 deskhelm codex [--voice [--default-source]] [--yolo] [--check]
 deskhelm agent claude
+deskhelm agent claude resume <native-session-uuid>
 deskhelm agent grok
 deskhelm simulate
 ```
 
-`deskhelm codex` runs the managed Codex TUI in this terminal; see
-[`adapters/codex/README.md`](../adapters/codex/README.md). `deskhelm agent`
-keeps prompts on the vendor's stdin. `deskhelm simulate` opens a demo
+`deskhelm codex` runs the managed Codex TUI in this terminal.
+Bare `deskhelm agent claude` in a foreground Linux terminal starts the Bridge
+as needed and opens the native Claude TUI there. The App and Web share that
+process. A noninteractive Claude launch or explicit UUID handoff uses
+stream-json over stdin. [Codex TUI](../adapters/codex/README.md) ·
+[Claude TUI](../docs/decisions/0057-claude-native-terminal-bridge.md)
+
+`deskhelm simulate` opens a demo
 session that needs no agent: each prompt gets a scripted turn, and a prompt
 containing `approve` or `批准` first asks for an approval.
+
+For a foreground Claude Code session, use `deskhelm shell-init --install zsh`
+or `deskhelm shell-init --install bash`, open a new terminal, run `deskhelm`,
+then run `claude` in the project. Supported launches use a per-session mod and
+host. The native terminal stays open while Web or Android sends text to the
+idle session or answers a matching one-time permission request. The same
+integration can bind a startup `claude --resume <UUID>` in the original
+project. [Foreground Claude integration](../docs/decisions/0057-claude-native-terminal-bridge.md)
+
+Verified unbound Claude terminals appear in the operator's read-only group and
+offer a local handoff command. Exit the current writer before resuming the same
+UUID in another terminal or stream-json host. [Claude Code handoff](../docs/decisions/0056-claude-native-session-handoff.md)
 
 ## Surfaces
 

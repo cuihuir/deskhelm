@@ -5,6 +5,7 @@ import static io.deskhelm.android.OperatorUi.WRAP;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Canvas;
@@ -49,6 +50,11 @@ import java.util.List;
 import java.util.Map;
 
 public final class PairingScannerActivity extends Activity implements SurfaceHolder.Callback {
+    @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(Appearance.forActivity(base));
+    }
+
     static final String PAIRING_CODE = "io.deskhelm.android.PAIRING_CODE";
     static final int CAMERA_UNAVAILABLE = RESULT_FIRST_USER;
     private static final int MAX_FRAME_PIXELS = 1280 * 720;

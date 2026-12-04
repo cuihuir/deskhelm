@@ -1,7 +1,8 @@
-"""The native LAN operator transport. Desktop browser access stays separate."""
+"""Pinned HTTPS for the native operator over LAN or through a public link."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address, IPv4Network
@@ -11,12 +12,24 @@ import socket
 import ssl
 from threading import BoundedSemaphore, Event, Lock
 from typing import Any
+from urllib.parse import urlsplit
+
+from deskhelm_client import ConsoleChange
 
 from .http import normalize_web_port
 from .lan_credentials import LanCredentials, PAIR_CODE_LIFETIME_SECONDS as PAIR_CODE_LIFETIME_SECONDS
+from .launch import NativeLaunch
 from .server import WebSurface
 
 _PRIVATE_IPV4 = tuple(IPv4Network(block) for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+# Match Android's exclusions across Python versions, including special-purpose
+# addresses that some versions of ipaddress classify as global.
+_NON_PUBLIC_IPV4 = tuple(IPv4Network(block) for block in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+    "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.31.196.0/24", "192.52.193.0/24",
+    "192.88.99.0/24", "192.168.0.0/16", "192.175.48.0/24", "198.18.0.0/15",
+    "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3",
+))
 _MAX_CONNECTIONS = 24
 _HANDSHAKE_SECONDS = 3
 _REQUEST_IO_SECONDS = 5
@@ -31,6 +44,23 @@ def normalize_lan_host(host: str) -> str:
     except ValueError:
         pass
     raise ValueError("LAN pairing requires an RFC 1918 IPv4 address on this host")
+
+
+def normalize_public_host(host: str) -> str:
+    try:
+        if isinstance(host, str):
+            address = IPv4Address(host)
+            if host == str(address) and not any(address in block for block in _NON_PUBLIC_IPV4):
+                return host
+    except ValueError:
+        pass
+    raise ValueError("the relay requires a canonical global unicast IPv4 address")
+
+
+def normalize_public_port(port: int) -> int:
+    if type(port) is not int or not 1024 <= port <= 65535:
+        raise ValueError("the relay ports must be between 1024 and 65535")
+    return port
 
 
 def _state_home() -> Path:
@@ -108,23 +138,44 @@ class _TlsServer(ThreadingHTTPServer):
 
 
 class LanSurface(WebSurface):
-    """Serve the operator projection over a pinned, device-authenticated LAN listener."""
+    """Serve the operator projection over pinned, device-authenticated HTTPS."""
 
-    def __init__(self, socket_path: Path, *, host: str, port: int, state_dir: Path | None = None) -> None:
-        host, port = normalize_lan_host(host), normalize_web_port(port)
-        profile = hashlib.sha256(os.fsencode(socket_path.resolve()) + b"\0" + host.encode("ascii")).hexdigest()
+    def __init__(
+        self, socket_path: Path, *, host: str, port: int,
+        state_dir: Path | None = None, public: bool = False, launch_projects: Iterable[str] = (),
+    ) -> None:
+        endpoint: tuple[str, int] | None = None
+        profile_key = os.fsencode(socket_path.resolve()) + b"\0"
+        if public:
+            endpoint = normalize_public_host(host), normalize_public_port(port)
+            profile_key += f"link\0{endpoint[0]}:{endpoint[1]}".encode("ascii")
+            host, port = "127.0.0.1", 0
+        else:
+            host, port = normalize_lan_host(host), normalize_web_port(port)
+            profile_key += host.encode("ascii")
+        profile = hashlib.sha256(profile_key).hexdigest()
+        self._public_endpoint = endpoint
         self._credentials = LanCredentials((state_dir if state_dir is not None else _state_home()) / profile)
         self._control_lock = Lock()
         self._tls_context: ssl.SSLContext | None = None
         self._pin = ""
-        super().__init__(socket_path, host=host, port=port, client_id=f"deskhelm-lan-{profile[:16]}")
+        transport = "link" if public else "lan"
+        super().__init__(socket_path, host=host, port=port, client_id=f"deskhelm-{transport}-{profile[:16]}")
+        self._launch = NativeLaunch(socket_path, launch_projects, self.stop_event)
+
+    @property
+    def pairing_address(self) -> tuple[str, int]:
+        return self._public_endpoint or (self.host, self.port)
 
     def start(self) -> None:
         if self.stop_event.is_set() or self._tls_context is not None:
             raise RuntimeError("LAN pairing requires a new listener")
-        self._tls_context, self._pin = self._credentials.start(self.host)
+        self._tls_context, self._pin = self._credentials.start(self.pairing_address[0])
         try:
+            if self._public_endpoint is not None:
+                self._tls_context.minimum_version = ssl.TLSVersion.TLSv1_3
             super().start()
+            self._launch.start()
         except BaseException:
             self.close()
             raise
@@ -133,13 +184,19 @@ class LanSurface(WebSurface):
         try:
             super().close()
         finally:
+            self._launch.close()
             self._credentials.close()
 
     def issue_pairing(self) -> str:
         if not self.serving:
             raise RuntimeError("LAN listener is unavailable")
         code = self._credentials.issue()
-        return f"deskhelm://pair?v=1&host={self.host}&port={self.port}&pin={self._pin}&code={code}"
+        host, port = self.pairing_address
+        version = 2 if self._public_endpoint is not None else 1
+        return f"deskhelm://pair?v={version}&host={host}&port={port}&pin={self._pin}&code={code}"
+
+    def clear_pairing(self) -> None:
+        self._credentials.clear_pairing()
 
     def list_devices(self) -> list[str]:
         return self._credentials.list_devices()
@@ -159,9 +216,10 @@ class LanSurface(WebSurface):
     def _admit(self, request: BaseHTTPRequestHandler) -> bool:
         request.close_connection = True
         hosts = request.headers.get_all("Host", [])
-        allowed = {f"{self.host}:{self.port}"}
-        if self.port == 443:
-            allowed.add(self.host)
+        host, port = self.pairing_address
+        allowed = {f"{host}:{port}"}
+        if port == 443:
+            allowed.add(host)
         if len(hosts) != 1 or hosts[0] not in allowed:
             self._refuse(request, 403, {"error": "host_not_allowed"})
             return False
@@ -194,8 +252,11 @@ class LanSurface(WebSurface):
             # Reading the body can take longer than the credential remains valid.
             # Serialize the final authorization and dispatch with revocation.
             with self._control_lock:
-                if not self._credentials.authorized(self._credential(request)):
+                device_id = self._credentials.device_id(self._credential(request))
+                if device_id is None:
                     return 401, {"error": "unauthorized"}
+                if path == "/api/launch":
+                    return self._launch.submit(device_id, value, connected=self.client.connected)
                 return super().api_post(request, path, value)
         code = value["code"] if isinstance(value, dict) and value.keys() == {"code"} else None
         try:
@@ -206,6 +267,21 @@ class LanSurface(WebSurface):
             return 403, {"error": "pairing_rejected"}
         token, device_id = result
         return 201, {"token": token, "device_id": device_id}
+
+    def api_get(self, request: BaseHTTPRequestHandler, path: str) -> tuple[int, dict[str, Any]] | None:
+        if path in ("/api/launch", "/api/launch/catalog"):
+            with self._control_lock:
+                device_id = self._credentials.device_id(self._credential(request))
+                if device_id is None:
+                    return 401, {"error": "unauthorized"}
+                if path == "/api/launch/catalog":
+                    return 200, self._launch.catalog()
+                return self._launch.read(device_id, urlsplit(request.path).query)
+        return super().api_get(request, path)
+
+    def _on_console(self, change: ConsoleChange) -> None:
+        self._launch.observe(change.state.sessions)
+        super()._on_console(change)
 
     def _get(self, request: BaseHTTPRequestHandler, cancelled: Event | None = None) -> None:
         revoked = Event()

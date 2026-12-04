@@ -13,6 +13,9 @@
 
 ## Software Research
 
+- [`2026-11-25-mobile-operator-relay.md`](2026-11-25-mobile-operator-relay.md) —
+  手机以 operator 表面接入本机 DeskHelm；VPS 只做端到端加密字节拼接，不复用
+  现有 frps，也不改 sing-box。尚未立 ADR。
 - [`2026-09-04-voicestudio-review.md`](2026-09-04-voicestudio-review.md) —
   VoiceStudio 的 ASR/TTS 选型、运行时隔离、部署和本地语音协议经验。
 - [`2026-08-14-local-voice-stack.md`](2026-08-14-local-voice-stack.md) — Linux

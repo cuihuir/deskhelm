@@ -11,6 +11,7 @@ v2 facts.
 ```bash
 deskhelm codex --check [--voice [--default-source]]
 deskhelm codex
+deskhelm codex resume <native-thread-uuid>
 deskhelm codex --voice [--default-source]
 deskhelm codex --yolo
 ```
@@ -29,8 +30,16 @@ deskhelm codex --yolo
 - `--voice` preflights voice before the TUI takes the terminal, focuses this
   session, runs the voice host as a child that logs to
   `codex-<digest>-voice.log`, and stops it on exit.
-- `--check` finds Codex and, with `--voice`, checks the voice models, the
-  PipeWire selection, and the right-Alt key without opening audio.
+- `--check` asks the installed CLI to parse the remote terminal options in
+  help mode. With `--voice`, it also checks the voice models, the PipeWire
+  selection, and the right-Alt key without opening audio.
+- `resume <native-thread-uuid>` requests Codex's native startup resume
+  against the managed app-server. Verified CLI builds include 0.172.0
+  and 0.173.0. The host checks the selected thread and policy before
+  enabling remote control. Run it from the
+  thread's original project directory and select the DeskHelm permissions
+  matching the thread. The UUID comes from Codex. DeskHelm's `--session-id`
+  still supplies the prefix for the separate Bridge session key.
 
 The relay is `tools/run-with-pty.py`, so the host runs from a source checkout.
 
@@ -49,8 +58,9 @@ when its model provider cannot resume. Those resume errors retire the
 previous DeskHelm target immediately. A successful native retry opens a
 new target, and browsing history never opens one. [Codex 0.172.0 resume handling](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/tui/src/app/resume_preparation.rs)
 
-Use the native ID with `/resume <thread-id>` inside the managed TUI or
-`codex resume <thread-id>` in a plain terminal. In the 0.172.0 field
+Use the native ID with `deskhelm codex resume <thread-id>` at startup,
+`/resume <thread-id>` inside the managed TUI, or `codex resume <thread-id>`
+in a plain terminal. In the 0.172.0 field
 check, a new blank TUI waited for its first native prompt before mobile
 controls became available. On a compatible saved thread the controls
 became available after resume. Each selection gets a fresh Bridge key.

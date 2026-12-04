@@ -9,12 +9,21 @@ import static io.deskhelm.android.OperatorUi.string;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -26,32 +35,48 @@ import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.window.BackEvent;
+import android.window.OnBackAnimationCallback;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-public final class MainActivity extends Activity implements TranscriptView.Actions {
+public final class MainActivity extends Activity {
     private static final int MAX_PROMPT_CHARS = 64 * 1024;
     private static final int MAX_LOCAL_DRAFTS = 64;
     private static final int MAX_UNKNOWN_PROMPTS = 64;
+    private static final long LAUNCH_VISIBILITY_MS = 30_000;
     private static final int CAMERA_PERMISSION = 1;
     private static final int QR_SCAN = 2;
+    private static final int ATTACHMENT_PICK = 3;
     private static final int NO_LEARNING = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+            | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
     private static final String ID_SEPARATOR = "\u001f";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable expire = this::render;
     private State model;
     private OperatorUi ui;
-    private boolean wide;
     private boolean signIn;
     private boolean started;
     private boolean updatingPrompt;
@@ -59,32 +84,103 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
     private String scanNotice = "";
     private LinearLayout root;
     private TextView connection;
+    private TextView pairConnection;
     private Button scan;
     private Button pastePairCode;
     private Button openLink;
     private LinearLayout manualEntry;
     private EditText link;
     private Button connect;
-    private Button reconnect;
-    private Button forget;
-    private Button connectionMenu;
+    private DrawerLayout workspace;
+    private LinearLayout secondary;
+    private LinearLayout secondaryBody;
+    private View secondaryBack;
+    private LinearLayout coveredHostChooser;
+    private LinearLayout coveredHostBody;
+    private View coveredHostBack;
+    private String coveredHostSignature;
+    private String secondarySignature;
+    private Screen displayedScreen;
     private LinearLayout sessionsPane;
     private LinearLayout sessionRows;
+    private Button observedToggle;
+    private LinearLayout observedRows;
+    private LinearLayout drawerNotice;
+    private TextView drawerNoticeText;
+    private TextView drawerCommand;
+    private Button copyDrawerCommand;
+    private String drawerNoticeKey = "";
+    private ScrollView sessionsScroll;
     private String sessionsSignature;
+    private final Map<String, TextView> sessionPreviews = new HashMap<>();
     private LinearLayout conversation;
-    private Button back;
+    private FrameLayout conversationBody;
+    private View menu;
+    private View closeDrawer;
+    private Button drawerNew;
+    private LinearLayout drawerHost;
+    private TextView drawerHostName;
+    private TextView drawerHostStatus;
+    private TextView emptyConversation;
+    private View emptyArea;
     private TextView title;
     private TextView subtitle;
-    private TextView activity;
+    private TextView activityStatus;
+    private ActivityIndicator activityIndicator;
     private TextView notice;
     private LinearLayout noticeRow;
-    private Button dismissNotice;
-    private LinearLayout composer;
+    private String noticeIdentity = "";
+    private OnBackInvokedCallback overlayBack;
+    private LinearLayout composerPanel;
+    private ImageButton attach;
+    private LinearLayout attachmentRow;
+    private TextView attachmentName;
+    private TextView attachmentStatus;
+    private ImageButton removeAttachment;
     private EditText prompt;
-    private Button send;
-    private Button interrupt;
+    private ImageButton send;
+    private ImageButton interrupt;
+    private Button modelSettings;
+    private LinearLayout modelSettingsBar;
+    private ModelPicker settingsPicker;
+    private SettingsLookup pickerLookup;
     private TranscriptView transcript;
     private String displayedKey = "";
+    private String displayedHost = "";
+    private long displayedGeneration = -1;
+
+    private static final class AttachmentScope {
+        final String host;
+        final String key;
+        final String epoch;
+
+        AttachmentScope(String host, String key, String epoch) {
+            this.host = host;
+            this.key = key;
+            this.epoch = epoch;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (!(other instanceof AttachmentScope)) return false;
+            AttachmentScope scope = (AttachmentScope) other;
+            return host.equals(scope.host) && key.equals(scope.key) && epoch.equals(scope.epoch);
+        }
+
+        @Override
+        public int hashCode() { return Objects.hash(host, key, epoch); }
+    }
+
+    private static final class AttachmentWork {
+        final AttachmentScope scope;
+        final long sendGeneration;
+        boolean invalid;
+
+        AttachmentWork(AttachmentScope scope, long sendGeneration) {
+            this.scope = scope;
+            this.sendGeneration = sendGeneration;
+        }
+    }
 
     private static final class Pending {
         final String key;
@@ -92,13 +188,18 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         final String approvalId;
         final String prompt;
         final PromptReceipt receipt;
+        final long generation;
+        final PromptAttachment attachment;
 
-        Pending(String key, String kind, String approvalId, String prompt, String epoch) {
+        Pending(String key, String kind, String approvalId, String prompt, String epoch, long generation,
+                PromptAttachment attachment) {
             this.key = key;
             this.kind = kind;
             this.approvalId = approvalId;
             this.prompt = prompt;
-            receipt = prompt.isEmpty() ? null : new PromptReceipt(key, epoch);
+            this.generation = generation;
+            this.attachment = attachment;
+            receipt = "submit_prompt".equals(kind) ? new PromptReceipt(key, epoch) : null;
         }
     }
 
@@ -138,53 +239,79 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         }
     }
 
-    // Retain the stream and drafts through screen configuration changes in memory only.
-    private static final class State implements OperatorClient.Listener {
-        final OperatorClient client;
-        final Map<String, String> drafts = new LinkedHashMap<>();
+    private enum Screen { CONVERSATION, HOSTS, PAIR, SETTINGS, NEW_SESSION }
+
+    private static final class SettingsLookup {
+        final String key;
+        final String epoch;
+        final long generation;
+        final long revision;
+        boolean loading = true;
+        SessionSettings settings;
+
+        SettingsLookup(String key, String epoch, long generation, long revision) {
+            this.key = key;
+            this.epoch = epoch;
+            this.generation = generation;
+            this.revision = revision;
+        }
+
+        boolean matches(String key, String epoch, long generation, long revision) {
+            return this.key.equals(key) && this.epoch.equals(epoch) && this.generation == generation
+                    && this.revision == revision;
+        }
+    }
+
+    // Keep UI state scoped to the phone's local pairing ID. Wire keys remain host-relative.
+    private static final class HostState {
+        final String id;
+        final Map<String, String> drafts;
+        final Map<AttachmentScope, PromptAttachment> attachments;
         final Map<String, Map<String, TranscriptView.AnswerDraft>> questionDrafts = new HashMap<>();
         final Map<String, TranscriptView.Position> positions = new HashMap<>();
         final Map<String, Pending> pending = new HashMap<>();
         final Map<String, Notice> notices = new HashMap<>();
         final Map<String, PromptReceipt> unknownPrompts = new LinkedHashMap<>();
         final Map<String, String> delivered = new HashMap<>();
-        OperatorClient.View view;
-        MainActivity activity;
         String selected = "";
-        boolean browsing = true;
+        SettingsLookup settingsLookup;
+        JSONObject launchCatalog;
+        long catalogGeneration = -1;
+        String catalogFailure = "";
+        String launchProject = "";
+        String launchAgent = "";
+        String pendingLaunch = "";
+        String launchNotice = "";
+        boolean launchUnknown;
+        String expectedSession = "";
+        String expectedSessionEpoch = "";
+        long expectedSessionDeadline;
+        boolean followLaunch;
 
-        State(Context context) {
-            client = new OperatorClient(context, this);
+        HostState(String id, Map<String, String> drafts, Map<AttachmentScope, PromptAttachment> attachments) {
+            this.id = id;
+            this.drafts = drafts;
+            this.attachments = attachments;
         }
 
-        @Override
-        public void onState(OperatorClient.View view) {
-            this.view = view;
-            if (view.snapshot != null) {
-                // The host's complete user message can arrive before or after the POST result.
-                for (Map.Entry<String, Pending> entry : pending.entrySet()) {
-                    PromptReceipt receipt = entry.getValue().receipt;
-                    if (receipt != null && !receipt.confirmed) {
-                        receipt.confirmed = receipt.matches(view.snapshot, entry.getKey());
-                    }
+        void apply(OperatorClient.View view) {
+            if (view.snapshot == null) return;
+            // The host's complete user message can arrive before or after the POST result.
+            for (Map.Entry<String, Pending> entry : pending.entrySet()) {
+                PromptReceipt receipt = entry.getValue().receipt;
+                if (receipt != null && !receipt.confirmed) {
+                    receipt.confirmed = receipt.matches(view.snapshot, entry.getKey());
                 }
-                unknownPrompts.entrySet().removeIf(entry -> entry.getValue().matches(view.snapshot, entry.getKey()));
-                delivered.entrySet().removeIf(entry -> {
-                    JSONObject session = findSession(view.snapshot, entry.getValue());
-                    return liveTicket(session, entry.getKey()) == null;
-                });
-                if (view.ready) prune(view.snapshot);
-            } else if ("signed_out".equals(view.status) || "unauthorized".equals(view.status)
-                    || "connection_untrusted".equals(view.status)) {
-                clearSessionData();
             }
-            repaint();
+            unknownPrompts.entrySet().removeIf(entry -> entry.getValue().matches(view.snapshot, entry.getKey()));
+            delivered.entrySet().removeIf(entry -> {
+                JSONObject session = findSession(view.snapshot, entry.getValue());
+                return liveTicket(session, entry.getKey()) == null;
+            });
+            if (view.ready) prune(view.snapshot);
         }
 
-        @Override
-        public void onResult(String commandId, String code) {
-            Pending command = pending.remove(commandId);
-            if (command == null) return;
+        void settle(JSONObject snapshot, String commandId, String code, Pending command) {
             boolean unknown = "request_lost".equals(code) || "dispatch_failed".equals(code)
                     || "timeout".equals(code) || "connection_lost".equals(code);
             if (unknown && command.receipt != null && command.receipt.confirmed) {
@@ -192,11 +319,17 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
                 unknown = false;
             }
             boolean dispatched = "dispatched".equals(code);
-            if (!unknown && !dispatched && !command.prompt.isEmpty()) {
-                if (!drafts.containsKey(command.key)) saveDraft(command.key, command.prompt);
+            if (command.attachment != null) {
+                AttachmentScope scope = new AttachmentScope(id, command.key, command.receipt.epoch);
+                if ((dispatched || unknown) && attachments.get(scope) == command.attachment) {
+                    attachments.remove(scope);
+                    if (draft(command.key).equals(command.prompt)) saveDraft(command.key, "");
+                }
+            } else if (!unknown && !dispatched && !command.prompt.isEmpty() && draft(command.key).isEmpty()) {
+                saveDraft(command.key, command.prompt);
             }
             if (dispatched && !command.approvalId.isEmpty()
-                    && liveTicket(findSession(snapshot(), command.key), command.approvalId) != null) {
+                    && (snapshot == null || liveTicket(findSession(snapshot, command.key), command.approvalId) != null)) {
                 delivered.put(command.approvalId, command.key);
             }
             Notice previous = notices.get(command.key);
@@ -209,28 +342,8 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
                 }
             } else if (previous == null || !previous.unknown) {
                 notices.put(command.key, unknown ? Notice.UNKNOWN
-                        : new Notice(word(snapshot(), "result", code, resultFallback(code)), false));
+                        : new Notice(word(snapshot, "result", code, resultFallback(code)), false));
             }
-            if (activity != null && command.key.equals(activity.displayedKey)) {
-                activity.syncPrompt(command.key);
-            }
-            repaint();
-        }
-
-        JSONObject snapshot() {
-            return view == null ? null : view.snapshot;
-        }
-
-        void clearSessionData() {
-            selected = "";
-            browsing = true;
-            drafts.clear();
-            questionDrafts.clear();
-            positions.clear();
-            pending.clear();
-            notices.clear();
-            unknownPrompts.clear();
-            delivered.clear();
         }
 
         Notice notice(String key) {
@@ -247,6 +360,9 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
 
         void prune(JSONObject snapshot) {
             positions.keySet().removeIf(key -> findSession(snapshot, key) == null);
+            attachments.keySet().removeIf(scope -> id.equals(scope.host)
+                    && (!scope.epoch.equals(string(snapshot, "epoch"))
+                        || !supportsAttachment(findSession(snapshot, scope.key))));
             notices.keySet().removeIf(key -> findSession(snapshot, key) == null && !selected.equals(key));
             questionDrafts.entrySet().removeIf(entry -> {
                 JSONObject session = findSession(snapshot, entry.getKey());
@@ -258,16 +374,137 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
             });
         }
 
+        String draft(String key) {
+            return drafts.getOrDefault(id + ID_SEPARATOR + key, "");
+        }
+
         void saveDraft(String key, String text) {
-            drafts.remove(key);
+            String scopedKey = id + ID_SEPARATOR + key;
+            drafts.remove(scopedKey);
             if (text.isEmpty()) return;
-            drafts.put(key, text);
+            drafts.put(scopedKey, text);
             if (drafts.size() > MAX_LOCAL_DRAFTS) drafts.remove(drafts.keySet().iterator().next());
+        }
+    }
+
+    // Retain the client and local state through configuration changes in memory only.
+    private static final class State implements OperatorClient.Listener {
+        final OperatorClient client;
+        final Map<String, HostState> workspaces = new HashMap<>();
+        final Map<String, String> drafts = new LinkedHashMap<>();
+        final Map<AttachmentScope, PromptAttachment> attachments = new HashMap<>();
+        final HostState noHost = new HostState("", drafts, attachments);
+        final ExecutorService attachmentReader = Executors.newSingleThreadExecutor();
+        AttachmentWork attachmentPicker;
+        AttachmentWork attachmentRead;
+        AttachmentScope attachmentNoticeScope;
+        String attachmentNotice = "";
+        OperatorClient.View view;
+        MainActivity activity;
+        boolean drawerOpen;
+        boolean observedExpanded;
+        Screen screen = Screen.CONVERSATION;
+
+        State(Context context) {
+            client = new OperatorClient(context, this);
+        }
+
+        String hostId() {
+            return view == null ? "" : view.hostId;
+        }
+
+        HostState host() {
+            String id = hostId();
+            return id.isEmpty() ? noHost : workspaces.computeIfAbsent(id, key -> new HostState(key, drafts, attachments));
+        }
+
+        JSONObject snapshot() {
+            return view == null ? null : view.snapshot;
+        }
+
+        @Override
+        public void onState(OperatorClient.View next) {
+            String previousHost = hostId();
+            if (view != null) {
+                for (OperatorClient.Host profile : view.hosts) {
+                    if (next.hosts.stream().noneMatch(host -> host.id.equals(profile.id))) {
+                        clearHost(profile.id);
+                    }
+                }
+                if (!previousHost.equals(next.hostId)
+                        && view.hosts.stream().noneMatch(host -> host.id.equals(previousHost))) {
+                    clearHost(previousHost);
+                }
+            }
+            OperatorClient.View previous = view;
+            view = next;
+            if (!previousHost.equals(hostId())) {
+                if (attachmentPicker != null) attachmentPicker.invalid = true;
+                if (attachmentRead != null) attachmentRead.invalid = true;
+                observedExpanded = false;
+                HostState prior = workspaces.get(previousHost);
+                if (prior != null) prior.followLaunch = false;
+                if ((screen == Screen.PAIR && !hostId().isEmpty()) || screen == Screen.NEW_SESSION) {
+                    screen = Screen.CONVERSATION;
+                }
+            } else if (screen == Screen.PAIR && previous != null
+                    && "pairing".equals(previous.pairingStatus) && next.pairingStatus == null
+                    && previous.generation != next.generation) {
+                screen = Screen.CONVERSATION;
+            }
+            if ((previous == null || !next.status.equals(previous.status))
+                    && (next.status.equals("unauthorized") || next.status.equals("connection_untrusted"))
+                    && screen != Screen.PAIR && !hostId().isEmpty()) {
+                screen = Screen.HOSTS;
+            }
+            host().apply(next);
+            repaint();
+        }
+
+        @Override
+        public void onResult(String hostId, long generation, String commandId, String code) {
+            HostState workspace = workspaces.get(hostId);
+            if (workspace == null) return;
+            Pending command = workspace.pending.get(commandId);
+            if (command == null || generation != command.generation) return;
+            workspace.pending.remove(commandId);
+            boolean visible = hostId.equals(hostId());
+            if ("configure_session".equals(command.kind)
+                    && (!visible || generation != view.generation)) {
+                if (visible) repaint();
+                return;
+            }
+            workspace.settle(visible ? snapshot() : null, commandId, code, command);
+            if (visible && activity != null && hostId.equals(activity.displayedHost)
+                    && command.key.equals(activity.displayedKey)) {
+                activity.syncPrompt(command.key);
+            }
+            if (visible) repaint();
+        }
+
+        private void clearHost(String id) {
+            workspaces.remove(id);
+            drafts.keySet().removeIf(key -> key.startsWith(id + ID_SEPARATOR));
+            attachments.keySet().removeIf(scope -> scope.host.equals(id));
         }
 
         void repaint() {
             if (activity != null) activity.render();
         }
+
+        MainActivity finishAttachmentRead(AttachmentWork work) {
+            if (attachmentRead != work) return null;
+            attachmentRead = null;
+            if (activity != null && activity.canFinishAttachmentRead(work)) return activity;
+            if (work.scope.equals(attachmentNoticeScope)) attachmentNotice = "";
+            repaint();
+            return null;
+        }
+    }
+
+    @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(Appearance.forActivity(base));
     }
 
     @Override
@@ -277,7 +514,6 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         model = retained instanceof State ? (State) retained : new State(getApplicationContext());
         model.activity = this;
         ui = new OperatorUi(this);
-        wide = getResources().getConfiguration().screenWidthDp >= 720;
         getWindow().setStatusBarColor(ui.background);
         getWindow().setNavigationBarColor(ui.background);
         getWindow().getDecorView().setSystemUiVisibility(ui.dark ? 0
@@ -305,6 +541,9 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
     @Override
     protected void onStop() {
         started = false;
+        AttachmentWork reading = model.attachmentRead;
+        if (reading != null && reading.sendGeneration >= 0) reading.invalid = true;
+        dismissSettings();
         rememberPosition();
         handler.removeCallbacks(expire);
         if (!isChangingConfigurations()) model.client.suspend();
@@ -315,14 +554,33 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
     protected void onDestroy() {
         handler.removeCallbacks(expire);
         if (model.activity == this) model.activity = null;
-        if (!isChangingConfigurations()) model.client.close();
+        clearOverlayBack();
+        if (!isChangingConfigurations()) {
+            model.attachmentReader.shutdownNow();
+            model.client.close();
+        }
         super.onDestroy();
     }
 
     @Override
     public void onBackPressed() {
-        if (!signIn && !model.browsing) {
-            browse();
+        Screen screen = model.screen;
+        if ("pairing".equals(pairingStatus()) && (signIn || screen == Screen.PAIR)) {
+            if (!model.client.cancelPair() || signIn) {
+                if (!signIn) workspace.cancelBackProgress();
+                return;
+            }
+            if (model.screen != screen) return;
+        }
+        if (screen != Screen.CONVERSATION && !signIn) {
+            hideKeyboard();
+            if (screen == Screen.NEW_SESSION) model.host().followLaunch = false;
+            Screen source = screen == Screen.PAIR ? Screen.HOSTS : Screen.CONVERSATION;
+            workspace.dismissSecondary(() -> {
+                if (model.screen == screen) openScreen(source);
+            });
+        } else if (!signIn && model.drawerOpen) {
+            setDrawer(false);
         } else {
             super.onBackPressed();
         }
@@ -330,24 +588,83 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
 
     private void render() {
         if (isDestroyed()) return;
-        boolean entry = model.snapshot() == null;
+        boolean entry = model.view == null || model.hostId().isEmpty()
+                && model.view.hosts.isEmpty() && model.snapshot() == null && !model.view.reconnectable;
         if (root == null || signIn != entry) {
             signIn = entry;
             if (entry) buildSignIn();
             else buildOperator();
         }
-        if (entry) renderSignIn();
-        else renderOperator();
+        if (entry) {
+            renderSignIn();
+        } else {
+            renderOperator();
+            renderSecondary();
+        }
+        syncOverlayBack();
+    }
+
+    private void syncOverlayBack() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        boolean overlay = signIn ? "pairing".equals(pairingStatus())
+                : model.screen != Screen.CONVERSATION || model.drawerOpen;
+        if (!overlay) {
+            clearOverlayBack();
+            return;
+        }
+        if (overlayBack != null) return;
+        if (Build.VERSION.SDK_INT >= 34) {
+            overlayBack = new OnBackAnimationCallback() {
+                @Override
+                public void onBackProgressed(BackEvent event) {
+                    if (!signIn && workspace != null) {
+                        workspace.backProgress(event.getProgress());
+                    }
+                }
+
+                @Override
+                public void onBackCancelled() {
+                    if (workspace != null) workspace.cancelBackProgress();
+                }
+
+                @Override
+                public void onBackInvoked() {
+                    onBackPressed();
+                }
+            };
+        } else {
+            overlayBack = this::onBackPressed;
+        }
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, overlayBack);
+    }
+
+    private void clearOverlayBack() {
+        if (Build.VERSION.SDK_INT >= 33 && overlayBack != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(overlayBack);
+            overlayBack = null;
+        }
     }
 
     private void resetRoot() {
+        dismissSettings();
         root = ui.column();
         root.setBackgroundColor(ui.background);
         root.setFocusableInTouchMode(true);
         setContentView(root);
         root.requestFocus();
         displayedKey = "";
+        displayedHost = "";
+        displayedGeneration = -1;
         sessionsSignature = null;
+        sessionPreviews.clear();
+        noticeIdentity = "";
+        secondarySignature = null;
+        displayedScreen = null;
+        secondary = null;
+        secondaryBack = null;
+        clearCoveredHost();
+        link = null;
     }
 
     private void buildSignIn() {
@@ -356,41 +673,37 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         canvas.setGravity(Gravity.CENTER);
         ui.pad(canvas, 24, 20, 24, 24);
         root.addView(ui.scroll(canvas), new LinearLayout.LayoutParams(MATCH, MATCH));
-
         LinearLayout form = ui.column();
-        int width = Math.min(440, getResources().getConfiguration().screenWidthDp - 48);
-        canvas.addView(form, new LinearLayout.LayoutParams(ui.dp(width), WRAP));
+        canvas.addView(form, new LinearLayout.LayoutParams(ui.dp(contentWidth(440, 48)), WRAP));
         ui.add(form, ui.heading("DeskHelm", 32), 0);
         ui.add(form, ui.label("连接主机", 20, ui.text), 16);
-        ui.add(form, ui.label("将手机和主机连到同一局域网，再扫描主机显示的配对二维码。", 15, ui.secondary), 6);
+        buildPairingForm(form, true);
+    }
+
+    private void buildPairingForm(LinearLayout form, boolean firstPairing) {
+        ui.add(form, ui.label("在电脑终端运行以下命令，用手机扫描显示的二维码。", 16, ui.secondary), 16);
+        TextView terminal = ui.label("deskhelm pair", 16, ui.text);
+        terminal.setTypeface(android.graphics.Typeface.MONOSPACE);
+        terminal.setBackground(ui.shape(ui.code, ui.outline, 12));
+        terminal.setTextIsSelectable(true);
+        ui.pad(terminal, 16, 12, 16, 12);
+        ui.add(form, terminal, 8);
+        ui.add(form, ui.label("局域网配对需要手机与主机连到同一网络。", 14, ui.secondary), 8);
 
         scan = ui.button("扫描配对二维码", true);
         scan.setOnClickListener(view -> startScan());
         ui.add(form, scan, 20);
 
-        connection = ui.label("", 14, ui.secondary);
-        connection.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        ui.add(form, connection, 10);
-
-        reconnect = ui.button("重新连接", false);
-        reconnect.setOnClickListener(view -> {
-            scanNotice = "";
-            model.client.reconnect();
-        });
-        ui.add(form, reconnect, 8);
-        forget = ui.button("忘记主机", false);
-        forget.setOnClickListener(view -> {
-            scanNotice = "";
-            model.client.forget();
-        });
-        ui.add(form, forget, 8);
+        pairConnection = ui.label("", 14, ui.secondary);
+        pairConnection.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.add(form, pairConnection, 10);
 
         pastePairCode = ui.button("粘贴配对码", false);
         pastePairCode.setOnClickListener(view -> openManualEntry(true));
         ui.add(form, pastePairCode, 8);
         openLink = ui.button("使用连接链接", false);
         openLink.setOnClickListener(view -> openManualEntry(false));
-        ui.add(form, openLink, 8);
+        if (firstPairing) ui.add(form, openLink, 8);
 
         manualEntry = ui.column();
         manualEntry.setVisibility(View.GONE);
@@ -413,28 +726,22 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
     }
 
     private void renderSignIn() {
-        if (!signIn || link == null) return;
-        String status = status();
+        if (link == null || (!signIn && model.screen != Screen.PAIR)) return;
+        String status = pairingStatus();
+        if (status.isEmpty() && signIn) status = status();
         boolean connecting = "connecting".equals(status) || "restoring".equals(status)
                 || "pairing".equals(status) || "forgetting".equals(status);
-        boolean paired = model.view != null && model.view.paired;
         ui.enable(scan, !connecting);
         ui.enable(pastePairCode, !connecting);
         ui.enable(openLink, !connecting);
-        ui.enable(reconnect, !connecting);
-        ui.enable(forget, !connecting);
         ui.enable(link, !connecting);
         ui.enable(connect, !connecting && hasText(link.getText().toString()));
-        reconnect.setVisibility(model.view != null && model.view.reconnectable
-                ? View.VISIBLE : View.GONE);
-        forget.setVisibility(paired ? View.VISIBLE : View.GONE);
         String message = scanNotice;
-        if (message.isEmpty()) {
-            if (!"signed_out".equals(status)) message = connectionText(status, paired);
-            else if (paired) message = "已保存主机";
+        if (message.isEmpty() && !status.isEmpty() && !"signed_out".equals(status)) {
+            message = connectionText(status, model.view != null && model.view.paired);
         }
-        setText(connection, message);
-        connection.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+        setText(pairConnection, message);
+        pairConnection.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     private void openManualEntry(boolean pairing) {
@@ -457,7 +764,7 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
     }
 
     private void startConnection() {
-        if (!signIn || !connect.isEnabled()) return;
+        if ((!signIn && model.screen != Screen.PAIR) || !connect.isEnabled()) return;
         String entry = link.getText().toString();
         if (!hasText(entry)) return;
         link.getText().clear();
@@ -466,14 +773,13 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         if (enterPairCode) {
             model.client.pair(entry);
         } else {
-            model.clearSessionData();
             model.client.connect(entry);
         }
     }
 
     private void startScan() {
         scanNotice = "";
-        link.getText().clear();
+        if (link != null) link.getText().clear();
         hideKeyboard();
         if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
             scanNotice = "相机不可用，请粘贴配对码。";
@@ -504,6 +810,10 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == ATTACHMENT_PICK) {
+            receiveAttachment(result == RESULT_OK && data != null ? data.getData() : null);
+            return;
+        }
         if (request != QR_SCAN) return;
         if (result == RESULT_OK && data != null) {
             String code = data.getStringExtra(PairingScannerActivity.PAIRING_CODE);
@@ -519,245 +829,1255 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
 
     private void buildOperator() {
         resetRoot();
-        LinearLayout appBar = ui.row();
-        appBar.setMinimumHeight(ui.dp(56));
-        ui.pad(appBar, 16, 6, 12, 6);
-        TextView brand = ui.heading("DeskHelm", 20);
-        appBar.addView(brand, new LinearLayout.LayoutParams(0, WRAP, 1));
-        connectionMenu = ui.button("连接", false);
-        connectionMenu.setOnClickListener(this::openConnectionMenu);
-        ui.action(appBar, connectionMenu, 8);
-        ui.add(root, appBar, 0);
-        root.addView(ui.divider());
+        workspace = new DrawerLayout(this, ui, new DrawerLayout.Actions() {
+            @Override
+            public void prepareOpen() {
+                renderSessions(array(model.snapshot(), "sessions"));
+            }
 
-        connection = ui.label("", 14, ui.secondary);
-        ui.pad(connection, 16, 7, 16, 7);
-        connection.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        ui.add(root, connection, 0);
+            @Override
+            public void setOpen(boolean open) {
+                setDrawer(open);
+            }
 
-        LinearLayout main = wide ? ui.row() : ui.column();
-        main.setGravity(Gravity.TOP);
-        root.addView(main, new LinearLayout.LayoutParams(MATCH, 0, 1));
-        sessionsPane = ui.column();
-        sessionsPane.setBackgroundColor(ui.surface);
-        TextView sessionHeading = ui.heading("会话", 20);
-        ui.pad(sessionHeading, 16, 12, 16, 8);
-        ui.add(sessionsPane, sessionHeading, 0);
-        sessionRows = ui.column();
-        ui.pad(sessionRows, 10, 0, 10, 12);
-        sessionsPane.addView(ui.scroll(sessionRows), new LinearLayout.LayoutParams(MATCH, 0, 1));
-
+            @Override
+            public void goBack() {
+                onBackPressed();
+            }
+        });
+        root.addView(workspace, new LinearLayout.LayoutParams(MATCH, MATCH));
         conversation = ui.column();
-        if (wide) {
-            main.addView(sessionsPane, new LinearLayout.LayoutParams(ui.dp(272), MATCH));
-            View boundary = new View(this);
-            boundary.setBackgroundColor(ui.outline);
-            main.addView(boundary, new LinearLayout.LayoutParams(ui.dp(1), MATCH));
-            main.addView(conversation, new LinearLayout.LayoutParams(0, MATCH, 1));
-        } else {
-            main.addView(sessionsPane, new LinearLayout.LayoutParams(MATCH, 0, 1));
-            main.addView(conversation, new LinearLayout.LayoutParams(MATCH, 0, 1));
-        }
+        workspace.addView(conversation, new FrameLayout.LayoutParams(
+                ui.dp(contentWidth(780, 0)), MATCH, Gravity.CENTER_HORIZONTAL));
 
         LinearLayout header = ui.row();
-        ui.pad(header, 16, 8, 16, 8);
-        back = ui.button("会话", false);
-        back.setContentDescription("返回会话列表");
-        back.setOnClickListener(view -> browse());
-        if (!wide) {
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(WRAP, WRAP);
-            params.setMarginEnd(ui.dp(12));
-            header.addView(back, params);
-        }
+        header.setBackgroundColor(ui.background);
+        ui.pad(header, 4, 0, 4, 0);
+        menu = ui.iconButton(OperatorUi.Icon.MENU, "打开会话菜单", 0, ui.text);
+        menu.setOnClickListener(view -> setDrawer(true));
+        header.addView(menu, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         LinearLayout identity = ui.column();
-        title = ui.heading("", 20);
-        subtitle = ui.label("", 13, ui.secondary);
-        subtitle.setMaxLines(1);
+        ui.pad(identity, 4, 0, 4, 0);
+        title = ui.heading("", 17);
+        title.setSingleLine();
+        title.setIncludeFontPadding(false);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        subtitle = ui.label("", 12, ui.secondary);
+        subtitle.setSingleLine();
+        subtitle.setIncludeFontPadding(false);
         subtitle.setEllipsize(TextUtils.TruncateAt.END);
-        identity.addView(title);
-        identity.addView(subtitle);
+        ui.add(identity, title, 0);
+        ui.add(identity, subtitle, 2);
         header.addView(identity, new LinearLayout.LayoutParams(0, WRAP, 1));
-        activity = ui.label("", 13, ui.secondary);
-        ui.action(header, activity, 8);
+        modelSettings = ui.button("模型", false);
+        modelSettings.setBackground(ui.touch(0, 0, 8));
+        modelSettings.setTextSize(13);
+        modelSettings.setSingleLine();
+        boolean landscape = getResources().getConfiguration().orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        modelSettings.setMaxWidth(ui.dp(landscape ? 144 : contentWidth(480, 100)));
+        modelSettings.setEllipsize(TextUtils.TruncateAt.END);
+        modelSettings.setTextColor(ui.secondary);
+        ui.pad(modelSettings, 8, 0, 4, 0);
+        ui.endIcon(modelSettings, OperatorUi.Icon.CHEVRON_DOWN, ui.secondary);
+        modelSettings.setCompoundDrawablePadding(ui.dp(2));
+        modelSettings.setOnClickListener(view -> openModelSettings());
+        modelSettingsBar = ui.column();
+        modelSettingsBar.addView(modelSettings, new LinearLayout.LayoutParams(WRAP, WRAP));
+        ImageButton newSession = ui.iconButton(OperatorUi.Icon.COMPOSE, "新建会话", 0, ui.text);
+        newSession.setTooltipText("新建会话");
+        newSession.setOnClickListener(view -> openNewSession());
+        ui.action(header, newSession, 0);
         conversation.addView(header);
         conversation.addView(ui.divider());
 
-        transcript = new TranscriptView(ui, this);
-        conversation.addView(transcript.scroll, new LinearLayout.LayoutParams(MATCH, 0, 1));
+        connection = ui.label("", 14, ui.secondary);
+        connection.setBackgroundColor(ui.warningSurface);
+        ui.pad(connection, 12, 3, 12, 3);
+        connection.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.add(conversation, connection, 0);
+
+        LinearLayout readingArea = ui.column();
+        conversation.addView(readingArea, new LinearLayout.LayoutParams(MATCH, 0, 1));
+        conversationBody = new FrameLayout(this);
+        readingArea.addView(conversationBody, new LinearLayout.LayoutParams(MATCH, 0, 1));
+        LinearLayout dock = ui.column();
+        emptyConversation = ui.label("", 16, ui.secondary);
+        emptyConversation.setLineSpacing(ui.dp(4), 1);
+        LinearLayout blank = ui.column();
+        blank.setGravity(Gravity.CENTER);
+        ui.pad(blank, 28, 24, 28, 24);
+        blank.addView(ui.icon(OperatorUi.Icon.TERMINAL, ui.accent, ui.tinted, 56));
+        ui.add(blank, emptyConversation, 16);
+        emptyArea = ui.scroll(blank);
+        conversationBody.addView(emptyArea, new FrameLayout.LayoutParams(MATCH, MATCH));
+        emptyConversation.setGravity(Gravity.CENTER);
+        transcript = null;
 
         noticeRow = ui.row();
-        noticeRow.setBackgroundColor(ui.tinted);
-        ui.pad(noticeRow, 16, 0, 12, 0);
+        noticeRow.setVisibility(View.GONE);
+        ui.pad(noticeRow, 10, 0, 4, 0);
+        noticeRow.addView(ui.icon(OperatorUi.Icon.NOTICE, ui.accent, 0, 32));
         notice = ui.label("", 14, ui.text);
         notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        noticeRow.addView(notice, new LinearLayout.LayoutParams(0, WRAP, 1));
-        dismissNotice = ui.button("关闭", false);
+        LinearLayout.LayoutParams noticeLabel = new LinearLayout.LayoutParams(0, WRAP, 1);
+        noticeLabel.setMarginStart(ui.dp(6));
+        noticeRow.addView(notice, noticeLabel);
+        View dismissNotice = ui.iconButton(OperatorUi.Icon.CLOSE, "关闭操作提示", 0, ui.text);
         dismissNotice.setContentDescription("关闭操作提示");
         dismissNotice.setOnClickListener(view -> {
-            model.dismissNotice(displayedKey);
+            HostState host = model.host();
+            if (host.notice(displayedKey) != null) host.dismissNotice(displayedKey);
+            else host.launchNotice = "";
             render();
         });
         ui.action(noticeRow, dismissNotice, 8);
-        ui.add(conversation, noticeRow, 0);
+        LinearLayout.LayoutParams noticeMargins = new LinearLayout.LayoutParams(MATCH, WRAP);
+        noticeMargins.setMargins(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(8));
+        dock.addView(noticeRow, noticeMargins);
 
-        composer = ui.row();
-        composer.setBackgroundColor(ui.surface);
-        composer.setGravity(Gravity.BOTTOM);
-        ui.pad(composer, 12, 8, 12, 8);
+        composerPanel = ui.column();
+        composerPanel.setBackgroundColor(ui.background);
+        LinearLayout activityLine = ui.row();
+        ui.pad(activityLine, landscape ? 10 : 16, 1, 12, 2);
+        activityIndicator = new ActivityIndicator(ui);
+        activityLine.addView(activityIndicator, new LinearLayout.LayoutParams(ui.dp(20), ui.dp(14)));
+        activityStatus = ui.label("", 12, ui.secondary);
+        activityStatus.setMaxLines(2);
+        activityStatus.setEllipsize(TextUtils.TruncateAt.END);
+        activityStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        LinearLayout.LayoutParams activityWidth = new LinearLayout.LayoutParams(0, WRAP, 1);
+        activityWidth.setMarginStart(ui.dp(5));
+        activityLine.addView(activityStatus, activityWidth);
+        ui.add(composerPanel, activityLine, 0);
+        attachmentRow = ui.row();
+        ui.pad(attachmentRow, 16, 0, 12, 0);
+        attachmentName = ui.label("", 14, ui.secondary);
+        attachmentName.setSingleLine();
+        attachmentName.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        attachmentRow.addView(attachmentName, new LinearLayout.LayoutParams(0, WRAP, 1));
+        removeAttachment = ui.iconButton(OperatorUi.Icon.CLOSE, "移除附件", 0, ui.secondary);
+        removeAttachment.setTooltipText("移除附件");
+        removeAttachment.setOnClickListener(view -> {
+            AttachmentScope scope = currentAttachmentScope();
+            model.attachments.remove(scope);
+            showAttachmentStatus(scope, "");
+        });
+        ui.action(attachmentRow, removeAttachment, 8);
+        ui.add(composerPanel, attachmentRow, 0);
+        attachmentStatus = ui.label("", 13, ui.secondary);
+        ui.pad(attachmentStatus, 16, 4, 16, 0);
+        attachmentStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.add(composerPanel, attachmentStatus, 0);
+        LinearLayout editorSurface = ui.column();
+        editorSurface.setBackground(ui.shape(ui.surface, 0, landscape ? 14 : 19));
+        ui.pad(editorSurface, 4, 0, 2, 0);
+        LinearLayout controls = ui.row();
         prompt = ui.editor("输入指令", 2 * MAX_PROMPT_CHARS);
         prompt.setContentDescription("指令");
         prompt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         prompt.setImeOptions(NO_LEARNING | EditorInfo.IME_ACTION_NONE);
+        prompt.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        ui.pad(prompt, landscape ? 4 : 10, 8, 10, landscape ? 8 : 2);
         prompt.setMaxLines(3);
         prompt.setMinHeight(ui.dp(48));
-        composer.addView(prompt, new LinearLayout.LayoutParams(0, WRAP, 1));
-        interrupt = ui.button("中断", false);
+        if (landscape) {
+            controls.addView(modelSettingsBar, new LinearLayout.LayoutParams(WRAP, WRAP));
+            controls.addView(prompt, new LinearLayout.LayoutParams(0, WRAP, 1));
+        } else {
+            ui.add(editorSurface, prompt, 0);
+            LinearLayout modelSlot = ui.row();
+            modelSlot.addView(modelSettingsBar, new LinearLayout.LayoutParams(WRAP, WRAP));
+            controls.addView(modelSlot, new LinearLayout.LayoutParams(0, WRAP, 1));
+        }
+        interrupt = ui.composerAction(OperatorUi.Icon.STOP, "中断", 0, ui.secondary);
         interrupt.setOnClickListener(view -> command("interrupt", displayedKey, epoch(), "", null, ""));
-        ui.action(composer, interrupt, 8);
-        send = ui.button("发送", true);
-        send.setOnClickListener(view -> command("submit_prompt", displayedKey, epoch(),
-                "", null, prompt.getText().toString()));
-        ui.action(composer, send, 8);
+        controls.addView(interrupt, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        send = ui.composerAction(OperatorUi.Icon.SEND, "发送", ui.accent, ui.onAccent);
+        send.setOnClickListener(view -> sendPrompt());
+        controls.addView(send, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        attach = ui.composerAction(OperatorUi.Icon.ADD, "添加图片或文件", ui.raised, ui.text);
+        attach.setOnClickListener(view -> openAttachments());
+        controls.addView(attach, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         watch(prompt, () -> {
             if (updatingPrompt || displayedKey.isEmpty()) return;
-            model.saveDraft(displayedKey, prompt.getText().toString());
+            model.host().saveDraft(displayedKey, prompt.getText().toString());
             updateComposer(findSession(model.snapshot(), displayedKey));
         });
-        ui.add(conversation, composer, 0);
+        ui.add(editorSurface, controls, 0);
+        LinearLayout.LayoutParams editorMargins = new LinearLayout.LayoutParams(MATCH, WRAP);
+        editorMargins.setMargins(ui.dp(landscape ? 6 : 12), 0, ui.dp(landscape ? 6 : 12), ui.dp(landscape ? 2 : 8));
+        composerPanel.addView(editorSurface, editorMargins);
+        ui.add(dock, composerPanel, 0);
+        ScrollView dockScroll = new ScrollView(this);
+        dockScroll.setVerticalScrollBarEnabled(false);
+        dockScroll.addView(dock);
+        readingArea.addView(dockScroll, new LinearLayout.LayoutParams(MATCH, WRAP));
+        conversation.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int height = b - t;
+            boolean typingInShortWindow = landscape && height < ui.dp(220) && keyboardVisible();
+            header.setVisibility(typingInShortWindow ? View.GONE : View.VISIBLE);
+            // Some landscape keyboards leave only 76dp above the IME. Give that strip to both panes.
+            boolean sideBySide = typingInShortWindow && height < ui.dp(155) && r - l >= ui.dp(600);
+            if (sideBySide != (readingArea.getOrientation() == LinearLayout.HORIZONTAL)) {
+                readingArea.setOrientation(sideBySide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+                conversationBody.setLayoutParams(sideBySide ? new LinearLayout.LayoutParams(0, MATCH, 1)
+                        : new LinearLayout.LayoutParams(MATCH, 0, 1));
+                dockScroll.setLayoutParams(sideBySide ? new LinearLayout.LayoutParams(0, MATCH, 1)
+                        : new LinearLayout.LayoutParams(MATCH, WRAP));
+                dockScroll.scrollTo(0, 0);
+            }
+            int lines = height < ui.dp(320) ? 1 : 3;
+            if (prompt.getMaxLines() != lines) prompt.setMaxLines(lines);
+        });
+        buildDrawer();
+    }
+
+    private void buildDrawer() {
+        View scrim = new View(this);
+        scrim.setBackgroundColor(0x66000000);
+        scrim.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        scrim.setOnClickListener(view -> setDrawer(false));
+        workspace.addView(scrim, new FrameLayout.LayoutParams(MATCH, MATCH));
+
+        sessionsPane = ui.column();
+        sessionsPane.setBackgroundColor(ui.surface);
+        sessionsPane.setElevation(ui.dp(8));
+        sessionsPane.setClickable(true);
+        if (android.os.Build.VERSION.SDK_INT >= 28) sessionsPane.setAccessibilityPaneTitle("会话菜单");
+        workspace.addView(sessionsPane, new FrameLayout.LayoutParams(
+                ui.dp(contentWidth(352, 40)), MATCH, Gravity.LEFT));
+        LinearLayout drawerHeader = ui.column();
+        ui.pad(drawerHeader, 16, 4, 12, 6);
+        LinearLayout drawerTitle = ui.row();
+        drawerTitle.addView(ui.heading("会话菜单", 22), new LinearLayout.LayoutParams(0, WRAP, 1));
+        closeDrawer = ui.iconButton(OperatorUi.Icon.CLOSE, "关闭会话菜单");
+        closeDrawer.setOnClickListener(view -> setDrawer(false));
+        drawerTitle.addView(closeDrawer, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        ui.add(drawerHeader, drawerTitle, 0);
+        drawerNew = ui.button("新建会话", false);
+        drawerNew.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        drawerNew.setBackground(ui.touch(0, 0, 10));
+        ui.pad(drawerNew, 0, 0, 8, 0);
+        ui.startIcon(drawerNew, OperatorUi.Icon.COMPOSE, ui.accent);
+        drawerNew.setOnClickListener(view -> openNewSession());
+        ui.add(drawerHeader, drawerNew, 4);
+        ui.add(sessionsPane, drawerHeader, 0);
+        sessionsPane.addView(ui.divider());
+
+        LinearLayout sessionList = ui.column();
+        ui.pad(sessionList, 12, 4, 12, 12);
+        sessionRows = ui.column();
+        ui.add(sessionList, sessionRows, 0);
+        observedToggle = ui.button("", false);
+        observedToggle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        observedToggle.setTextColor(ui.secondary);
+        observedToggle.setBackground(ui.touch(0, 0, 12));
+        observedToggle.setOnClickListener(view -> {
+            model.observedExpanded = !model.observedExpanded;
+            renderSessions(array(model.snapshot(), "sessions"));
+        });
+        ui.add(sessionList, observedToggle, 12);
+        observedRows = ui.column();
+        ui.add(sessionList, observedRows, 0);
+        sessionsScroll = ui.scroll(sessionList);
+        sessionsPane.addView(sessionsScroll, new LinearLayout.LayoutParams(MATCH, 0, 1));
+        drawerNotice = ui.column();
+        drawerNotice.setBackgroundColor(ui.raised);
+        drawerNotice.setVisibility(View.GONE);
+        ui.pad(drawerNotice, 16, 8, 16, 8);
+        drawerNoticeText = ui.label("", 14, ui.text);
+        drawerNoticeText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.add(drawerNotice, drawerNoticeText, 0);
+        drawerCommand = ui.label("", 13, ui.text);
+        drawerCommand.setTypeface(Typeface.MONOSPACE);
+        drawerCommand.setTextIsSelectable(true);
+        ui.add(drawerNotice, drawerCommand, 4);
+        copyDrawerCommand = ui.button("复制命令", false);
+        copyDrawerCommand.setOnClickListener(view -> {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard != null && drawerCommand.length() > 0) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("DeskHelm", drawerCommand.getText()));
+                copyDrawerCommand.announceForAccessibility("已复制命令");
+            }
+        });
+        ui.add(drawerNotice, copyDrawerCommand, 4);
+        ui.add(sessionsPane, drawerNotice, 0);
+        sessionsPane.addView(ui.divider());
+
+        LinearLayout footer = ui.row();
+        ui.pad(footer, 12, 8, 12, 8);
+        drawerHost = ui.row();
+        drawerHost.setMinimumHeight(ui.dp(56));
+        drawerHost.setFocusable(true);
+        drawerHost.setBackground(ui.touch(0, 0, 10));
+        ui.pad(drawerHost, 8, 4, 6, 4);
+        drawerHost.addView(ui.icon(OperatorUi.Icon.COMPUTER, ui.accent, ui.tinted, 36));
+        LinearLayout identity = ui.column();
+        ui.pad(identity, 8, 0, 0, 0);
+        drawerHostName = ui.heading("", 14);
+        drawerHostName.setMaxLines(2);
+        drawerHostName.setEllipsize(TextUtils.TruncateAt.END);
+        drawerHostStatus = ui.label("", 12, ui.secondary);
+        ui.add(identity, drawerHostName, 0);
+        ui.add(identity, drawerHostStatus, 1);
+        identity.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        drawerHost.addView(identity, new LinearLayout.LayoutParams(0, WRAP, 1));
+        drawerHost.addView(ui.icon(OperatorUi.Icon.CHEVRON, ui.secondary, 0, 28));
+        drawerHost.setOnClickListener(view -> openScreen(Screen.HOSTS));
+        footer.addView(drawerHost, new LinearLayout.LayoutParams(0, WRAP, 1));
+        View settings = ui.iconButton(OperatorUi.Icon.SETTINGS, "设置", 0, ui.text);
+        settings.setTooltipText("设置");
+        settings.setOnClickListener(view -> openScreen(Screen.SETTINGS));
+        ui.action(footer, settings, 8);
+        sessionsPane.addView(footer);
+        workspace.surfaces(conversation, conversationBody, sessionsPane, scrim);
+    }
+
+    private void resetTranscript() {
+        if (transcript != null) conversationBody.removeView(transcript.scroll);
+        String hostId = displayedHost;
+        long generation = displayedGeneration;
+        HostState host = model.host();
+        transcript = new TranscriptView(ui, new TranscriptView.Actions() {
+            private boolean current() {
+                return hostId.equals(model.hostId()) && generation == model.view.generation && host == model.host();
+            }
+
+            @Override
+            public boolean canRespond(String key, String epoch, String approvalId, boolean question) {
+                return current() && MainActivity.this.canRespond(key, epoch, approvalId, question);
+            }
+
+            @Override
+            public String responseState(String key, String epoch, String approvalId) {
+                if (!current() || !epoch.equals(epoch())) return "";
+                if (pending(key, "", approvalId)) return "正在提交…";
+                if (key.equals(host.delivered.get(approvalId))) return "已交给 Agent，等待状态更新。";
+                return "";
+            }
+
+            @Override
+            public void respond(String kind, String key, String epoch, String approvalId, JSONObject answers) {
+                if (current()) MainActivity.this.respond(kind, key, epoch, approvalId, answers);
+            }
+
+            @Override
+            public TranscriptView.AnswerDraft draft(String sessionKey, String questionKey, int defaultChoice) {
+                return host.questionDrafts.computeIfAbsent(sessionKey, key -> new HashMap<>())
+                        .computeIfAbsent(questionKey, key -> new TranscriptView.AnswerDraft(defaultChoice));
+            }
+        });
+        conversationBody.addView(transcript.scroll, 0, new FrameLayout.LayoutParams(MATCH, MATCH));
     }
 
     private void renderOperator() {
         JSONObject snapshot = model.snapshot();
-        JSONObject session = findSession(snapshot, model.selected);
-        boolean showConversation = !model.browsing;
-        sessionsPane.setVisibility(wide || !showConversation ? View.VISIBLE : View.GONE);
-        conversation.setVisibility(wide || showConversation ? View.VISIBLE : View.GONE);
+        JSONArray sessions = array(snapshot, "sessions");
+        HostState host = model.host();
+        applyLaunchedSession(sessions);
+        JSONObject session = findSession(snapshot, host.selected);
+        if (session == null || presenceOnly(session)) {
+            session = model.view.ready ? defaultSession(sessions) : null;
+            if (model.view.ready) host.selected = string(session, "key");
+        }
+
+        boolean hostChanged = !model.hostId().equals(displayedHost);
+        boolean generationChanged = model.view.generation != displayedGeneration;
+        String key = session == null ? "" : host.selected;
+        boolean sessionChanged = !key.equals(displayedKey);
+        boolean animateSession = sessionChanged && !hostChanged && !generationChanged
+                && model.screen == Screen.CONVERSATION && !model.drawerOpen && transcript != null;
+        if (hostChanged || generationChanged || sessionChanged || transcript == null) {
+            rememberPosition();
+            if (hostChanged || generationChanged || transcript == null) {
+                displayedHost = model.hostId();
+                displayedGeneration = model.view.generation;
+                resetTranscript();
+            }
+            if (hostChanged) {
+                sessionsSignature = null;
+                sessionsScroll.scrollTo(0, 0);
+            }
+            displayedKey = key;
+            syncPrompt(key);
+        }
+
+        String name = hostLabel();
+        setText(title, session == null ? "会话" : sessionProject(session));
+        setText(subtitle, session == null ? "" : sessionAgent(session));
+        subtitle.setVisibility(session == null ? View.GONE : View.VISIBLE);
+        updateActivityStatus(session);
         String status = status();
-        boolean paired = model.view != null && model.view.paired;
-        String message = "connected".equals(status) ? "" : connectionText(status, paired);
+        String message = "connected".equals(status) ? "" : connectionText(status, model.view.paired);
         if (message.isEmpty() && "bridge_restarted".equals(string(snapshot, "notice"))) {
             message = "Bridge 已重启，之前的活动不会补上。";
         }
         setText(connection, message);
         connection.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
-        connectionMenu.setContentDescription("连接设置，" + connectionText(status, paired));
-        renderSessions(array(snapshot, "sessions"));
+        updateDrawerHost(name, status);
 
-        String key = showConversation ? model.selected : "";
-        if (!key.equals(displayedKey)) {
-            rememberPosition();
-            displayedKey = key;
-            syncPrompt(key);
-        }
-        setText(title, session == null ? "会话" : string(session, "label"));
-        setText(subtitle, session == null ? "" : sessionSubtitle(session));
-        subtitle.setVisibility(session == null ? View.GONE : View.VISIBLE);
-        setText(activity, session == null ? "" : sessionActivity(session));
-        activity.setTextColor(activityColor(session));
-        composer.setVisibility(session == null ? View.GONE : View.VISIBLE);
+        boolean showSecondary = model.screen != Screen.CONVERSATION;
+        boolean showDrawer = model.drawerOpen;
+        if (hostChanged || !showDrawer || showSecondary) setDrawerNotice(null);
+        if (showDrawer) renderSessions(sessions);
+        workspace.navigation(!showSecondary, showDrawer);
+        composerPanel.setVisibility(session == null || presenceOnly(session) ? View.GONE : View.VISIBLE);
         updateComposer(session);
-        Notice result = model.notice(displayedKey);
-        noticeRow.setVisibility(result == null ? View.GONE : View.VISIBLE);
-        setText(notice, result == null ? "" : result.text);
-        notice.setTextColor(result != null && result.unknown ? ui.warning : ui.text);
+        updateModelSettings(session);
+        Notice result = host.notice(displayedKey);
+        if (result == null && !host.launchNotice.isEmpty() && model.screen != Screen.NEW_SESSION) {
+            result = new Notice(host.launchNotice, host.launchUnknown);
+        }
+        renderNotice(result, !showDrawer && !showSecondary);
 
-        JSONArray items = array(snapshot.optJSONObject("transcripts"), key);
-        transcript.render(key, epoch(), showConversation ? session : null, items, snapshot,
-                model.positions.get(key), showConversation);
-        scheduleExpiry(showConversation ? session : null);
+        emptyArea.setVisibility(session == null ? View.VISIBLE : View.GONE);
+        transcript.scroll.setVisibility(session == null ? View.GONE : View.VISIBLE);
+        String emptyMessage = "连接并同步主机后，这里会显示会话。";
+        if (model.view.ready) {
+            emptyMessage = sessions.length() == 0
+                    ? "还没有会话。可以新建会话，或在电脑的项目目录启动 Agent。"
+                    : "当前电脑没有可交互的会话。打开会话菜单可查看已发现的会话，或新建会话。";
+        }
+        setText(emptyConversation, emptyMessage);
+        JSONArray items = array(snapshot == null ? null : snapshot.optJSONObject("transcripts"), key);
+        transcript.render(key, epoch(), session, items, snapshot, host.positions.get(key), session != null,
+                !showDrawer && !showSecondary);
+        if (animateSession) ui.enter(conversationBody, 0, 8, 0.65f, 200);
+        scheduleExpiry(sessions);
+    }
+
+    private void renderNotice(Notice result, boolean foreground) {
+        String identity = result == null ? "" : displayedHost + '\n' + displayedKey + '\n'
+                + result.unknown + '\n' + result.text;
+        if (identity.equals(noticeIdentity)) return;
+        noticeIdentity = identity;
+        noticeRow.animate().cancel();
+        noticeRow.setTranslationY(0);
+        noticeRow.setAlpha(1);
+        noticeRow.setVisibility(result == null ? View.GONE : View.VISIBLE);
+        if (result == null) return;
+        noticeRow.setBackground(ui.shape(result.unknown ? ui.warningSurface : ui.tinted, 0, 14));
+        notice.setTextColor(result.unknown ? ui.warning : ui.text);
+        setText(notice, result.text);
+        if (foreground) ui.enter(noticeRow, 0, 8, 0.7f, 180);
+    }
+
+    private void updateDrawerHost(String name, String status) {
+        String state = shortConnection(status);
+        boolean changed = !name.contentEquals(drawerHostName.getText())
+                || !state.contentEquals(drawerHostStatus.getText());
+        if (!changed) return;
+        setText(drawerHostName, name);
+        setText(drawerHostStatus, state);
+        drawerHostStatus.setTextColor("connected".equals(status) ? ui.success : ui.secondary);
+        drawerHost.setContentDescription("切换电脑，" + name + "，" + state);
+    }
+
+    private static JSONObject defaultSession(JSONArray sessions) {
+        JSONObject firstManaged = null;
+        for (int index = 0; index < sessions.length(); index++) {
+            JSONObject session = sessions.optJSONObject(index);
+            if (session == null || presenceOnly(session)) continue;
+            if ("active".equals(string(session, "lifecycle"))) return session;
+            if (firstManaged == null) firstManaged = session;
+        }
+        return firstManaged;
     }
 
     private void renderSessions(JSONArray sessions) {
-        String signature = sessions.toString() + "\n" + displayedSelection();
-        if (signature.equals(sessionsSignature)) return;
-        sessionsSignature = signature;
-        sessionRows.removeAllViews();
-        if (sessions.length() == 0) {
-            TextView empty = ui.label("还没有会话。请在主机的项目目录启动 Agent。", 15, ui.secondary);
-            ui.pad(empty, 6, 10, 6, 0);
-            ui.add(sessionRows, empty, 0);
-        }
+        List<JSONObject> attention = new ArrayList<>();
+        List<JSONObject> other = new ArrayList<>();
+        List<JSONObject> observed = new ArrayList<>();
+        JSONObject noticeSession = null;
+        JSONArray signature = new JSONArray().put(model.host().selected).put(model.view.ready)
+                .put(model.observedExpanded);
         for (int index = 0; index < sessions.length(); index++) {
             JSONObject session = sessions.optJSONObject(index);
             String key = string(session, "key");
             if (key.isEmpty()) continue;
-            String label = first(string(session, "label"), string(session, "agent_id"));
-            LinearLayout row = ui.column();
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setMinimumHeight(ui.dp(62));
-            row.setFocusable(true);
-            row.setClickable(true);
-            boolean selected = key.equals(displayedSelection());
-            row.setSelected(selected);
-            row.setBackground(ui.touch(selected ? ui.tinted : ui.surface, 0, 12));
-            ui.pad(row, 10, 8, 10, 8);
-            LinearLayout top = ui.row();
-            TextView name = ui.heading(label, 16);
-            top.addView(name, new LinearLayout.LayoutParams(0, WRAP, 1));
-            String state = sessionActivity(session);
-            ui.action(top, ui.label(state, 13, activityColor(session)), 8);
-            row.addView(top);
-            String project = string(session, "project_id");
-            String preview = string(session, "preview");
-            if (!project.isEmpty()) ui.add(row, ui.label(project, 13, ui.secondary), 2);
-            if (!preview.isEmpty()) {
-                TextView excerpt = ui.label(preview, 13, ui.secondary);
-                excerpt.setMaxLines(2);
-                excerpt.setEllipsize(TextUtils.TruncateAt.END);
-                ui.add(row, excerpt, 2);
+            boolean readOnly = presenceOnly(session);
+            if (readOnly && key.equals(drawerNoticeKey)) noticeSession = session;
+            TextView excerpt = sessionPreviews.get(key);
+            if (excerpt != null) updatePreview(excerpt, readOnly ? "" : string(session, "preview"));
+            List<JSONObject> tickets = liveTickets(session);
+            boolean needsAttention = !readOnly && (!tickets.isEmpty() || session.optBoolean("attention"));
+            (readOnly ? observed : needsAttention ? attention : other).add(session);
+            JSONArray row = new JSONArray().put(key).put(sessionProject(session)).put(sessionAgent(session))
+                    .put(sessionActivity(session)).put(readOnly).put(needsAttention);
+            for (JSONObject ticket : tickets) {
+                row.put(new JSONArray().put(string(ticket, "approval_id"))
+                        .put(string(ticket, "kind")).put(ticketDetail(session, ticket)));
             }
-            row.setOnClickListener(view -> select(key));
-            ui.add(sessionRows, row, 4);
+            signature.put(row);
+        }
+        if (!drawerNoticeKey.isEmpty()) setDrawerNotice(noticeSession);
+        String rows = signature.toString();
+        if (rows.equals(sessionsSignature)) return;
+        sessionsSignature = rows;
+        sessionRows.removeAllViews();
+        observedRows.removeAllViews();
+        sessionPreviews.clear();
+        if (attention.isEmpty() && other.isEmpty()) {
+            String message = !model.view.ready ? "连接并同步后将显示会话。"
+                    : observed.isEmpty() ? "当前电脑没有会话。" : "当前电脑没有可交互的会话。";
+            TextView empty = ui.label(message, 15, ui.secondary);
+            ui.pad(empty, 6, 12, 6, 0);
+            ui.add(sessionRows, empty, 0);
+        }
+        addSessionGroup("需要处理", attention, sessions, true);
+        addSessionGroup("会话", other, sessions, false);
+        renderObserved(observed, sessions);
+    }
+
+    private void updatePreview(TextView view, String preview) {
+        setText(view, preview);
+        view.setVisibility(preview.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void renderObserved(List<JSONObject> observed, JSONArray all) {
+        boolean available = !observed.isEmpty();
+        boolean expanded = available && model.observedExpanded;
+        observedToggle.setVisibility(available ? View.VISIBLE : View.GONE);
+        observedRows.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        if (!expanded) setDrawerNotice(null);
+        if (!available) return;
+        String label = "仅查看的会话（" + observed.size() + "）";
+        String state = expanded ? "已展开" : "已折叠";
+        setText(observedToggle, label);
+        if (Build.VERSION.SDK_INT >= 30) observedToggle.setStateDescription(state);
+        else observedToggle.setContentDescription(label + "，" + state);
+        ui.endIcon(observedToggle, expanded ? OperatorUi.Icon.CHEVRON_UP : OperatorUi.Icon.CHEVRON_DOWN, ui.secondary);
+        if (!expanded) return;
+        for (JSONObject session : observed) {
+            LinearLayout row = sessionRow(session, all, false);
+            String key = string(session, "key");
+            row.setOnClickListener(view -> select(key, ""));
+            ui.add(observedRows, row, 6);
+            observedRows.addView(ui.divider());
         }
     }
 
-    private String displayedSelection() {
-        return model.browsing ? "" : model.selected;
+    private void setDrawerNotice(JSONObject session) {
+        drawerNoticeKey = string(session, "key");
+        JSONObject handoff = session == null ? null : session.optJSONObject("terminal_handoff");
+        String message = string(handoff, "message");
+        String command = string(handoff, "command");
+        boolean hasCommand = !message.isEmpty() && !command.isEmpty();
+        drawerNotice.setVisibility(session == null ? View.GONE : View.VISIBLE);
+        setText(drawerNoticeText, hasCommand ? message : "只有通过 DeskHelm 启动的会话才能在这里交互。");
+        drawerCommand.setVisibility(hasCommand ? View.VISIBLE : View.GONE);
+        setText(drawerCommand, hasCommand ? command : "");
+        copyDrawerCommand.setVisibility(hasCommand ? View.VISIBLE : View.GONE);
     }
 
-    private void select(String key) {
-        if (findSession(model.snapshot(), key) == null) return;
-        rememberPosition();
-        model.selected = key;
-        model.browsing = false;
-        render();
+    private LinearLayout sessionRow(JSONObject session, JSONArray all, boolean selected) {
+        LinearLayout row = ui.column();
+        row.setMinimumHeight(ui.dp(64));
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setFocusable(true);
+        row.setSelected(selected);
+        row.setBackground(ui.touch(0, 0, 16));
+        ui.pad(row, 12, 9, 12, 9);
+        TextView project = ui.heading(sessionProject(session), 16);
+        project.setTextColor(selected ? ui.accent : ui.text);
+        ui.add(row, project, 0);
+        String byline = sessionAgent(session) + " · " + sessionActivity(session);
+        if (ambiguous(session, all)) byline += " · " + distinguishSession(session, all);
+        TextView status = ui.label(byline, 13, activityColor(session));
+        ui.add(row, status, 3);
+        if (presenceOnly(session)) {
+            row.setContentDescription(project.getText() + "，" + byline);
+            project.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            status.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+        return row;
     }
 
-    private void browse() {
-        hideKeyboard();
-        rememberPosition();
-        model.browsing = true;
+    private void addSessionGroup(String label, List<JSONObject> sessions, JSONArray all, boolean attention) {
+        if (sessions.isEmpty()) return;
+        TextView heading = ui.heading(label, 13);
+        heading.setTextColor(attention ? ui.warning : ui.secondary);
+        ui.pad(heading, 10, 0, 10, 2);
+        ui.add(sessionRows, heading, 16);
+        for (JSONObject session : sessions) {
+            String key = string(session, "key");
+            List<JSONObject> tickets = liveTickets(session);
+            LinearLayout group = ui.column();
+            boolean selected = key.equals(model.host().selected);
+            int fill = selected ? ui.tinted : attention ? ui.warningSurface : 0;
+            group.setBackground(ui.shape(fill, 0, 16));
+            LinearLayout row = sessionRow(session, all, selected);
+            if (tickets.isEmpty()) {
+                TextView excerpt = ui.label("", 13, ui.secondary);
+                excerpt.setMaxLines(2);
+                excerpt.setEllipsize(TextUtils.TruncateAt.END);
+                updatePreview(excerpt, string(session, "preview"));
+                sessionPreviews.put(key, excerpt);
+                ui.add(row, excerpt, 4);
+            }
+            row.setOnClickListener(view -> select(key, tickets.size() == 1 ? string(tickets.get(0), "approval_id") : ""));
+            ui.add(group, row, 0);
+            for (JSONObject ticket : tickets) {
+                String id = string(ticket, "approval_id");
+                boolean question = "input".equals(string(ticket, "kind"));
+                TextView request = ui.label((question ? "问题 · " : "审批 · ") + ticketDetail(session, ticket),
+                        14, ui.warning);
+                request.setMinHeight(ui.dp(48));
+                request.setGravity(Gravity.CENTER_VERTICAL);
+                request.setMaxLines(3);
+                request.setEllipsize(TextUtils.TruncateAt.END);
+                request.setFocusable(true);
+                request.setBackground(ui.touch(ui.warningSurface, 0, 12));
+                ui.pad(request, 12, 6, 12, 6);
+                request.setOnClickListener(view -> select(key, id));
+                LinearLayout.LayoutParams requestParams = new LinearLayout.LayoutParams(MATCH, WRAP);
+                requestParams.setMargins(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(8));
+                group.addView(request, requestParams);
+            }
+            ui.add(sessionRows, group, 6);
+            if (!attention) sessionRows.addView(ui.divider());
+        }
+    }
+
+    private static List<JSONObject> liveTickets(JSONObject session) {
+        List<JSONObject> tickets = new ArrayList<>();
+        if (presenceOnly(session)) return tickets;
+        JSONArray approvals = array(session, "approvals");
+        long now = System.currentTimeMillis();
+        for (int index = 0; index < approvals.length(); index++) {
+            JSONObject ticket = approvals.optJSONObject(index);
+            if (ticket != null && !string(ticket, "approval_id").isEmpty() && ticket.optLong("expires_at") > now) {
+                tickets.add(ticket);
+            }
+        }
+        return tickets;
+    }
+
+    private String ticketDetail(JSONObject session, JSONObject ticket) {
+        JSONObject snapshot = model.snapshot();
+        if (snapshot != null && "approval".equals(string(ticket, "kind"))) {
+            JSONArray items = array(snapshot.optJSONObject("transcripts"), string(session, "key"));
+            String id = string(ticket, "approval_id");
+            for (int index = 0; index < items.length(); index++) {
+                JSONObject item = items.optJSONObject(index);
+                if (id.equals(string(item, "approval_id"))) {
+                    String detail = string(item, "detail");
+                    if (!detail.isEmpty()) return detail;
+                }
+            }
+        }
+        return first(string(ticket, "summary"), "查看请求");
+    }
+
+    private static boolean ambiguous(JSONObject session, JSONArray sessions) {
+        for (int index = 0; index < sessions.length(); index++) {
+            JSONObject other = sessions.optJSONObject(index);
+            if (other != session && sessionProject(session).equals(sessionProject(other))
+                    && sessionAgent(session).equals(sessionAgent(other))) return true;
+        }
+        return false;
+    }
+
+    private static String distinguishSession(JSONObject session, JSONArray sessions) {
+        String id = string(session, "session_id");
+        String shortened = shortenSessionId(id);
+        for (int index = 0; index < sessions.length(); index++) {
+            JSONObject other = sessions.optJSONObject(index);
+            if (other != session && shortened.equals(shortenSessionId(string(other, "session_id")))
+                    && sessionProject(session).equals(sessionProject(other))
+                    && sessionAgent(session).equals(sessionAgent(other))) {
+                return id;
+            }
+        }
+        return shortened;
+    }
+
+    private static String shortenSessionId(String id) {
+        if (id.startsWith("native-") && id.length() == 43) return id.substring(id.length() - 8);
+        return id.length() <= 16 ? id : id.substring(0, 8) + "…" + id.substring(id.length() - 6);
+    }
+
+    private void select(String key, String ticket) {
+        if (model.screen != Screen.CONVERSATION || !model.drawerOpen) return;
+        JSONObject session = findSession(model.snapshot(), key);
+        if (session == null) return;
+        if (presenceOnly(session)) {
+            setDrawerNotice(session);
+            return;
+        }
+        model.host().selected = key;
+        setDrawer(false);
+        if (!ticket.isEmpty()) transcript.revealTicket(ticket);
+    }
+
+    private void setDrawer(boolean open) {
+        if (signIn || model.screen != Screen.CONVERSATION) return;
+        if (open) hideKeyboard();
+        model.drawerOpen = open;
         render();
+        (open ? closeDrawer : menu).requestFocus();
     }
 
     private void rememberPosition() {
-        if (!displayedKey.isEmpty() && transcript != null) {
-            model.positions.put(displayedKey, transcript.position());
+        HostState visible = model.workspaces.get(displayedHost);
+        if (visible != null && !displayedKey.isEmpty() && transcript != null
+                && transcript.scroll.getVisibility() == View.VISIBLE && transcript.scroll.isLaidOut()) {
+            visible.positions.put(displayedKey, transcript.position());
         }
     }
 
-    private void openConnectionMenu(View anchor) {
-        PopupMenu menu = new PopupMenu(this, anchor);
-        menu.getMenu().add(0, 1, 0, "重连").setEnabled(model.view != null && model.view.reconnectable);
-        menu.getMenu().add(0, 2, 1, "断开连接");
-        if (model.view != null && model.view.paired) menu.getMenu().add(0, 3, 2, "忘记主机");
-        menu.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 1) model.client.reconnect();
-            else if (item.getItemId() == 2) {
-                hideKeyboard();
-                model.client.disconnect();
-            } else if (item.getItemId() == 3) {
-                hideKeyboard();
-                model.client.forget();
+    private void openScreen(Screen screen) {
+        hideKeyboard();
+        scanNotice = "";
+        if (model.screen == Screen.NEW_SESSION && screen != Screen.NEW_SESSION) model.host().followLaunch = false;
+        if (model.screen == Screen.PAIR && screen != Screen.PAIR && link != null) {
+            link.getText().clear();
+            link = null;
+        }
+        model.screen = screen;
+        render();
+    }
+
+    private void renderSecondary() {
+        Screen screen = model.screen;
+        if (displayedScreen != screen) {
+            Screen previous = displayedScreen;
+            displayedScreen = screen;
+            if (screen == Screen.PAIR && previous == Screen.HOSTS) {
+                coverHostChooser();
+            } else if (secondary != null) {
+                workspace.removeView(secondary);
             }
-            return true;
+            secondarySignature = null;
+            if (screen == Screen.HOSTS && coveredHostChooser != null) {
+                secondary = coveredHostChooser;
+                secondaryBody = coveredHostBody;
+                secondaryBack = coveredHostBack;
+                secondarySignature = coveredHostSignature;
+                secondary.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+                secondary.setDescendantFocusability(LinearLayout.FOCUS_BEFORE_DESCENDANTS);
+                clearCoveredHost();
+            } else if (screen != Screen.CONVERSATION) {
+                if (screen == Screen.PAIR && coveredHostChooser == null) {
+                    // A configuration change can recreate the nested page directly.
+                    buildSecondary(Screen.HOSTS);
+                    renderHostChooser();
+                    coverHostChooser();
+                }
+                buildSecondary(screen);
+            } else {
+                secondary = null;
+                if (coveredHostChooser != null) {
+                    workspace.removeView(coveredHostChooser);
+                    clearCoveredHost();
+                }
+            }
+            boolean forward = previous != null && screen != Screen.CONVERSATION
+                    && !(previous == Screen.PAIR && screen == Screen.HOSTS);
+            workspace.secondary(secondary, forward);
+            if (secondary != null) secondaryBack.requestFocus();
+            else if (model.drawerOpen) closeDrawer.requestFocus();
+            else menu.requestFocus();
+        }
+        switch (screen) {
+            case HOSTS:
+                renderHostChooser();
+                break;
+            case PAIR:
+                renderSignIn();
+                break;
+            case NEW_SESSION:
+                maybeLoadLaunchCatalog();
+                renderNewSession();
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void coverHostChooser() {
+        coveredHostChooser = secondary;
+        coveredHostBody = secondaryBody;
+        coveredHostBack = secondaryBack;
+        coveredHostSignature = secondarySignature;
+        coveredHostChooser.setTranslationX(0);
+        coveredHostChooser.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        coveredHostChooser.setDescendantFocusability(LinearLayout.FOCUS_BLOCK_DESCENDANTS);
+    }
+
+    private void clearCoveredHost() {
+        coveredHostChooser = null;
+        coveredHostBody = null;
+        coveredHostBack = null;
+        coveredHostSignature = null;
+    }
+
+    private void buildSecondary(Screen screen) {
+        secondary = ui.column();
+        secondary.setBackgroundColor(ui.background);
+        secondary.setElevation(ui.dp(12));
+        secondary.setClickable(true);
+        workspace.addView(secondary, new FrameLayout.LayoutParams(MATCH, MATCH));
+        LinearLayout header = ui.row();
+        header.setBackgroundColor(ui.background);
+        ui.pad(header, 4, 0, 16, 0);
+        secondaryBack = ui.iconButton(OperatorUi.Icon.BACK, "返回", 0, ui.text);
+        secondaryBack.setOnClickListener(view -> onBackPressed());
+        header.addView(secondaryBack, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        String title;
+        switch (screen) {
+            case HOSTS: title = "已配对电脑"; break;
+            case PAIR: title = "配对另一台电脑"; break;
+            case SETTINGS: title = "设置"; break;
+            case NEW_SESSION: title = "新建会话"; break;
+            default: throw new IllegalStateException("Conversation is the primary screen");
+        }
+        TextView heading = ui.heading(title, 18);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, WRAP, 1);
+        titleParams.setMarginStart(ui.dp(4));
+        header.addView(heading, titleParams);
+        ui.add(secondary, header, 0);
+        secondary.addView(ui.divider());
+        LinearLayout content = ui.column();
+        content.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        secondaryBody = ui.column();
+        ui.pad(secondaryBody, 0, 4, 0, 20);
+        content.addView(secondaryBody, new LinearLayout.LayoutParams(ui.dp(contentWidth(560, 32)), WRAP));
+        secondary.addView(ui.scroll(content), new LinearLayout.LayoutParams(MATCH, 0, 1));
+        if (screen == Screen.PAIR) buildPairingForm(secondaryBody, false);
+        if (screen == Screen.SETTINGS) buildSettings();
+        if (android.os.Build.VERSION.SDK_INT >= 28) secondary.setAccessibilityPaneTitle(title);
+    }
+
+    private void renderHostChooser() {
+        StringBuilder signature = new StringBuilder(model.hostId()).append(status()).append(pairingStatus())
+                .append(model.view.reconnectable);
+        for (OperatorClient.Host host : model.view.hosts) {
+            signature.append(host.id).append(host.label).append(host.address);
+        }
+        if (signature.toString().equals(secondarySignature)) return;
+        secondarySignature = signature.toString();
+        secondaryBody.removeAllViews();
+        String operation = pairingStatus();
+        boolean changing = "pairing".equals(operation) || "forgetting".equals(operation)
+                || "switching".equals(operation) || "restoring".equals(status());
+        if (!operation.isEmpty()) {
+            TextView message = ui.label(connectionText(operation, model.view.paired), 15, ui.secondary);
+            message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            ui.add(secondaryBody, message, 12);
+        }
+        if (activeProfile() == null && !model.hostId().isEmpty()) {
+            addHostRow(model.hostId(), hostLabel(), "", true, false, changing);
+        }
+        for (OperatorClient.Host host : model.view.hosts) {
+            addHostRow(host.id, displayHost(host), host.address, host.id.equals(model.hostId()), true, changing);
+        }
+        Button add = ui.button("配对另一台电脑", true);
+        ui.startIcon(add, OperatorUi.Icon.ADD, ui.onAccent);
+        ui.enable(add, !changing);
+        add.setOnClickListener(view -> {
+            if (model.screen == Screen.HOSTS) openScreen(Screen.PAIR);
         });
-        menu.show();
+        ui.add(secondaryBody, add, 16);
+    }
+
+    private void addHostRow(String id, String name, String address, boolean current, boolean saved, boolean changing) {
+        LinearLayout row = ui.column();
+        if (current) row.setBackground(ui.shape(ui.tinted, 0, 16));
+        ui.pad(row, 14, 14, 14, 8);
+        LinearLayout top = ui.row();
+        top.setGravity(Gravity.TOP);
+        top.addView(ui.icon(OperatorUi.Icon.COMPUTER, current ? ui.accent : ui.secondary,
+                current ? ui.background : ui.surface, 42));
+        LinearLayout identity = ui.column();
+        LinearLayout.LayoutParams identityParams = new LinearLayout.LayoutParams(0, WRAP, 1);
+        identityParams.setMarginStart(ui.dp(12));
+        top.addView(identity, identityParams);
+        ui.add(identity, ui.heading(name, 17), 0);
+        String state = current ? "当前电脑 · " + shortConnection(status()) : "未连接";
+        int stateColor = current && model.view.ready ? ui.success : ui.secondary;
+        ui.add(identity, ui.label(state, 14, stateColor), 3);
+        if (!address.isEmpty() && !address.equals(name)) ui.add(identity, ui.label(address, 13, ui.secondary), 2);
+        ui.add(row, top, 0);
+        if (current && !"connected".equals(status())) {
+            String detail = connectionText(status(), saved);
+            if (!shortConnection(status()).equals(detail)) ui.add(row, ui.label(detail, 14, ui.secondary), 4);
+        }
+        if (!current || model.view.reconnectable && !model.view.ready) {
+            Button action = ui.button(current ? "重新连接" : "切换到这台电脑", false);
+            action.setBackground(ui.touch(current ? ui.background : ui.tinted, 0, 14));
+            action.setContentDescription((current ? "重新连接 " : "切换到 ") + name);
+            ui.enable(action, !changing && (!current || !"connecting".equals(status())));
+            action.setOnClickListener(view -> {
+                if (model.screen != Screen.HOSTS) return;
+                if (current) {
+                    model.client.reconnect();
+                } else {
+                    rememberPosition();
+                    model.drawerOpen = true;
+                    model.screen = Screen.CONVERSATION;
+                    model.client.switchHost(id);
+                    render();
+                }
+            });
+            ui.add(row, action, 8);
+        }
+        Button remove = ui.button(saved ? "忘记这台电脑" : "断开连接", false);
+        remove.setTextColor(ui.error);
+        remove.setBackground(ui.touch(0, 0, 14));
+        remove.setContentDescription((saved ? "忘记 " : "断开 ") + name);
+        ui.enable(remove, !changing);
+        remove.setOnClickListener(view -> {
+            if (model.screen != Screen.HOSTS) return;
+            if (!saved) {
+                model.client.disconnect();
+                return;
+            }
+            dialog().setTitle("忘记这台电脑？")
+                    .setMessage(name + " 的配对和此手机上的草稿将被移除。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("忘记", (dialog, which) -> model.client.forget(id))
+                    .show();
+        });
+        LinearLayout actions = ui.row();
+        actions.setGravity(Gravity.END);
+        ui.action(actions, remove, 0);
+        ui.add(row, actions, 8);
+        ui.add(secondaryBody, row, 12);
+        if (!current) secondaryBody.addView(ui.divider());
+    }
+
+    private AlertDialog.Builder dialog() {
+        return new AlertDialog.Builder(this, ui.dark
+                ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert);
+    }
+
+    private OperatorClient.Host activeProfile() {
+        if (model.view == null) return null;
+        for (OperatorClient.Host host : model.view.hosts) {
+            if (host.id.equals(model.hostId())) return host;
+        }
+        return null;
+    }
+
+    private String hostLabel() {
+        OperatorClient.Host host = activeProfile();
+        if (host != null) return displayHost(host);
+        return model.hostId().isEmpty() ? "电脑" : "连接链接";
+    }
+
+    private String displayHost(OperatorClient.Host host) {
+        for (OperatorClient.Host other : model.view.hosts) {
+            if (!host.id.equals(other.id) && host.label.equals(other.label)) {
+                return host.label + " · " + host.id.substring(0, Math.min(8, host.id.length()));
+            }
+        }
+        return host.label;
+    }
+
+    private String pairingStatus() {
+        return model.view == null || model.view.pairingStatus == null ? "" : model.view.pairingStatus;
+    }
+
+    private static String shortConnection(String status) {
+        switch (status) {
+            case "connected": return "已连接";
+            case "restoring":
+            case "connecting": return "正在连接";
+            case "reconnecting":
+            case "bridge_unavailable": return "正在重新同步";
+            case "unauthorized":
+            case "connection_untrusted": return "需要重新配对";
+            default: return "未连接";
+        }
+    }
+
+    private int contentWidth(int limit, int margin) {
+        return Math.max(1, Math.min(limit, getResources().getConfiguration().screenWidthDp - margin));
+    }
+
+    private boolean keyboardVisible() {
+        android.view.WindowInsets insets = root.getRootWindowInsets();
+        if (Build.VERSION.SDK_INT >= 30 && insets != null) {
+            return insets.isVisible(android.view.WindowInsets.Type.ime());
+        }
+        android.graphics.Rect visible = new android.graphics.Rect();
+        root.getWindowVisibleDisplayFrame(visible);
+        return root.getRootView().getHeight() - visible.bottom > ui.dp(90);
+    }
+
+    private void buildSettings() {
+        ui.add(secondaryBody, ui.heading(getString(R.string.appearance), 16), 18);
+        Appearance current = Appearance.read(this);
+        RadioGroup themes = new RadioGroup(this);
+        themes.setOrientation(LinearLayout.HORIZONTAL);
+        themes.setBackground(ui.shape(ui.surface, 0, 12));
+        ui.pad(themes, 3, 3, 3, 3);
+        for (Appearance choice : Appearance.values()) {
+            RadioButton option = new RadioButton(this);
+            option.setId(View.generateViewId());
+            option.setText(choice.label);
+            option.setTextSize(14);
+            option.setButtonDrawable(null);
+            option.setGravity(Gravity.CENTER);
+            option.setTextColor(current == choice ? ui.text : ui.secondary);
+            option.setBackground(ui.touch(current == choice ? ui.background : 0,
+                    current == choice ? ui.outline : 0, 9));
+            ui.pad(option, 4, 4, 4, 4);
+            option.setMinHeight(ui.dp(48));
+            themes.addView(option, new RadioGroup.LayoutParams(0, WRAP, 1));
+            if (current == choice) themes.check(option.getId());
+            option.setOnClickListener(view -> {
+                if (choice != Appearance.read(this)) {
+                    choice.save(this);
+                    recreate();
+                }
+            });
+        }
+        ui.add(secondaryBody, themes, 10);
+        ui.divider(secondaryBody, 24);
+        String name = getString(R.string.app_name);
+        LinearLayout about = ui.row();
+        about.addView(ui.heading(getString(R.string.about_app, name), 16),
+                new LinearLayout.LayoutParams(0, WRAP, 1));
+        try {
+            String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            ui.action(about, ui.label(getString(R.string.app_version, version), 14, ui.secondary), 8);
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+            // The heading still identifies the app if its package metadata is unavailable.
+        }
+        ui.add(secondaryBody, about, 20);
+    }
+
+    private void openNewSession() {
+        HostState host = model.host();
+        if (host.pendingLaunch.isEmpty() && host.expectedSession.isEmpty()) {
+            host.launchProject = "";
+            host.launchAgent = "";
+            host.catalogGeneration = -1;
+        }
+        openScreen(Screen.NEW_SESSION);
+    }
+
+    private void maybeLoadLaunchCatalog() {
+        if (!model.view.ready || !model.view.paired) return;
+        HostState host = model.host();
+        long generation = model.view.generation;
+        if (host.catalogGeneration == generation) return;
+        String hostId = model.hostId();
+        State state = model;
+        host.catalogGeneration = generation;
+        host.catalogFailure = "";
+        host.launchCatalog = null;
+        model.client.loadLaunchCatalog(hostId, generation, (body, failure) -> {
+            OperatorClient.View view = state.view;
+            if (view == null || !hostId.equals(view.hostId) || generation != view.generation
+                    || host != state.host()) return;
+            if (body == null) {
+                host.catalogFailure = first(failure == null ? "" : failure, "catalog_unavailable");
+            } else {
+                host.launchCatalog = body;
+            }
+            state.repaint();
+        });
+    }
+
+    private void renderNewSession() {
+        HostState host = model.host();
+        JSONObject catalog = host.catalogGeneration == model.view.generation ? host.launchCatalog : null;
+        String signature = hostLabel() + status() + model.view.ready + model.view.paired
+                + catalog + host.catalogFailure + host.launchProject + host.launchAgent
+                + host.pendingLaunch + host.launchNotice + host.expectedSession;
+        if (signature.equals(secondarySignature)) return;
+        secondarySignature = signature;
+        secondaryBody.removeAllViews();
+        ui.add(secondaryBody, ui.label(hostLabel(), 16, ui.secondary), 12);
+        if (!host.launchNotice.isEmpty()) {
+            TextView message = ui.label(host.launchNotice, 15, host.launchUnknown ? ui.warning : ui.text);
+            message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            ui.add(secondaryBody, message, 12);
+        }
+        if (!model.view.paired || !model.view.ready) {
+            ui.add(secondaryBody, ui.label(model.view.paired
+                    ? "连接并同步这台电脑后，可以新建会话。"
+                    : "扫码配对后，可以从手机新建会话。", 16, ui.secondary), 16);
+            return;
+        }
+        if (catalog == null) {
+            boolean waiting = host.catalogFailure.isEmpty();
+            String message = waiting ? "正在读取主机的项目与 Agent…"
+                    : launchMessage(host.catalogFailure, "读取项目与 Agent 失败。");
+            ui.add(secondaryBody, ui.label(message, 16, ui.secondary), 16);
+            if (!waiting && !"launch_disabled".equals(host.catalogFailure)
+                    && !"launch_catalog_unavailable".equals(host.catalogFailure)) {
+                Button retry = ui.button("重试读取", false);
+                retry.setOnClickListener(view -> {
+                    host.catalogGeneration = -1;
+                    render();
+                });
+                ui.add(secondaryBody, retry, 12);
+            }
+            return;
+        }
+        JSONArray projects = array(catalog, "projects");
+        JSONArray agents = array(catalog, "vendors");
+        if (!catalog.optBoolean("enabled") || projects.length() == 0 || agents.length() == 0) {
+            ui.add(secondaryBody, ui.label(
+                    "这台电脑暂未提供可从手机新建的项目和 Agent。仍可在电脑的项目目录启动 Agent。",
+                    16, ui.secondary), 16);
+            return;
+        }
+        boolean working = !host.pendingLaunch.isEmpty() || !host.expectedSession.isEmpty();
+        ui.add(secondaryBody, ui.heading("主机项目", 16), 16);
+        addLaunchChoice("选择项目", projects, host.launchProject, !working, true);
+        ui.add(secondaryBody, ui.heading("Agent", 16), 16);
+        addLaunchChoice("选择 Agent", agents, host.launchAgent, !working, false);
+        Button create = ui.button(working ? "正在等待主机…" : "创建会话", true);
+        ui.enable(create, !working && !optionLabel(projects, host.launchProject).isEmpty()
+                && !optionLabel(agents, host.launchAgent).isEmpty());
+        create.setOnClickListener(view -> startNewSession(catalog, host));
+        ui.add(secondaryBody, create, 20);
+    }
+
+    private void addLaunchChoice(String heading, JSONArray options, String selected, boolean enabled, boolean project) {
+        Button button = ui.button(first(optionLabel(options, selected), heading), false);
+        button.setContentDescription(heading + " · " + button.getText());
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        ui.enable(button, enabled);
+        HostState host = model.host();
+        long generation = model.view.generation;
+        button.setOnClickListener(view -> {
+            List<String> labels = new ArrayList<>();
+            List<String> ids = new ArrayList<>();
+            for (int index = 0; index < options.length(); index++) {
+                JSONObject value = options.optJSONObject(index);
+                String id = string(value, "id");
+                if (id.isEmpty()) continue;
+                ids.add(id);
+                labels.add(first(string(value, "label"), id));
+            }
+            dialog().setTitle(heading).setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                if (model.screen != Screen.NEW_SESSION || host != model.host()
+                        || generation != model.view.generation) return;
+                if (project) host.launchProject = ids.get(which);
+                else host.launchAgent = ids.get(which);
+                render();
+            }).setNegativeButton("取消", null).show();
+        });
+        ui.add(secondaryBody, button, 8);
+    }
+
+    private static String optionLabel(JSONArray options, String id) {
+        if (id.isEmpty()) return "";
+        for (int index = 0; index < options.length(); index++) {
+            JSONObject option = options.optJSONObject(index);
+            if (id.equals(string(option, "id"))) return first(string(option, "label"), id);
+        }
+        return "";
+    }
+
+    private void startNewSession(JSONObject catalog, HostState host) {
+        if (model.screen != Screen.NEW_SESSION || !model.view.ready || !model.view.paired
+                || host != model.host() || host.launchCatalog != catalog || !host.pendingLaunch.isEmpty()
+                || !host.expectedSession.isEmpty() || host.catalogGeneration != model.view.generation) return;
+        String launchEpoch = string(catalog, "epoch");
+        if (launchEpoch.isEmpty() || optionLabel(array(catalog, "projects"), host.launchProject).isEmpty()
+                || optionLabel(array(catalog, "vendors"), host.launchAgent).isEmpty()) return;
+        String id = UUID.randomUUID().toString();
+        State state = model;
+        String hostId = state.hostId();
+        String bridgeEpoch = epoch();
+        long generation = state.view.generation;
+        host.pendingLaunch = id;
+        host.followLaunch = true;
+        host.launchNotice = "";
+        host.launchUnknown = false;
+        state.client.launchSession(hostId, generation, launchEpoch, host.launchProject, host.launchAgent,
+                id, (body, failure) -> {
+                    if (state.workspaces.get(hostId) != host || !id.equals(host.pendingLaunch)) return;
+                    host.pendingLaunch = "";
+                    if ("opened".equals(string(body, "status")) && id.equals(string(body, "command_id"))) {
+                        String key = launchSessionKey(body.optJSONObject("session"));
+                        if (!key.isEmpty()) {
+                            host.expectedSession = key;
+                            host.expectedSessionEpoch = bridgeEpoch;
+                            host.expectedSessionDeadline = SystemClock.elapsedRealtime() + LAUNCH_VISIBILITY_MS;
+                            host.launchNotice = "会话已创建，正在等待会话列表同步。";
+                        }
+                    }
+                    if (host.expectedSession.isEmpty()) {
+                        String code = failure == null ? string(body, "code") : failure;
+                        host.launchUnknown = "unknown".equals(string(body, "status")) || "request_lost".equals(code);
+                        host.launchNotice = host.launchUnknown
+                                ? "新建结果未知。请查看这台电脑上的会话。"
+                                : launchMessage(code, "主机未能创建会话。");
+                    }
+                    if (hostId.equals(state.hostId())) state.repaint();
+                });
+        render();
+    }
+
+    private void applyLaunchedSession(JSONArray sessions) {
+        HostState host = model.host();
+        if (host.expectedSession.isEmpty()) return;
+        if (SystemClock.elapsedRealtime() >= host.expectedSessionDeadline) {
+            host.expectedSession = "";
+            host.followLaunch = false;
+            host.launchNotice = "会话已启动，但尚未出现在会话列表中。请在电脑上查看。";
+            return;
+        }
+        if (!model.view.ready) return;
+        if (!host.expectedSessionEpoch.equals(epoch())) {
+            host.expectedSession = "";
+            host.followLaunch = false;
+            host.launchNotice = "主机已重新同步，无法定位刚创建的会话。";
+            return;
+        }
+        for (int index = 0; index < sessions.length(); index++) {
+            JSONObject session = sessions.optJSONObject(index);
+            if (host.expectedSession.equals(string(session, "key")) && !presenceOnly(session)) {
+                if (host.followLaunch && model.screen == Screen.NEW_SESSION) {
+                    host.selected = host.expectedSession;
+                    model.screen = Screen.CONVERSATION;
+                    model.drawerOpen = false;
+                    host.launchNotice = "";
+                } else {
+                    host.launchNotice = "会话已创建。";
+                }
+                host.expectedSession = "";
+                host.followLaunch = false;
+                return;
+            }
+        }
+    }
+
+    private static String launchSessionKey(JSONObject session) {
+        String agent = string(session, "agent_id");
+        String id = string(session, "session_id");
+        String project = string(session, "project_id");
+        return agent.isEmpty() || id.isEmpty() || project.isEmpty() ? ""
+                : agent + ID_SEPARATOR + id + ID_SEPARATOR + project;
+    }
+
+    private static String launchMessage(String code, String fallback) {
+        switch (code) {
+            case "launch_disabled": return "这台电脑未启用从手机新建会话。";
+            case "launch_catalog_unavailable": return "这台电脑暂未提供可从手机新建会话的目录。";
+            case "launch_not_found": return "主机找不到这次新建的回执。";
+            case "client_busy": return "手机正在处理另一个新建请求，请稍后再试。";
+            case "launch_not_allowed": return "电脑不允许创建所选项目或 Agent 的会话。";
+            case "launch_busy": return "电脑正在创建会话，请稍后再试。";
+            case "launch_epoch_changed":
+            case "bridge_unavailable": return "电脑正在重新同步，请稍后再试。";
+            case "command_not_sent": return "连接不可用，新建请求未发送。";
+            default: return fallback;
+        }
     }
 
     private void syncPrompt(String key) {
-        String draft = model.drafts.getOrDefault(key, "");
+        String draft = model.host().draft(key);
         if (draft.contentEquals(prompt.getText())) return;
         updatingPrompt = true;
         prompt.setText(draft);
@@ -765,22 +2085,308 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         updatingPrompt = false;
     }
 
+    private static boolean supportsAttachment(JSONObject session) {
+        JSONObject flags = session == null ? null : session.optJSONObject("capabilities");
+        return flags != null && Boolean.TRUE.equals(flags.opt("prompt_attachment"))
+                && session.optInt("max_attachment_bytes") > 0 && !presenceOnly(session);
+    }
+
+    private AttachmentScope currentAttachmentScope() {
+        return new AttachmentScope(model.hostId(), displayedKey, epoch());
+    }
+
+    private boolean matchesAttachmentScope(AttachmentScope scope) {
+        return scope.equals(currentAttachmentScope()) && model.screen == Screen.CONVERSATION && !model.drawerOpen
+                && supportsAttachment(findSession(model.snapshot(), scope.key));
+    }
+
+    private void showAttachmentStatus(AttachmentScope scope, String text) {
+        model.attachmentNoticeScope = scope;
+        model.attachmentNotice = text;
+        render();
+    }
+
+    private void openAttachments() {
+        AttachmentScope scope = currentAttachmentScope();
+        if (!supportsAttachment(findSession(model.snapshot(), scope.key))) {
+            showAttachmentStatus(scope, "当前会话未开放附件上传。");
+            return;
+        }
+        PopupMenu choices = new PopupMenu(this, attach);
+        choices.getMenu().add(0, 1, 0, "选择图片");
+        choices.getMenu().add(0, 2, 1, "选择文件");
+        choices.setOnMenuItemClickListener(item -> {
+            pickAttachment(scope, item.getItemId() == 1 ? "image/*" : "*/*");
+            return true;
+        });
+        choices.show();
+    }
+
+    private void pickAttachment(AttachmentScope scope, String mime) {
+        if (!matchesAttachmentScope(scope) || !canControl(findSession(model.snapshot(), scope.key))
+                || model.attachmentRead != null || model.attachmentPicker != null
+                || pending(scope.key, "submit_prompt", "")) return;
+        if (!model.attachments.containsKey(scope) && model.attachments.size() >= PromptAttachment.MAX_DRAFTS) {
+            showAttachmentStatus(scope, "附件草稿已满。请先发送或移除其他会话的附件。");
+            return;
+        }
+        model.attachmentPicker = new AttachmentWork(scope, -1);
+        Intent picker = new Intent(Intent.ACTION_GET_CONTENT);
+        picker.setType(mime);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(picker, ATTACHMENT_PICK);
+        } catch (ActivityNotFoundException failure) {
+            model.attachmentPicker = null;
+            showAttachmentStatus(scope, "无法打开文件选择器。");
+        }
+    }
+
+    private void receiveAttachment(Uri selected) {
+        State state = model;
+        AttachmentWork work = state.attachmentPicker;
+        state.attachmentPicker = null;
+        if (selected == null || work == null || work.invalid || !matchesAttachmentScope(work.scope)) {
+            render();
+            return;
+        }
+        state.attachmentRead = work;
+        ContentResolver resolver = getApplicationContext().getContentResolver();
+        Handler dispatcher = handler;
+        showAttachmentStatus(work.scope, "正在检查附件…");
+        state.attachmentReader.execute(() -> {
+            PromptAttachment file = null;
+            String problem = "";
+            try {
+                file = PromptAttachment.inspect(resolver, selected);
+            } catch (PromptAttachment.TooLarge error) {
+                problem = PromptAttachment.TOO_LARGE;
+            } catch (IOException | RuntimeException error) {
+                problem = PromptAttachment.READ_FAILED;
+            }
+            PromptAttachment result = file;
+            String status = problem;
+            dispatcher.post(() -> {
+                MainActivity activity = state.finishAttachmentRead(work);
+                if (activity == null) return;
+                if (result != null) state.attachments.put(work.scope, result);
+                activity.showAttachmentStatus(work.scope, status);
+            });
+        });
+    }
+
+    private boolean canFinishAttachmentRead(AttachmentWork work) {
+        return !work.invalid && matchesAttachmentScope(work.scope)
+                && (work.sendGeneration < 0 || work.sendGeneration == displayedGeneration
+                    && canControl(findSession(model.snapshot(), work.scope.key)));
+    }
+
+    private void sendPrompt() {
+        AttachmentScope scope = currentAttachmentScope();
+        PromptAttachment file = model.attachments.get(scope);
+        String text = prompt.getText().toString();
+        if (file == null) {
+            command("submit_prompt", scope.key, scope.epoch, "", null, text);
+            return;
+        }
+        JSONObject session = findSession(model.snapshot(), scope.key);
+        if (!canControl(session) || !canSubmit(session) || !matchesAttachmentScope(scope)
+                || !validPrompt(text, true) || pending(scope.key, "submit_prompt", "")
+                || model.attachmentRead != null) return;
+        State state = model;
+        AttachmentWork work = new AttachmentWork(scope, displayedGeneration);
+        state.attachmentRead = work;
+        ContentResolver resolver = getApplicationContext().getContentResolver();
+        Handler dispatcher = handler;
+        showAttachmentStatus(scope, "正在读取附件…");
+        state.attachmentReader.execute(() -> {
+            PromptAttachment.Encoded upload = null;
+            String problem = "";
+            try {
+                upload = file.read(resolver);
+            } catch (PromptAttachment.TooLarge error) {
+                problem = PromptAttachment.TOO_LARGE;
+            } catch (IOException | RuntimeException error) {
+                problem = PromptAttachment.READ_FAILED;
+            }
+            PromptAttachment.Encoded result = upload;
+            String status = problem;
+            dispatcher.post(() -> {
+                MainActivity activity = state.finishAttachmentRead(work);
+                if (activity == null) return;
+                if (result == null) activity.showAttachmentStatus(scope, status);
+                else {
+                    JSONObject current = findSession(state.snapshot(), scope.key);
+                    if (canSubmit(current)) {
+                        state.attachmentNotice = "";
+                        activity.command("submit_prompt", scope.key, scope.epoch, "", null, text, file, result);
+                    } else {
+                        activity.showAttachmentStatus(scope, "当前无法发送附件。请在会话可用后重试。");
+                    }
+                }
+            });
+        });
+    }
+
+    private void updateModelSettings(JSONObject session) {
+        HostState host = model.host();
+        boolean supported = session != null && !presenceOnly(session) && SessionSettings.supports(session, "model");
+        boolean ready = supported && canControl(session);
+        long revision = SessionSettings.revision(session);
+        SettingsLookup lookup = host.settingsLookup;
+        if (lookup != null && !lookup.matches(displayedKey, epoch(), displayedGeneration, revision)) lookup = null;
+        if (settingsPicker != null && (!ready || pickerLookup != lookup
+                || settingsPicker.allowEffort != SessionSettings.supports(session, "effort"))) dismissSettings();
+        if (ready && revision > 0 && lookup == null) lookup = loadSettings(host, revision);
+
+        modelSettingsBar.setVisibility(supported ? View.VISIBLE : View.GONE);
+        if (!supported) return;
+        boolean applying = pending(displayedKey, "configure_session", "");
+        String label = "选择模型";
+        String description = SessionSettings.supports(session, "effort") ? "选择模型与推理强度" : "选择模型";
+        SessionSettings settings = lookup == null ? null : lookup.settings;
+        boolean modelKnown = settings != null && settings.available && !settings.currentModel.isEmpty();
+        if (modelKnown) {
+            label = settings.currentModel;
+            for (SessionSettings.Model choice : settings.models) {
+                if (choice.id.equals(settings.currentModel)) {
+                    label = choice.name;
+                    break;
+                }
+            }
+        } else if (applying) label = "发送中…";
+        else if (ready && revision <= 0) label = "等待模型…";
+        else if (lookup != null) {
+            if (lookup.loading) label = "读取中…";
+            else if (settings == null) label = "重试读取";
+            else if (!settings.available) label = "模型不可用";
+        }
+        setText(modelSettings, label);
+        String announcement = modelKnown ? "当前模型 " + label + "，" + description : label;
+        if (applying && modelKnown) announcement += "，正在发送设置";
+        if (!TextUtils.equals(announcement, modelSettings.getContentDescription())) {
+            modelSettings.setContentDescription(announcement);
+        }
+        ui.enable(modelSettings, ready && lookup != null && !lookup.loading && !applying);
+    }
+
+    private SettingsLookup loadSettings(HostState host, long revision) {
+        SettingsLookup lookup = new SettingsLookup(displayedKey, epoch(), displayedGeneration, revision);
+        host.settingsLookup = lookup;
+        State state = model;
+        state.client.loadSessionSettings(host.id, lookup.generation, lookup.key, lookup.epoch, revision, settings -> {
+            if (state.host() != host || host.settingsLookup != lookup || state.view.generation != lookup.generation
+                    || !lookup.epoch.equals(string(state.snapshot(), "epoch"))
+                    || SessionSettings.revision(findSession(state.snapshot(), lookup.key)) != lookup.revision) return;
+            lookup.loading = false;
+            lookup.settings = settings;
+            state.repaint();
+        });
+        return lookup;
+    }
+
+    private void openModelSettings() {
+        JSONObject session = findSession(model.snapshot(), displayedKey);
+        SettingsLookup lookup = model.host().settingsLookup;
+        if (settingsPicker != null || !settingsCurrent(lookup, session)) return;
+        if (lookup.settings == null) {
+            loadSettings(model.host(), lookup.revision);
+            render();
+            return;
+        }
+        settingsPicker = ModelPicker.show(modelSettings, ui, lookup.settings, SessionSettings.supports(session, "effort"),
+                (modelId, effort) -> sendSettings(lookup, modelId, effort), closed -> {
+                    if (settingsPicker == closed) {
+                        settingsPicker = null;
+                        pickerLookup = null;
+                    }
+                });
+        if (settingsPicker != null) pickerLookup = lookup;
+    }
+
+    private boolean settingsCurrent(SettingsLookup lookup, JSONObject session) {
+        return lookup != null && model.host().settingsLookup == lookup && !lookup.loading
+                && displayedHost.equals(model.hostId()) && canControl(session)
+                && SessionSettings.supports(session, "model")
+                && lookup.matches(displayedKey, epoch(), displayedGeneration, SessionSettings.revision(session))
+                && !pending(displayedKey, "configure_session", "");
+    }
+
+    private void sendSettings(SettingsLookup lookup, String modelId, String effort) {
+        JSONObject session = findSession(model.snapshot(), displayedKey);
+        if (!settingsCurrent(lookup, session)) return;
+        String commandId = UUID.randomUUID().toString();
+        JSONObject body = put(new JSONObject(), "kind", "configure_session");
+        for (String field : new String[]{"agent_id", "session_id", "project_id"}) {
+            put(body, field, string(session, field));
+        }
+        put(body, "command_id", commandId);
+        put(body, "model", modelId == null ? JSONObject.NULL : modelId);
+        if (SessionSettings.supports(session, "effort")) {
+            put(body, "effort", effort == null || effort.isEmpty() ? JSONObject.NULL : effort);
+        }
+        model.host().pending.put(commandId, new Pending(lookup.key, "configure_session", "", "",
+                lookup.epoch, lookup.generation, null));
+        model.client.sendSettings(body, displayedHost, lookup.generation, lookup.revision);
+        render();
+    }
+
+    private void dismissSettings() {
+        ModelPicker previous = settingsPicker;
+        settingsPicker = null;
+        pickerLookup = null;
+        if (previous != null) previous.dismiss();
+    }
+
     private void updateComposer(JSONObject session) {
         boolean ready = canControl(session);
         boolean busy = busy(session);
-        boolean submit = ready && canSubmit(session) && !pending(displayedKey, "submit_prompt", "");
+        AttachmentScope scope = currentAttachmentScope();
+        AttachmentWork picker = model.attachmentPicker;
+        AttachmentWork reading = model.attachmentRead;
+        if (picker != null && !matchesAttachmentScope(picker.scope)) picker.invalid = true;
+        if (reading != null && (!matchesAttachmentScope(reading.scope)
+                || reading.sendGeneration >= 0 && (!ready || reading.sendGeneration != displayedGeneration))) {
+            reading.invalid = true;
+            if (reading.scope.equals(model.attachmentNoticeScope)) model.attachmentNotice = "";
+        }
+        boolean sending = pending(displayedKey, "submit_prompt", "");
+        boolean selecting = reading != null && !reading.invalid && scope.equals(reading.scope);
+        PromptAttachment file = model.attachments.get(scope);
+        attach.setContentDescription(supportsAttachment(session) ? "添加图片或文件" : "附件 · 当前会话未开放上传");
+        ui.enable(attach, ready && reading == null && picker == null && !sending);
+        attachmentRow.setVisibility(file == null ? View.GONE : View.VISIBLE);
+        setText(attachmentName, file == null ? "" : file.name);
+        ui.enable(removeAttachment, !selecting && !sending);
+        String status = scope.equals(model.attachmentNoticeScope) ? model.attachmentNotice : "";
+        if (sending && file != null) status = "正在发送附件…";
+        setText(attachmentStatus, status);
+        attachmentStatus.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
+        boolean submit = ready && canSubmit(session) && !sending && !selecting;
         String text = prompt.getText().toString();
-        ui.enable(send, submit && validPrompt(text));
+        boolean hasContent = file != null || hasText(text);
+        attach.setVisibility(hasContent ? View.GONE : View.VISIBLE);
+        send.setVisibility(hasContent ? View.VISIBLE : View.GONE);
+        ui.enable(send, submit && (file == null || reading == null && supportsAttachment(session))
+                && validPrompt(text, file != null));
         interrupt.setVisibility(session != null && capability(session, "interrupt").equals("true")
                 && busy ? View.VISIBLE : View.GONE);
         ui.enable(interrupt, ready && busy && !pending(displayedKey, "interrupt", ""));
     }
 
     private void command(String kind, String key, String epoch, String approvalId, JSONObject answers, String text) {
+        command(kind, key, epoch, approvalId, answers, text, null, null);
+    }
+
+    private void command(String kind, String key, String epoch, String approvalId, JSONObject answers, String text,
+                         PromptAttachment file, PromptAttachment.Encoded attachment) {
         JSONObject session = findSession(model.snapshot(), key);
-        if (!key.equals(displayedKey) || !epoch.equals(epoch()) || !canControl(session)
+        if (!displayedHost.equals(model.hostId()) || !key.equals(displayedKey) || !epoch.equals(epoch()) || !canControl(session)
                 || pending(key, kind, approvalId)) return;
-        if ("submit_prompt".equals(kind) && (!canSubmit(session) || !validPrompt(text))) return;
+        boolean submit = "submit_prompt".equals(kind);
+        if (submit && (!canSubmit(session) || !validPrompt(text, file != null))) return;
+        if (file != null && (!supportsAttachment(session) || model.attachments.get(currentAttachmentScope()) != file)) return;
         if ("interrupt".equals(kind) && (!busy(session) || !capability(session, "interrupt").equals("true"))) return;
         if (!approvalId.isEmpty() && !canRespond(key, epoch, approvalId, "answer".equals(kind))) return;
 
@@ -792,44 +2398,39 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         put(body, "command_id", commandId);
         if (!approvalId.isEmpty()) put(body, "approval_id", approvalId);
         if (answers != null) put(body, "answers", answers);
-        if (!text.isEmpty()) {
+        if (submit) {
             put(body, "text", text);
-            model.drafts.remove(key);
-            syncPrompt(key);
+            if (file == null) {
+                model.host().saveDraft(key, "");
+                syncPrompt(key);
+            }
         }
-        model.pending.put(commandId, new Pending(key, kind, approvalId, text, epoch));
-        model.client.send(body);
+        model.host().pending.put(commandId, new Pending(key, kind, approvalId, text, epoch, displayedGeneration, file));
+        if (attachment == null) model.client.send(body, displayedHost, displayedGeneration);
+        else model.client.sendPromptWithAttachment(body, displayedHost, displayedGeneration, attachment);
         render();
     }
 
     private boolean pending(String key, String kind, String approvalId) {
-        for (Pending entry : model.pending.values()) {
+        for (Pending entry : model.host().pending.values()) {
             if (!key.equals(entry.key)) continue;
             if (!approvalId.isEmpty() ? approvalId.equals(entry.approvalId) : kind.equals(entry.kind)) return true;
         }
         return false;
     }
 
-    @Override
-    public boolean canRespond(String key, String epoch, String approvalId, boolean question) {
+    private boolean canRespond(String key, String epoch, String approvalId, boolean question) {
         JSONObject session = findSession(model.snapshot(), key);
-        if (!key.equals(displayedKey) || !epoch.equals(epoch()) || !canControl(session)
-                || pending(key, "", approvalId) || model.delivered.containsKey(approvalId)) return false;
+        if (!displayedHost.equals(model.hostId()) || !key.equals(displayedKey) || !epoch.equals(epoch()) || !canControl(session)
+                || pending(key, "", approvalId) || model.host().delivered.containsKey(approvalId)) return false;
         JSONObject ticket = liveTicket(session, approvalId);
         return ticket != null && ticket.optBoolean("answerable")
                 && (question ? "input" : "approval").equals(string(ticket, "kind"))
                 && "answerable".equals(capability(session, question ? "user_input" : "approvals"));
     }
 
-    @Override
-    public void respond(String kind, String key, String epoch, String approvalId, JSONObject answers) {
+    private void respond(String kind, String key, String epoch, String approvalId, JSONObject answers) {
         command(kind, key, epoch, approvalId, answers, "");
-    }
-
-    @Override
-    public TranscriptView.AnswerDraft draft(String sessionKey, String questionKey, int defaultChoice) {
-        return model.questionDrafts.computeIfAbsent(sessionKey, key -> new HashMap<>())
-                .computeIfAbsent(questionKey, key -> new TranscriptView.AnswerDraft(defaultChoice));
     }
 
     private String status() {
@@ -841,8 +2442,10 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
     }
 
     private boolean canControl(JSONObject session) {
-        if (model.view == null || !model.view.ready || session == null
-                || !"active".equals(string(session, "lifecycle"))) return false;
+        if (!started || model.view == null || !model.view.ready || session == null
+                || displayedGeneration != model.view.generation
+                || model.drawerOpen || model.screen != Screen.CONVERSATION
+                || !"active".equals(string(session, "lifecycle")) || presenceOnly(session)) return false;
         String agent = string(session, "agent_id");
         String id = string(session, "session_id");
         String project = string(session, "project_id");
@@ -865,6 +2468,10 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         JSONObject flags = session == null ? null : session.optJSONObject("capabilities");
         Object value = flags == null ? null : flags.opt(name);
         return value instanceof Boolean || value instanceof String ? value.toString() : "";
+    }
+
+    static boolean presenceOnly(JSONObject session) {
+        return "observed".equals(string(session, "activity")) || "true".equals(capability(session, "presence_only"));
     }
 
     static JSONObject findSession(JSONObject snapshot, String key) {
@@ -891,38 +2498,96 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         return ticket != null && ticket.optLong("expires_at") > System.currentTimeMillis() ? ticket : null;
     }
 
-    private void scheduleExpiry(JSONObject session) {
+    private void scheduleExpiry(JSONArray sessions) {
         handler.removeCallbacks(expire);
         if (!started) return;
         long now = System.currentTimeMillis();
         long at = Long.MAX_VALUE;
-        JSONArray tickets = array(session, "approvals");
-        for (int index = 0; index < tickets.length(); index++) {
-            JSONObject ticket = tickets.optJSONObject(index);
-            long time = ticket == null ? 0 : ticket.optLong("expires_at");
-            if (time > now) at = Math.min(at, time);
+        for (int i = 0; i < sessions.length(); i++) {
+            for (JSONObject ticket : liveTickets(sessions.optJSONObject(i))) {
+                long time = ticket.optLong("expires_at");
+                if (time > now) at = Math.min(at, time);
+            }
         }
-        if (at != Long.MAX_VALUE) handler.postDelayed(expire, at - now + 1);
+        long delay = at == Long.MAX_VALUE ? Long.MAX_VALUE : at - now + 1;
+        HostState host = model.host();
+        if (!host.expectedSession.isEmpty()) {
+            delay = Math.min(delay, Math.max(0, host.expectedSessionDeadline - SystemClock.elapsedRealtime()));
+        }
+        if (delay != Long.MAX_VALUE) handler.postDelayed(expire, delay);
     }
 
     private String sessionActivity(JSONObject session) {
         if ("disconnected".equals(string(session, "lifecycle"))) return "已断开";
+        if (presenceOnly(session)) return word(model.snapshot(), "activity", "observed", "已发现 · 仅查看");
         String activity = string(session, "activity");
         return word(model.snapshot(), "activity", activity, activity);
     }
 
+    private void updateActivityStatus(JSONObject session) {
+        activityStatus.setVisibility(session == null ? View.GONE : View.VISIBLE);
+        if (session == null) {
+            activityIndicator.show(ui.secondary, false);
+            return;
+        }
+        if (!model.view.ready || !"active".equals(string(session, "lifecycle"))) {
+            activityIndicator.show(ui.secondary, false);
+            setText(activityStatus, "已离线");
+            activityStatus.setTextColor(ui.secondary);
+            return;
+        }
+        String activity = string(session, "activity");
+        String detail = sessionActivity(session);
+        JSONObject outcome = session.optJSONObject("outcome");
+        String outcomeStatus = "idle".equals(activity) ? string(outcome, "status") : "";
+        String ended;
+        switch (outcomeStatus) {
+            case "completed": ended = "已完成"; break;
+            case "interrupted": ended = "已中断"; break;
+            case "failed":
+                String failure = word(model.snapshot(), "failure", string(outcome, "failure"), "");
+                ended = failure.isEmpty() ? "失败" : "失败：" + failure;
+                break;
+            default: ended = "";
+        }
+        if (!ended.isEmpty()) detail = ended;
+        boolean waitingApproval = "waiting_approval".equals(activity);
+        boolean waitingInput = "waiting_input".equals(activity);
+        for (JSONObject ticket : liveTickets(session)) {
+            String kind = string(ticket, "kind");
+            if (!waitingApproval && "approval".equals(kind)) {
+                detail += " · " + word(model.snapshot(), "activity", "waiting_approval", "等待批准");
+                waitingApproval = true;
+            }
+            if (!waitingInput && "input".equals(kind)) {
+                detail += " · " + word(model.snapshot(), "activity", "waiting_input", "等待输入");
+                waitingInput = true;
+            }
+        }
+        int color = ui.secondary;
+        if (waitingApproval || waitingInput) color = ui.warning;
+        else if (busy(session)) color = ui.accent;
+        else if ("failed".equals(outcomeStatus)) color = ui.error;
+        else if ("completed".equals(outcomeStatus)) color = ui.success;
+        setText(activityStatus, detail);
+        activityStatus.setTextColor(color);
+        activityIndicator.show(color, "working".equals(activity) && !waitingApproval && !waitingInput
+                && model.screen == Screen.CONVERSATION && !model.drawerOpen);
+    }
+
     private int activityColor(JSONObject session) {
-        if (session == null) return ui.secondary;
+        if (session == null || presenceOnly(session)) return ui.secondary;
         if ("disconnected".equals(string(session, "lifecycle"))) return ui.secondary;
         if (array(session, "approvals").length() > 0) return ui.warning;
         return busy(session) ? ui.accent : ui.success;
     }
 
-    private static String sessionSubtitle(JSONObject session) {
-        String project = string(session, "project_id");
-        JSONObject runtime = session.optJSONObject("runtime");
-        String version = string(runtime, "version");
-        return version.isEmpty() ? project : project + " · " + version;
+    private static String sessionProject(JSONObject session) {
+        return first(string(session, "project_id"), first(string(session, "label"), "会话"));
+    }
+
+    private static String sessionAgent(JSONObject session) {
+        return first(string(session, "label"), string(session, "agent_id"));
     }
 
     private static String connectionText(String status, boolean paired) {
@@ -932,11 +2597,14 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
             case "restoring": return "正在读取已保存的主机…";
             case "pairing": return "正在与主机配对…";
             case "pairing_rejected": return "配对码已失效或已使用，请在主机上生成新的二维码。";
-            case "pairing_error": return "配对失败，请确认手机和主机在同一局域网后重试。";
-            case "pairing_storage_error": return "无法保存配对，请重试。";
-            case "pairing_untrusted": return "主机证书与配对码不符，请核对主机上当前显示的二维码。";
-            case "connection_untrusted": return "主机证书已变更，请核对主机后重新配对。";
+            case "pairing_error": return "配对失败，请检查网络和主机连接后重试。";
+            case "pairing_storage_error": return "无法保存配对更改，请重试。";
+            case "pairing_limit": return "已达到配对数量上限。请先忘记一台不用的电脑。";
+            case "pairing_untrusted": return "无法与主机建立安全连接，请核对主机上当前显示的二维码。";
+            case "connection_untrusted": return "无法与主机建立安全连接，请核对主机证书后重新配对。";
+            case "tls_unavailable": return "此设备不支持远程配对所需的 TLS 1.3。";
             case "forgetting": return "正在移除已保存的主机…";
+            case "switching": return "正在切换主机…";
             case "connecting": return "正在连接主机…";
             case "reconnecting": return "连接中断，正在重新同步…";
             case "connected": return "已连接";
@@ -952,7 +2620,14 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         switch (code) {
             case "dispatched": return "已交给 Agent";
             case "command_not_sent": return "连接不可用，操作未发送";
+            case "catalog_changed": return "模型列表已更新，请重新选择";
             case "unauthorized": return "连接已失效，操作未发送";
+            case "invalid_attachment": return "附件无效。请重新选择文件。";
+            case "attachment_too_large": return PromptAttachment.TOO_LARGE;
+            case "attachment_storage_full": return "电脑的附件暂存空间已满。请稍后再试。";
+            case "attachment_unavailable": return "电脑暂时无法保存附件。请稍后再试。";
+            case "upload_busy": return "电脑正在处理其他附件。请稍后再试。";
+            case "upload_timeout": return "附件上传超时。请确认网络连接后重试。";
             default: return "操作没有完成";
         }
     }
@@ -962,8 +2637,8 @@ public final class MainActivity extends Activity implements TranscriptView.Actio
         return first(string(words == null ? null : words.optJSONObject(group), code), fallback);
     }
 
-    private static boolean validPrompt(String text) {
-        return text.codePointCount(0, text.length()) <= MAX_PROMPT_CHARS && hasText(text);
+    private static boolean validPrompt(String text, boolean hasAttachment) {
+        return text.codePointCount(0, text.length()) <= MAX_PROMPT_CHARS && (hasAttachment || hasText(text));
     }
 
     static boolean hasText(String text) {

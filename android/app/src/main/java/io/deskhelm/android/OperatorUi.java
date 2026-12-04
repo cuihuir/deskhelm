@@ -1,18 +1,27 @@
 package io.deskhelm.android;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.PathInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -36,6 +45,7 @@ final class OperatorUi {
     final int onAccent;
     final int tinted;
     final int warning;
+    final int warningSurface;
     final int error;
     final int success;
     final int code;
@@ -44,19 +54,20 @@ final class OperatorUi {
         this.context = context;
         dark = (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
-        background = color(0xFFFFFF, 0x0E0F12);
-        surface = color(0xF7F7F8, 0x14161A);
-        raised = color(0xEEF1F6, 0x20242B);
+        background = color(0xFBFCFF, 0x101216);
+        surface = color(0xF0F3FA, 0x181C24);
+        raised = color(0xE6EBF5, 0x232B37);
         outline = color(0xD8DCE4, 0x343A44);
         text = color(0x16181D, 0xE9EBF0);
         secondary = color(0x535C6B, 0xB4B9C4);
         accent = color(0x2352CE, 0xA6BDFF);
         onAccent = color(0xFFFFFF, 0x182449);
-        tinted = color(0xE9EFFF, 0x202C49);
-        warning = color(0x805408, 0xF1BF62);
+        tinted = color(0xE4ECFF, 0x243456);
+        warning = color(0x79500A, 0xF1BF62);
+        warningSurface = color(0xFFF2D9, 0x332818);
         error = color(0xA52B2C, 0xFF9B96);
         success = color(0x1C7144, 0x75DCA2);
-        code = color(0xF1F3F7, 0x0A0B0D);
+        code = color(0xF1F3F8, 0x0B0E14);
     }
 
     private int color(int light, int night) {
@@ -104,6 +115,12 @@ final class OperatorUi {
         return line;
     }
 
+    void divider(LinearLayout layout, int topMargin) {
+        View line = divider();
+        ((LinearLayout.LayoutParams) line.getLayoutParams()).topMargin = dp(topMargin);
+        layout.addView(line);
+    }
+
     ScrollView scroll(LinearLayout content) {
         ScrollView scroll = new ScrollView(context);
         scroll.setFillViewport(true);
@@ -132,7 +149,11 @@ final class OperatorUi {
         field.setTextColor(text);
         field.setHintTextColor(secondary);
         field.setHint(hint);
-        field.setBackground(shape(code, outline, 12));
+        GradientDrawable focused = shape(background, accent, 16);
+        android.graphics.drawable.StateListDrawable frame = new android.graphics.drawable.StateListDrawable();
+        frame.addState(new int[]{android.R.attr.state_focused}, focused);
+        frame.addState(new int[0], shape(background, outline, 16));
+        field.setBackground(frame);
         field.setHighlightColor(tinted);
         field.setSaveEnabled(false);
         field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
@@ -160,9 +181,218 @@ final class OperatorUi {
         return button;
     }
 
+    enum Icon { MENU, CLOSE, BACK, ADD, COMPOSE, CHECK, COMPUTER, CHEVRON, CHEVRON_UP, CHEVRON_DOWN, ATTACHMENT, SEND, STOP, NOTICE, TERMINAL, SETTINGS }
+
+    View icon(Icon icon, int color, int fill, int size) {
+        android.widget.ImageView view = new android.widget.ImageView(context);
+        view.setImageDrawable(new NavigationIcon(icon, color));
+        view.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        view.setBackground(shape(fill, 0, 14));
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        view.setLayoutParams(new LinearLayout.LayoutParams(dp(size), dp(size)));
+        return view;
+    }
+
+    void startIcon(Button button, Icon icon, int color) {
+        button.setCompoundDrawablesRelativeWithIntrinsicBounds(new NavigationIcon(icon, color), null, null, null);
+        button.setCompoundDrawablePadding(dp(8));
+    }
+
+    void endIcon(Button button, Icon icon, int color) {
+        button.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, new NavigationIcon(icon, color), null);
+        button.setCompoundDrawablePadding(dp(8));
+    }
+
+    ImageButton iconButton(Icon icon, String label) {
+        return iconButton(icon, label, surface, text);
+    }
+
+    ImageButton iconButton(Icon icon, String label, int fill, int foreground) {
+        ImageButton button = new ImageButton(context);
+        button.setContentDescription(label);
+        button.setMinimumHeight(dp(48));
+        button.setMinimumWidth(dp(48));
+        button.setBackground(touch(fill, 0, 14));
+        button.setImageDrawable(new NavigationIcon(icon, foreground));
+        return button;
+    }
+
+    ImageButton composerAction(Icon icon, String label, int fill, int foreground) {
+        ImageButton button = iconButton(icon, label, 0, foreground);
+        button.setBackground(new InsetDrawable(touch(fill, 0, 24), dp(7)));
+        button.setPadding(0, 0, 0, 0);
+        button.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        button.setTooltipText(label);
+        return button;
+    }
+
+    private final class NavigationIcon extends Drawable {
+        private final Icon icon;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        NavigationIcon(Icon icon, int color) {
+            this.icon = icon;
+            paint.setColor(color);
+            paint.setStrokeWidth(1.8f);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        @Override
+        public int getIntrinsicWidth() {
+            return dp(24);
+        }
+
+        @Override
+        public int getIntrinsicHeight() {
+            return dp(24);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            canvas.save();
+            canvas.translate(getBounds().left, getBounds().top);
+            canvas.scale(getBounds().width() / 24f, getBounds().height() / 24f);
+            switch (icon) {
+                case MENU:
+                    canvas.drawLine(4, 7, 20, 7, paint);
+                    canvas.drawLine(4, 12, 17, 12, paint);
+                    canvas.drawLine(4, 17, 13, 17, paint);
+                    break;
+                case CLOSE:
+                    canvas.drawLine(6, 6, 18, 18, paint);
+                    canvas.drawLine(18, 6, 6, 18, paint);
+                    break;
+                case BACK:
+                    canvas.drawLine(5, 12, 19, 12, paint);
+                    canvas.drawLine(5, 12, 11, 6, paint);
+                    canvas.drawLine(5, 12, 11, 18, paint);
+                    break;
+                case ADD:
+                    canvas.drawLine(5, 12, 19, 12, paint);
+                    canvas.drawLine(12, 5, 12, 19, paint);
+                    break;
+                case COMPOSE:
+                    android.graphics.Path page = new android.graphics.Path();
+                    page.moveTo(11, 5);
+                    page.lineTo(6, 5);
+                    page.quadTo(4, 5, 4, 7);
+                    page.lineTo(4, 18);
+                    page.quadTo(4, 20, 6, 20);
+                    page.lineTo(17, 20);
+                    page.quadTo(19, 20, 19, 18);
+                    page.lineTo(19, 13);
+                    canvas.drawPath(page, paint);
+                    android.graphics.Path pencil = new android.graphics.Path();
+                    pencil.moveTo(10, 14);
+                    pencil.lineTo(11, 10);
+                    pencil.lineTo(18, 3);
+                    pencil.lineTo(21, 6);
+                    pencil.lineTo(14, 13);
+                    pencil.close();
+                    canvas.drawPath(pencil, paint);
+                    break;
+                case CHECK:
+                    canvas.drawLine(5, 12, 10, 17, paint);
+                    canvas.drawLine(10, 17, 19, 7, paint);
+                    break;
+                case COMPUTER:
+                    canvas.drawRoundRect(3, 4, 21, 16, 2, 2, paint);
+                    canvas.drawLine(12, 16, 12, 20, paint);
+                    canvas.drawLine(8, 20, 16, 20, paint);
+                    break;
+                case CHEVRON:
+                    canvas.drawLine(10, 6, 16, 12, paint);
+                    canvas.drawLine(16, 12, 10, 18, paint);
+                    break;
+                case CHEVRON_UP:
+                    canvas.drawLine(6, 14, 12, 8, paint);
+                    canvas.drawLine(12, 8, 18, 14, paint);
+                    break;
+                case CHEVRON_DOWN:
+                    canvas.drawLine(6, 10, 12, 16, paint);
+                    canvas.drawLine(12, 16, 18, 10, paint);
+                    break;
+                case ATTACHMENT:
+                    android.graphics.Path clip = new android.graphics.Path();
+                    clip.moveTo(8, 13);
+                    clip.lineTo(14.5f, 6.5f);
+                    clip.cubicTo(16.5f, 4.5f, 19.5f, 7.5f, 17.5f, 9.5f);
+                    clip.lineTo(9.5f, 17.5f);
+                    clip.cubicTo(6.2f, 20.8f, 1.2f, 15.8f, 4.5f, 12.5f);
+                    clip.lineTo(13.5f, 3.5f);
+                    clip.cubicTo(18.2f, -1.2f, 25.2f, 5.8f, 20.5f, 10.5f);
+                    clip.lineTo(11.5f, 19.5f);
+                    canvas.drawPath(clip, paint);
+                    break;
+                case SEND:
+                    canvas.drawLine(12, 19, 12, 5, paint);
+                    canvas.drawLine(6, 11, 12, 5, paint);
+                    canvas.drawLine(12, 5, 18, 11, paint);
+                    break;
+                case STOP:
+                    canvas.drawRoundRect(6, 6, 18, 18, 2, 2, paint);
+                    break;
+                case NOTICE:
+                    canvas.drawCircle(12, 12, 9, paint);
+                    canvas.drawLine(12, 11, 12, 16, paint);
+                    canvas.drawLine(12, 8, 12, 8.1f, paint);
+                    break;
+                case TERMINAL:
+                    canvas.drawRoundRect(2, 4, 22, 20, 3, 3, paint);
+                    canvas.drawLine(6, 9, 9, 12, paint);
+                    canvas.drawLine(9, 12, 6, 15, paint);
+                    canvas.drawLine(12, 15, 17, 15, paint);
+                    break;
+                case SETTINGS:
+                    for (int line = 7; line <= 17; line += 5) {
+                        int knob = line == 12 ? 15 : 9;
+                        canvas.drawLine(4, line, knob - 2, line, paint);
+                        canvas.drawCircle(knob, line, 2, paint);
+                        canvas.drawLine(knob + 2, line, 20, line, paint);
+                    }
+                    break;
+            }
+            canvas.restore();
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter filter) {
+            paint.setColorFilter(filter);
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
     void enable(View view, boolean enabled) {
         view.setEnabled(enabled);
         view.setAlpha(enabled ? 1 : 0.54f);
+    }
+
+    static boolean animationsEnabled() {
+        return ValueAnimator.areAnimatorsEnabled();
+    }
+
+    void enter(View view, int x, int y, float alpha, int duration) {
+        view.animate().cancel();
+        view.setTranslationX(0);
+        view.setTranslationY(0);
+        view.setAlpha(1);
+        if (!animationsEnabled()) return;
+        view.setTranslationX(dp(x));
+        view.setTranslationY(dp(y));
+        view.setAlpha(alpha);
+        view.animate().translationX(0).translationY(0).alpha(1).setDuration(duration)
+                .setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f)).start();
     }
 
     GradientDrawable shape(int fill, int border, int radius) {
@@ -174,7 +404,9 @@ final class OperatorUi {
     }
 
     RippleDrawable touch(int fill, int border, int radius) {
-        return new RippleDrawable(ColorStateList.valueOf(dark ? 0x33FFFFFF : 0x24000000),
+        return new RippleDrawable(new ColorStateList(
+                new int[][]{{android.R.attr.state_focused}, {}},
+                new int[]{dark ? 0x45A6BDFF : 0x382352CE, dark ? 0x24FFFFFF : 0x1F2352CE}),
                 shape(fill, border, radius), shape(Color.WHITE, 0, radius));
     }
 

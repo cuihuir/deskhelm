@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 import hashlib
 import json
+import re
 from typing import Any
 
 MAX_IDENTITY_CHARS = 256
@@ -200,9 +201,11 @@ class CapabilityMatrix:
     resume: bool
     configure: frozenset[str] = frozenset()
     catalog: frozenset[str] = frozenset()
+    presence_only: bool = False
+    prompt_attachment: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "version": self.version,
             "prompt_while_busy": self.prompt_while_busy.value,
             "interrupt": self.interrupt,
@@ -213,6 +216,11 @@ class CapabilityMatrix:
             "configure": sorted(self.configure),
             "catalog": sorted(self.catalog),
         }
+        if self.presence_only:
+            result["presence_only"] = True
+        if self.prompt_attachment:
+            result["prompt_attachment"] = True
+        return result
 
     @classmethod
     def from_dict(cls, value: Any) -> CapabilityMatrix:
@@ -229,6 +237,8 @@ class CapabilityMatrix:
             resume=bool_field(value.get("resume"), "resume"),
             configure=configure,
             catalog=catalog,
+            presence_only=bool_field(value.get("presence_only", False), "capabilities.presence_only"),
+            prompt_attachment=bool_field(value.get("prompt_attachment", False), "capabilities.prompt_attachment"),
         )
 
 
@@ -595,9 +605,19 @@ def _empty_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _prompt_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    if set(payload) == {"text", "attachment"}:
+        ref = payload["attachment"]
+        if not isinstance(ref, str) or not re.fullmatch(r"[0-9a-f]{64}", ref):
+            raise ProtocolViolation("invalid attachment reference")
+        return {"text": text_field(payload["text"], "text", MAX_TEXT_CHARS, allow_empty=True), "attachment": ref}
     if set(payload) != {"text"}:
         raise ProtocolViolation("submit_prompt takes exactly a text")
     return {"text": text_field(payload["text"], "text", MAX_TEXT_CHARS)}
+
+
+def attachment_scope(issuer: str, target: SessionKey, command_id: str) -> str:
+    scope = json.dumps([issuer, target.to_dict(), command_id], sort_keys=True).encode()
+    return hashlib.sha256(scope).hexdigest()[:32]
 
 
 def _decision_payload(payload: dict[str, Any]) -> dict[str, Any]:

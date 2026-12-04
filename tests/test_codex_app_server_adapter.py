@@ -37,6 +37,7 @@ from deskhelm_codex_adapter.events import (  # noqa: E402
     UserInputPayload,
 )
 from helpers.control_host import ControlResultCode, FakeControlHost  # noqa: E402
+from deskhelm_protocol import ResolvedBy  # noqa: E402
 
 
 def _without_detail(event: InteractionEvent) -> str:
@@ -56,6 +57,7 @@ class _FakeAppServerTransport:
         self.resume_error_message = ""
         self.resume_turn_id = ""
         self.resume_status: dict | None = None
+        self.resume_model_settings: dict = {}
         self.thread_cwd = "/tmp/deskhelm-catalog"
         self.thread_model = "gpt-6.1-sol"
         self.steer_error = ""
@@ -156,6 +158,7 @@ class _FakeAppServerTransport:
                         "result": {
                             "thread": thread,
                             "initialTurnsPage": {"data": turns},
+                            **self.resume_model_settings,
                         },
                     }
                 )
@@ -322,10 +325,10 @@ class _FakeTuiProxy:
 
     def resolve_from_keyboard(self, token: str) -> None:
         self.pending.remove(token)
-        self.on_resolved(token)
+        self.on_resolved(token, ResolvedBy.NATIVE)
 
     def confirm_resolved(self, token: str) -> None:
-        self.on_resolved(token)
+        self.on_resolved(token, ResolvedBy.DESKHELM)
 
     def resume_thread(self, thread_id: str) -> None:
         self.on_thread_resumed(thread_id)
@@ -333,7 +336,8 @@ class _FakeTuiProxy:
     def close(self) -> None:
         self.closed = True
         for token in tuple(self.pending):
-            self.resolve_from_keyboard(token)
+            self.pending.remove(token)
+            self.on_resolved(token, ResolvedBy.CANCELLED)
 
 
 class CodexAppServerAdapterTests(unittest.TestCase):
@@ -782,6 +786,7 @@ class CodexAppServerAdapterTests(unittest.TestCase):
     def test_proxied_tui_approval_routes_voice_on_original_channel(self) -> None:
         proxy = _FakeTuiProxy()
         self._replace_adapter(tui_proxy=proxy)
+        deadline = int(time.time() * 1000) + 10_000
         request = ProxiedApprovalRequest(
             token="proxy-approval-1",
             rpc_id="tui-rpc-private",
@@ -792,11 +797,13 @@ class CodexAppServerAdapterTests(unittest.TestCase):
                 "itemId": "item-private",
                 "command": "private command must not escape",
             },
+            expires_at=deadline,
         )
 
         proxy.inject(request)
         approval = self.events.get(timeout=1)
         self.assertIs(approval.kind, InteractionKind.APPROVAL_REQUEST)
+        self.assertEqual(approval.payload.expires_at, deadline)
         self.assertEqual(approval.payload.detail, "private command must not escape")
         self.assertNotIn("private", _without_detail(approval))
         now_ms = int(time.time() * 1000)
@@ -824,11 +831,8 @@ class CodexAppServerAdapterTests(unittest.TestCase):
 
         proxy.confirm_resolved(request.token)
 
-        cleared = self.events.get(timeout=1)
-        self.assertEqual(
-            cleared.payload,
-            AttentionPayload(AttentionReason.APPROVAL, False),
-        )
+        with self.assertRaises(Empty):
+            self.events.get(timeout=0.05)
 
         second_request = ProxiedApprovalRequest(
             token="proxy-approval-2",
@@ -1292,6 +1296,18 @@ class CodexAppServerAdapterTests(unittest.TestCase):
         other = self.adapter.session_catalog("codex", "other-session", "deskhelm")
         self.assertEqual(other["notice"], "catalog_unavailable")
         self.assertFalse(other["available"])
+
+    def test_catalog_uses_confirmed_resume_settings_when_thread_read_has_no_model(self) -> None:
+        transport = _FakeAppServerTransport()
+        transport.thread_model = None
+        transport.resume_model_settings = {"model": "gpt-6-luna", "reasoningEffort": "low"}
+        self._replace_adapter(transport)
+        self._wait_for(lambda: self.adapter.subscribed_thread_id() == "thread-1")
+
+        catalog = self.adapter.session_catalog(self.session.agent_id, self.session.session_id, self.session.project_id)
+
+        self.assertEqual((catalog["model"], catalog["reasoning_effort"]), ("gpt-6-luna", "low"))
+        self.assertEqual(transport.messages(lambda message: message.get("method") == "turn/start"), [])
 
     def test_skill_lookup_skips_a_control_character_working_directory(self) -> None:
         self.transport.thread_cwd = "bad\npath"

@@ -1,6 +1,21 @@
 # DeskHelm for Android
 
-The native DeskHelm operator app pairs with the Linux host over local Wi-Fi. It supports Android 8.0 (API 26) and later.
+The native DeskHelm operator app pairs with the Linux host over local Wi-Fi
+or through a configured public relay. It supports Android 8.0 (API 26) and
+later. Relay pairing requires TLS 1.3, available on Android 10 and later.
+
+## Install the release
+
+Download **DeskHelm.apk** on your phone and open it to install. Get the Linux
+host installer from the same release. [Android download](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk) · [Linux setup](../README.md#install-on-linux)
+
+Android can upgrade an existing installation and keep its saved pairings
+when both APKs use the same signing key. If you used a differently signed
+debug or test build, keep it installed until you can generate a fresh pairing
+code on each workstation. Uninstalling erases the app's local data, including
+its saved pairings and Keystore keys. After switching to the signed release,
+pair again and revoke the old device credentials from each host's pairing
+terminal.
 
 ## Build and install
 
@@ -15,14 +30,17 @@ adb -d install -r android/app/build/outputs/apk/debug/app-debug.apk
 
 The wrapper pins Gradle 8.11.1 and the app uses Android Gradle Plugin 8.10.1.
 On Windows invoke `android\gradlew.bat` for the Gradle command.
+Run `sh android/tests/check-pairing.sh` with the JDK and Android SDK to check
+invitation parsing, saved pairing modes, and the relay TLS socket policy.
 
 ## Pair over Wi-Fi
 
 1. Connect the phone and computer to the same reachable LAN. On the computer
    start your agent as usual, for example with `deskhelm codex`. For an
    isolated demo use `deskhelm simulate`.
-2. Open a second terminal and run `deskhelm pair`. The host uses OpenSSL and
-   the libqrencode shared library. If it cannot select a LAN address, pass
+2. Open a second terminal and run `deskhelm pair`. The host requires the
+   `openssl` command. The Linux installer includes QR generation. If
+   DeskHelm cannot select a LAN address, pass
    `--host <computer-LAN-IPv4>`. The default TCP port is 8767. The phone
    must be able to reach it through your local network and firewall.
 3. In the Android app, tap **扫描配对二维码**, allow camera access and scan the
@@ -30,12 +48,111 @@ On Windows invoke `android\gradlew.bat` for the Gradle command.
    device that redeems it first. Press Enter in the terminal to replace an
    expired code. For manual entry, type `link` in the pairing terminal and
    use **粘贴配对码** in the app.
-4. Keep the agent and pairing terminal running while using the app. The app
-   stores one paired host using Android Keystore. It can reconnect after a
-   restart at the same address and port. Use `list` in the pairing terminal
-   to see device IDs and `revoke <id>` to disconnect a device and invalidate
-   its credential. Forgetting the host on the phone deletes its local copy.
-   Type `q` to close the listener.
+4. Keep the agent and pairing terminal running while using the app. The
+   phone can reconnect after a restart at the same address and port. Use
+   `list` in the pairing terminal to see device IDs and `revoke <id>` to
+   disconnect a device and invalidate its credential. Type `q` to close
+   the listener.
+
+## Pair through a public relay
+
+Configure your relay, then run this on the Linux host.
+[Self-hosted relay setup](../deploy/relay/README.md)
+
+```sh
+deskhelm link --relay PUBLIC_IPV4 --port ROUTE_PORT --ssh-port SSH_PORT \
+  --identity PRIVATE_KEY_FILE --known-hosts TRUSTED_KNOWN_HOSTS_FILE
+```
+
+Scan the QR with **扫描配对二维码**, or paste the full invitation with
+**粘贴配对码**. The phone reaches a dedicated public IPv4 address and port
+and authenticates the Linux host's certificate before exchanging the code.
+The relay forwards encrypted traffic to the host. The saved pairing can
+reconnect while the host's pairing listener and relay route are up.
+
+## Browse sessions and switch computers
+
+After synchronization, the app opens a conversation or shows an empty state.
+On a Linux host with native discovery running (`deskhelm`), the drawer
+groups ordinary terminal sessions under **仅查看的会话**. Expand the group
+to see which sessions are online. Tapping a row explains the DeskHelm launch
+requirement and keeps the current conversation and draft. A verified Claude
+Code row offers **复制命令**. Copy it while the row is visible, exit Claude,
+then run the command in the same project on the workstation. The new
+interactive row continues that Claude conversation.
+[Claude Code handoff](../README.md#continue-a-claude-code-session)
+
+If the host has
+only discovered sessions, the app starts with no conversation selected.
+Codex terminals started with the host's shell integration appear in the
+interactive session list. See [host setup](../README.md#start-codex-in-any-terminal-on-linux).
+Tap the menu or swipe right within the conversation to open the session
+drawer. The drawer puts pending requests first. Tap a request to open its
+conversation and jump to the request. Swipe left within the drawer, tap
+outside it, or press Android Back to close it. Horizontal code scrolling,
+editing gestures, and Android's edge Back gesture keep their own touch areas.
+
+Settings, the computer picker and New slide in from the right. Drag the
+page to the right to reveal the screen you came from. Release after a short
+drag to stay on the page. The toolbar arrow and Android Back also return one
+level. Back from pairing another computer takes you to the computer picker.
+
+Settings has two sections. **外观** offers **跟随系统** (the default), **亮色**
+and **暗色** for this app. The choice persists on the device across restarts.
+**关于 DeskHelm** shows the installed version. Completed agent replies support headings, emphasis, code,
+lists, quotes, links and compact tables. A Markdown image displays its
+description and host. Tap **查看图片** to load a PNG, JPEG or WebP directly
+over HTTPS. Tap **收起图片** to release the preview. Image downloads are
+limited to 4 MiB, 8192 pixels per side and 16,777,216 source pixels.
+
+In portrait the draft spans the composer, with model and send controls in a
+row underneath. In landscape the editor fits on one line. When a docked
+keyboard leaves very little height on a wide screen, the transcript and
+editor sit side by side. Long code
+opens from an eight-line preview. **收起代码** stays within reach at the lower
+edge of the visible block. The session state sits above the composer, with
+three moving dots during a working turn.
+
+In an empty composer, tap **＋** and choose a picture or file up to 8 MiB
+when the host supports uploads. A text draft or selected file changes the
+same control to the send arrow. Tap the model name at the left of the composer
+to open the current catalog. Choose a model, tap or drag across its supported
+effort levels and apply. The setting affects subsequent DeskHelm turns.
+
+Tap the computer name at the bottom of the drawer to open **已配对电脑**.
+Select **配对另一台电脑** to add a host, or tap **切换到这台电脑** on a
+saved host to synchronize its sessions. The app keeps only the selected host connected.
+Recent selections and drafts are held in memory by host and session, so
+switching back restores them while the app process is alive. Sending and
+approval controls wait for synchronization. If delivery could not be
+confirmed, the original computer retains the unknown outcome in the app.
+
+The app saves up to 32 profiles and the current selection in encrypted
+storage backed by Android Keystore. An upgrade migrates an existing single
+pairing as the first and current profile, then removes the old record after
+the new record can be read. Pairing again replaces a profile's credential
+when its HTTPS origin and certificate fingerprint both match. A fresh QR
+for a different fingerprint creates a separate profile. **忘记这台电脑**
+removes that profile and its local state. Use `revoke <id>` in the pairing
+terminal to invalidate the device credential on the host.
+
+## Enable new sessions from a paired phone
+
+On a Linux desktop with Kitty and the desired vendor command on `PATH`,
+add `--launch-project ID=/ABSOLUTE/DIRECTORY` when running `deskhelm pair`
+or `deskhelm link`. Repeat the flag to expose multiple projects.
+
+```sh
+deskhelm pair --launch-project example=/home/alex/projects/example
+```
+
+This opt-in lets paired devices start an available Codex, Claude Code, or
+Grok session in an approved project. Keep the selected Bridge running.
+In the app, tap **新建**, select the project and Agent, then tap
+**创建会话**. The host opens the session in Kitty and the app waits until
+that session appears in the synced list. Send the first prompt when ready.
+Codex sessions created from the phone start with a read-only sandbox.
+Without a launch catalog, start the Agent from the computer's terminal.
 
 ## Connect over ADB
 
@@ -54,6 +171,6 @@ the token in memory until you disconnect or the app process exits.
 
 The host must keep the session and Web endpoint running. Select a session
 in the app to send a prompt, interrupt, or respond to a live request.
-The app resynchronizes when it returns to the foreground. It holds manually entered Web tokens and drafts in memory. Each event and
-the retained session view have a 16 MiB mobile limit. Tailscale handoff
-and public relay access are deferred.
+The app resynchronizes when it returns to the foreground. Each event and
+the retained session view have a 16 MiB mobile limit. Tailscale handoff is
+deferred.

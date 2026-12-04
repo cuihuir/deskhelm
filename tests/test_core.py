@@ -6,6 +6,7 @@ import unittest
 
 from deskhelm_core import Close, Core, CoreLimits, Send
 from deskhelm_protocol import SessionKey
+from deskhelm_protocol.model import attachment_scope
 
 
 KEY = SessionKey("grok", "session-1", "demo")
@@ -70,9 +71,16 @@ class _Harness:
         key: SessionKey = KEY,
         capabilities: dict[str, Any] | None = None,
         open_requests: list[dict[str, Any]] | None = None,
+        *,
+        presence_only: bool | None = None,
     ) -> None:
         self.connect(connection)
-        self.send(connection, {"type": "hello", "protocol_version": 2, "role": "host", "client_id": connection})
+        hello = {"type": "hello", "protocol_version": 2, "role": "host", "client_id": connection}
+        if presence_only is None:
+            presence_only = bool(capabilities and capabilities.get("presence_only"))
+        if presence_only:
+            hello["presence_only"] = True
+        self.send(connection, hello)
         self.send(
             connection,
             {
@@ -230,7 +238,148 @@ class HandshakeAndSessionTests(unittest.TestCase):
         self.assertIsNone(harness.core.session(KEY))
 
 
+class ObservedSessionTests(unittest.TestCase):
+    def test_observed_presence_reaches_console_and_disappears_on_disconnect(self) -> None:
+        harness = _Harness()
+        harness.client("web", streams=("console", "interaction"))
+        self.assertTrue(harness.take("web", "hello_ok")[0]["presence_only"])
+        harness.host("presence", capabilities={**CAPS, "presence_only": True})
+        self.assertTrue(harness.take("presence", "hello_ok")[0]["presence_only"])
+
+        view = harness.take("web", "delta")[0]["changes"][0]["session"]
+        self.assertEqual((view["activity"], view["lifecycle"], view["approvals"]), ("observed", "active", []))
+        self.assertTrue(view["capabilities"]["presence_only"])
+        harness.drop("presence")
+
+        changes = harness.take("web", "delta")[0]["changes"]
+        self.assertEqual(changes, [{"op": "session_removed", **KEY.to_dict()}])
+        self.assertIsNone(harness.core.session(KEY))
+
+    def test_observed_sessions_refuse_every_command_before_dispatch(self) -> None:
+        harness = _Harness()
+        harness.host("presence", capabilities={**CAPS, "presence_only": True})
+        harness.host("managed", OTHER, {**CAPS, "presence_only": False})
+        self.assertNotIn("presence_only", harness.core.session(OTHER)["capabilities"])
+        harness.client("operator", streams=())
+        harness.client("voice", tier="voice", streams=())
+        harness.client("device", tier="device", streams=())
+        harness.command("operator", "focus", key=OTHER, command_id="focus-managed")
+        harness.take("operator")
+
+        commands = {
+            "focus": {},
+            "submit_prompt": {"text": "hello"},
+            "interrupt": {},
+            "approve": {"approval_id": "request"},
+            "reject": {"approval_id": "request"},
+            "answer": {"approval_id": "request", "answers": {"question": ["yes"]}},
+            "configure_session": {"model": "test"},
+        }
+        for kind, payload in commands.items():
+            harness.command("operator", kind, payload, command_id=kind)
+        harness.command("device", "focus")
+        harness.command("voice", "submit_prompt", {"text": "hello"})
+
+        self.assertEqual(
+            [frame["code"] for frame in harness.take("operator", "command_result")], ["unsupported"] * len(commands)
+        )
+        self.assertEqual(harness.take("device", "command_result")[0]["code"], "unsupported")
+        self.assertEqual(harness.take("voice", "command_result")[0]["code"], "unsupported")
+        self.assertEqual(harness.take("presence", "effect"), [])
+        self.assertEqual(harness.core.focus, OTHER)
+        self.assertEqual(harness.core.receipt_count, 1)
+
+    def test_observed_leases_have_a_separate_limit(self) -> None:
+        harness = _Harness(max_sessions=1, max_observed_sessions=1)
+        caps = {**CAPS, "presence_only": True}
+        harness.host("first", capabilities=caps)
+        harness.host("overflow", SessionKey("claude", "session-overflow", "demo"), caps)
+        harness.host("managed", OTHER)
+        self.assertEqual(harness.take("overflow", "session_open_result")[0]["code"], "capacity")
+        self.assertEqual(harness.take("managed", "session_open_result")[0]["status"], "opened")
+
+    def test_observed_hosts_keep_all_managed_host_slots_available(self) -> None:
+        harness = _Harness()
+        caps = {**CAPS, "presence_only": True}
+        for number in range(12):
+            host = f"presence-{number}"
+            harness.host(host, SessionKey("claude", host, "demo"), caps)
+            self.assertEqual(harness.take(host, "session_open_result")[0]["status"], "opened")
+        harness.host("presence-overflow", SessionKey("claude", "presence-overflow", "demo"), caps)
+        self.assertEqual(harness.closed["presence-overflow"], "capacity")
+
+        for number in range(32):
+            host = f"managed-{number}"
+            harness.host(host, SessionKey("claude", host, "demo"))
+            self.assertEqual(harness.take(host, "session_open_result")[0]["status"], "opened")
+        harness.host("managed-overflow", SessionKey("claude", "managed-overflow", "demo"))
+        self.assertEqual(harness.closed["managed-overflow"], "capacity")
+
+    def test_host_can_only_open_a_session_matching_its_handshake(self) -> None:
+        harness = _Harness()
+        harness.host("wrong-observed", capabilities=CAPS, presence_only=True)
+        harness.host("wrong-managed", capabilities={**CAPS, "presence_only": True}, presence_only=False)
+
+        self.assertEqual(harness.closed, {"wrong-observed": "protocol_violation", "wrong-managed": "protocol_violation"})
+        self.assertIsNone(harness.core.session(KEY))
+
+    def test_existing_receipt_is_returned_when_key_becomes_observed(self) -> None:
+        harness = _Harness()
+        harness.host("managed")
+        harness.client("operator", streams=())
+        harness.command("operator", "focus")
+        self.assertEqual(harness.take("operator", "command_result")[0]["code"], "focused")
+        harness.send("managed", {"type": "session_close"})
+        harness.host("observed", capabilities={**CAPS, "presence_only": True})
+
+        harness.command("operator", "focus")
+        retry = harness.take("operator", "command_result")[0]
+        self.assertEqual((retry["code"], retry["duplicate"]), ("focused", True))
+        harness.command("operator", "focus", command_id="new-command")
+        self.assertEqual(harness.take("operator", "command_result")[0]["code"], "unsupported")
+        self.assertIsNone(harness.core.focus)
+
+    def test_observed_sessions_cannot_publish_or_reuse_a_managed_lease(self) -> None:
+        harness = _Harness()
+        harness.client("web", streams=("interaction",))
+        caps = {**CAPS, "presence_only": True}
+        harness.host("opening-request", capabilities=caps, open_requests=[{"provider_ref": "request"}])
+        self.assertEqual(harness.closed["opening-request"], "protocol_violation")
+        self.assertIsNone(harness.core.session(KEY))
+
+        harness.host("publishing", capabilities=caps)
+        harness.fact("publishing", "capabilities", {"capabilities": CAPS})
+        self.assertEqual(harness.closed["publishing"], "protocol_violation")
+        self.assertIsNone(harness.core.session(KEY))
+        self.assertEqual(harness.take("web", "interaction"), [])
+
+        harness.host("managed")
+        harness.fact("managed", "capabilities", {"capabilities": caps})
+        self.assertEqual(harness.closed["managed"], "protocol_violation")
+        harness.host("overwrite", capabilities=caps)
+        self.assertEqual(harness.closed["overwrite"], "protocol_violation")
+        self.assertEqual(harness.core.session(KEY)["lifecycle"], "disconnected")
+        self.assertNotIn("presence_only", harness.core.session(KEY)["capabilities"])
+
+
 class CommandTests(unittest.TestCase):
+    def test_attachment_ref_is_scoped_to_operator_and_target(self) -> None:
+        harness = _Harness()
+        harness.host("host", capabilities={**CAPS, "prompt_attachment": True})
+        harness.fact("host", "ready")
+        harness.client("web")
+        harness.client("voice", "voice")
+        def upload(issuer: str, scope: SessionKey) -> dict[str, str]:
+            return {"text": "", "attachment": attachment_scope(issuer, scope, "command-1") + "0" * 32}
+
+        harness.command("voice", "submit_prompt", upload("voice", KEY))
+        self.assertEqual(harness.take("voice", "command_result")[0]["code"], "not_permitted")
+        harness.command("web", "submit_prompt", upload("web", OTHER))
+        self.assertEqual(harness.take("web", "command_result")[0]["code"], "invalid_command")
+        self.assertFalse(harness.take("host", "effect"))
+        harness.command("web", "submit_prompt", upload("web", KEY))
+        self.assertEqual(harness.take("host", "effect")[0]["payload"], {"command_id": "command-1", **upload("web", KEY)})
+
     def setUp(self) -> None:
         self.harness = _Harness()
         self.harness.host("host")

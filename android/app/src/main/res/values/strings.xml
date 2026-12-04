@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DeskHelm</string>
+    <string name="appearance">外观</string>
+    <string name="appearance_system">跟随系统</string>
+    <string name="appearance_light">亮色</string>
+    <string name="appearance_dark">暗色</string>
+    <string name="about_app">关于 %1$s</string>
+    <string name="app_version">版本 %1$s</string>
 </resources>

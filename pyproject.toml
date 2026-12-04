@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deskhelm"
-version = "0.3.0"
+version = "0.4.0"
 description = "A local-first control surface for coding agents"
 requires-python = ">=3.11"
 dependencies = []
@@ -13,6 +13,9 @@ dependencies = []
 deskhelm = "deskhelm_cli:main"
 
 [project.optional-dependencies]
+pairing = [
+    "segno==1.6.6",
+]
 ptt = [
     "evdev>=1.9.3",
 ]
@@ -48,4 +51,5 @@ deskhelm_voice_host = "bridge/deskhelm_voice_host"
 deskhelm_web = "bridge/deskhelm_web"
 
 [tool.setuptools.package-data]
+deskhelm_claude_adapter = ["live_mod/.claude-plugin/plugin.json", "live_mod/hooks/*.json", "live_mod/hooks/*.js"]
 deskhelm_web = ["assets/*", "assets/js/*.js", "assets/js/views/*.js"]

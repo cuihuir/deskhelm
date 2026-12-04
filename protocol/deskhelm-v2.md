@@ -2,8 +2,10 @@
 
 Status: the only DeskHelm protocol since 0.1.0 (ADR 0043), implemented by
 `bridge/deskhelm_protocol` and `bridge/deskhelm_core`. DeskHelm 0.2.0 changed
-it without compatibility with 0.1.0 (ADR 0044, ADR 0045), and 0.3.0 adds
-questions and answers (ADR 0046). The user Bridge listens on
+it without compatibility with 0.1.0 (ADR 0044, ADR 0045), and 0.3.0 added
+questions and answers (ADR 0046). Version 0.4.0 adds native selection bindings,
+read-only presence and operator attachment references (ADRs 0047, 0052 and
+0053). The user Bridge listens on
 `$XDG_RUNTIME_DIR/deskhelm/bridge.sock`, or `/tmp/deskhelm-<uid>/bridge.sock`
 without `XDG_RUNTIME_DIR`. Hosts start it on demand, and
 `deskhelm bridge [--socket PATH]` runs it in the foreground.
@@ -27,6 +29,9 @@ without `XDG_RUNTIME_DIR`. Hosts start it on demand, and
 `role` is `host` or `client`. A host has no `tier`. A client's `tier` is
 `operator`, `voice`, `device`, or `observer`. `instance_id` changes whenever
 the Bridge restarts; ids it issued before are then unknown.
+An observed host sends `presence_only: true` in `hello` and requires the same
+field in `hello_ok` before opening a session. The capability in `session_open`
+must match the host's declaration, which defaults to `false`.
 
 Refusals use `{"type": "error", "code": "…", "message": "…"}` and close the
 connection. Codes include `protocol_violation`, `unsupported_version`,
@@ -66,6 +71,14 @@ it:
 | `resume` | boolean |
 | `configure` | subset of `["model", "effort"]` |
 | `catalog` | subset of `["models", "mcp", "skills"]` |
+| `presence_only` | optional boolean, defaults to `false` and omitted when false |
+| `prompt_attachment` | optional boolean, true when the host accepts an attachment reference on submit |
+
+`presence_only: true` opens an observed lease for a native session whose
+presence is known. The lease carries no open requests, facts, or effects and
+can send `session_close`. Commands targeting it return `unsupported` when
+otherwise permitted for the client tier. A lease cannot change its mode after
+opening. An observed lease cannot replace a disconnected session.
 
 ### Facts
 
@@ -166,7 +179,7 @@ console-only client requests a fresh snapshot before enabling controls.
 
 A `SessionView` carries the key, `runtime`, `capabilities`, `lifecycle`
 (`active`, `disconnected`), `activity` (`starting`, `idle`, `working`,
-`waiting_approval`, `waiting_input`; a question that is not blocking reads
+`waiting_approval`, `waiting_input`, `observed`; a question that is not blocking reads
 `waiting_input` only once no turn runs), `turn_id`, `last_outcome`,
 `approvals` (each with `approval_id`, `kind`, `summary`, `expires_at`,
 `answerable`), `attention`, `opened_at`, and `catalog_rev`, which counts the
@@ -209,7 +222,7 @@ id.
 | Kind | Payload | Tiers |
 |---|---|---|
 | `focus` | — | operator, device |
-| `submit_prompt` | `text` | operator, voice |
+| `submit_prompt` | `text`; operator may also supply one `attachment` reference on a capable host | operator, voice |
 | `interrupt` | — | operator, device |
 | `approve`, `reject` | `approval_id` | operator, voice, device |
 | `answer` | `approval_id` of an input request, `answers` by question id | operator |
@@ -249,13 +262,15 @@ and the session's cached `catalog`. Only the operator tier reads catalogs.
 
 ## Lifecycle and bounds
 
-- Focus changes only by an explicit `focus` command on an active session, and
-  clears when that session disconnects or ends.
+- Focus changes only by an explicit `focus` command on an active session with
+  controls, and clears when that session disconnects or ends.
 - When a host connection closes, its session becomes `disconnected`, its
   approvals are dropped, and in-flight effects answer `dispatch_failed`. A
   disconnected session is removed after two minutes unless a host reopens it.
+  An observed session is removed immediately when its host disconnects.
 - Expired requests leave the console on the next tick. When a turn ends, its
   open requests are cancelled, except those that are not blocking.
-- Defaults: 32 sessions, 32 hosts, 16 clients, 64 connections, 1024
+- Defaults: 32 managed sessions, 12 observed sessions, 32 managed host
+  connections, 12 observed host connections, 16 clients, 64 total connections, 1024
   receipts, 16 approvals per session, 512 queued frames per connection. A
   full outbound queue closes that connection; the client resubscribes.

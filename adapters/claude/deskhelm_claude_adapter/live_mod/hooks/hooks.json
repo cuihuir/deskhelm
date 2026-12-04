@@ -1,0 +1,4 @@
+{
+  "description": "DeskHelm foreground terminal integration",
+  "modules": ["./register.js"]
+}

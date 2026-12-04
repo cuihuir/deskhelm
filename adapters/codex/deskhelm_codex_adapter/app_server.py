@@ -15,7 +15,8 @@ from threading import Event, RLock, Thread
 import time
 from typing import Any
 
-from deskhelm_protocol import EffectOutcome
+from deskhelm_host.attachments import resolve_attachment
+from deskhelm_protocol import EffectOutcome, ResolvedBy
 
 from .controls import (
     AnswerInputPayload,
@@ -51,6 +52,7 @@ from .app_server_transport import (
     AppServerTransport,
     UnixWebSocketTransport,
 )
+from .tui_channel import NativeTuiCallbacks, NativeTuiSender
 from .tui_proxy import (
     CodexTuiProxy,
     ProxiedApprovalRequest,
@@ -72,6 +74,7 @@ _MAX_CATALOG_EFFORTS = 8
 _MAX_CATALOG_SERVERS = 24
 _MAX_CATALOG_TOOLS = 12
 _MAX_CATALOG_SKILLS = 80
+_NATIVE_SEND_BATCH = 8
 
 _COMMAND_APPROVAL_METHOD = "item/commandExecution/requestApproval"
 _FILE_APPROVAL_METHOD = "item/fileChange/requestApproval"
@@ -133,7 +136,7 @@ class _ClientRequest:
     command_id: str = ""
     thread_id: str = ""
     wait: _RpcWait | None = None
-    prompt: str = ""
+    prompt: list[dict[str, str]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,7 +179,7 @@ class CodexAppServerAdapter:
     socket_path: Path
     session: SessionKey
     source_version: str
-    client_version: str = "0.3.0"
+    client_version: str = "0.4.0"
     thread_id: str = ""
     approval_timeout_ms: int = 300_000
     user_input_timeout_ms: int = 300_000
@@ -192,7 +195,10 @@ class CodexAppServerAdapter:
     tui_proxy_socket_path: Path | None = None
     tui_proxy_factory: Callable[[], TuiApprovalProxy] | None = None
     on_binding: Callable[[str, bool, str], None] | None = None
+    on_model_settings_changed: Callable[[], None] | None = None
     require_tui_selection: bool = False
+    native_tui_factory: Callable[[NativeTuiCallbacks], TuiApprovalProxy] | None = None
+    native_cwd: Path | None = None
     source: str = field(default="codex-app-server", init=False)
     _publish: Callable[[InteractionEvent], None] | None = field(
         default=None,
@@ -231,6 +237,7 @@ class CodexAppServerAdapter:
     _current_receipt: Future[EffectOutcome] | None = field(default=None, init=False, repr=False)
     _active_turn_id: str = field(default="", init=False)
     _active_correlation_id: str = field(default="", init=False)
+    _native_active_turn_unconfirmed: bool = field(default=False, init=False)
     _turn_submission_pending: str = field(default="", init=False)
     _submitted_prompts: list[str] = field(
         default_factory=list,
@@ -264,6 +271,7 @@ class CodexAppServerAdapter:
     )
     _model_override: str = field(default="", init=False)
     _effort_override: str = field(default="", init=False)
+    _vendor_model_settings: tuple[str, str] | None = field(default=None, init=False)
     _model_cache: dict[str, tuple[str, ...]] = field(
         default_factory=dict,
         init=False,
@@ -317,6 +325,10 @@ class CodexAppServerAdapter:
                 raise ValueError(f"{name} must not be empty")
         if self.thread_id:
             _bounded_string(self.thread_id, "thread_id")
+        if self.native_tui_factory is not None and (
+            self.native_cwd is None or not self.native_cwd.is_absolute() or self.on_binding is None
+        ):
+            raise ValueError("the native Codex channel requires an absolute cwd and a binding callback")
         if self.tui_proxy_socket_path is not None:
             if (
                 not isinstance(self.tui_proxy_socket_path, Path)
@@ -360,7 +372,7 @@ class CodexAppServerAdapter:
         if not callable(publish_interaction):
             raise ValueError("publish_interaction must be callable")
         with self._lock:
-            if self._thread is not None:
+            if self._publish is not None:
                 raise RuntimeError("Codex app-server adapter is already started")
             self._publish = publish_interaction
             self._router = control_router
@@ -406,7 +418,13 @@ class CodexAppServerAdapter:
                 unregister.append(
                     control_router.register_catalog_provider(self.session_catalog)
                 )
-                if self.tui_proxy_factory is not None:
+                if self.native_tui_factory is not None:
+                    proxy = self.native_tui_factory(NativeTuiCallbacks(
+                        select=self._select_native_tui,
+                        receive=self._receive_native_tui,
+                        flush=self._flush_native_tui,
+                    ))
+                elif self.tui_proxy_factory is not None:
                     proxy = self.tui_proxy_factory()
                 elif self.tui_proxy_socket_path is not None:
                     proxy = CodexTuiProxy(
@@ -433,6 +451,8 @@ class CodexAppServerAdapter:
             self._unregister = unregister
             self._tui_proxy = proxy
             self._stop.clear()
+            if self.native_tui_factory is not None:
+                return
             worker = Thread(
                 target=self._run,
                 name="deskhelm-codex-app-server",
@@ -444,17 +464,20 @@ class CodexAppServerAdapter:
     def close(self) -> None:
         with self._lock:
             worker = self._thread
-            if worker is None:
+            if self._publish is None:
                 return
             self._stop.set()
             self._cancel_effects_locked()
+            if self.native_tui_factory is not None:
+                self._select_native_tui(None)
             transport = self._transport
             proxy = self._tui_proxy
         if proxy is not None:
             proxy.close()
         if transport is not None:
             transport.close()
-        worker.join(timeout=max(2.0, self.request_timeout_seconds + 1.0))
+        if worker is not None:
+            worker.join(timeout=max(2.0, self.request_timeout_seconds + 1.0))
         with self._lock:
             unregister = tuple(reversed(self._unregister))
             self._unregister.clear()
@@ -464,6 +487,63 @@ class CodexAppServerAdapter:
             self._router = None
         for callback in unregister:
             callback()
+
+    def _select_native_tui(self, result: dict[str, Any] | None) -> bool:
+        """Bind to the TUI's confirmed selection on its existing subscription."""
+        with self._lock:
+            self._connected = self._initialized = False
+            self._change_selection_locked("")
+            if result is None or self._stop.is_set():
+                return False
+            thread = result.get("thread")
+            if not isinstance(thread, dict):
+                return False
+            status = thread.get("status")
+            cwd = str(self.native_cwd)
+            if (
+                thread.get("cwd") != cwd
+                or result.get("cwd", cwd) != cwd
+                or thread.get("ephemeral") is not False
+                or thread.get("threadSource") not in (None, "user")
+                or thread.get("parentThreadId") is not None
+                or thread.get("attachedToThreadId") is not None
+                or thread.get("canAcceptDirectInput") is not True
+                or not isinstance(status, dict)
+                or status.get("type") not in ("idle", "active", "systemError")
+            ):
+                return False
+            thread_id = _bounded_string(thread.get("id"), "thread.id")
+            self._active_turn_id = self._active_correlation_id = _active_turn_from_resume(result, thread)
+            self._native_active_turn_unconfirmed = status.get("type") == "active" and not self._active_turn_id
+            self._attached_thread_id = thread_id
+            self._vendor_model_settings = _model_settings(result) or _model_settings(thread)
+            self._restart_transport = False
+            self._connected = self._initialized = True
+            self._confirm_subscription_locked(thread_id)
+            self._handle_thread_status(thread_id, status)
+            return True
+
+    def _receive_native_tui(self, message: dict[str, Any]) -> None:
+        with self._lock:
+            if self._initialized and not self._stop.is_set():
+                params = message.get("params")
+                if (
+                    message.get("method") in ("item/started", "item/completed")
+                    and isinstance(params, dict) and params.get("threadId") == self._attached_thread_id
+                ):
+                    self._learn_native_active_turn_locked(params.get("turnId"))
+                self._handle_message(message)
+
+    def _flush_native_tui(self, sender: NativeTuiSender) -> None:
+        with self._lock:
+            if self._initialized and not self._stop.is_set():
+                self._expire_client_requests()
+                self._flush_outbound(sender, limit=_NATIVE_SEND_BATCH)
+
+    def _learn_native_active_turn_locked(self, turn_id: object) -> None:
+        if self._native_active_turn_unconfirmed and isinstance(turn_id, str) and turn_id:
+            self._active_turn_id = self._active_correlation_id = _bounded_string(turn_id, "turnId")
+            self._native_active_turn_unconfirmed = False
 
     def perform_bound(self, perform: Callable[[], EffectOutcome]) -> EffectOutcome | Future[EffectOutcome]:
         with self._lock:
@@ -491,7 +571,9 @@ class CodexAppServerAdapter:
             receipt = self._current_receipt
             if receipt is None:
                 return False
-            receipt.add_done_callback(lambda done: complete(not done.cancelled() and done.exception() is None))
+            receipt.add_done_callback(lambda done: complete(
+                not done.cancelled() and done.exception() is None and done.result() is EffectOutcome.ACCEPTED
+            ))
             return True
 
     def submit_prompt(self, command: ControlCommand) -> None:
@@ -502,12 +584,15 @@ class CodexAppServerAdapter:
         if len(payload.text) > MAX_PROMPT_CHARS:
             raise ValueError("prompt exceeds app-server adapter limit")
         now_ms = int(time.time() * 1000)
-        submitted = False
         with self._lock:
             thread_id = self._require_attached_thread_locked()
             self._purge_user_inputs_locked(now_ms)
             pending_inputs = tuple(self._pending_user_inputs.values())
+            display = payload.text
+            echo = payload.text
             if pending_inputs:
+                if payload.attachment is not None:
+                    raise ControlUndelivered("attachments cannot answer a Codex question")
                 if len(pending_inputs) != 1:
                     raise RuntimeError(
                         "structured user input requires the Codex TUI"
@@ -535,54 +620,69 @@ class CodexAppServerAdapter:
                     and self._active_correlation_id == self._active_turn_id
                 ):
                     self._active_correlation_id = command.command_id
-                submitted = True
             else:
-                self._send_user_text_locked(thread_id, payload.text, command.command_id)
-                submitted = True
-        if submitted:
-            def publish(sent: bool) -> None:
-                if sent:
-                    self._publish_submitted_prompt(command.command_id, payload.text)
+                prompt = [{"type": "text", "text": payload.text}] if payload.text else []
+                if payload.attachment is not None:
+                    try:
+                        attachment = resolve_attachment(payload.attachment, command.command_id)
+                    except ValueError as error:
+                        raise ControlUndelivered("attachment is unavailable") from error
+                    label = f"📎 {attachment.name}"
+                    display = f"{_clip_text(payload.text, MAX_ITEM_TEXT_CHARS - len(label) - 2)}\n\n{label}".lstrip()
+                    if attachment.media_type in {"image/png", "image/jpeg", "image/webp"}:
+                        prompt.append({"type": "localImage", "path": str(attachment.path)})
+                    else:
+                        note = f"Attached file: {json.dumps(str(attachment.path), ensure_ascii=False)}"
+                        prompt = [{"type": "text", "text": "\n\n".join(filter(None, (payload.text, note)))}]
+                    echo = _user_item_text({"content": prompt})
+                self._send_user_message_locked(thread_id, prompt, command.command_id)
 
-            if not self.after_delivery(publish):
-                publish(True)
+        def publish(sent: bool) -> None:
+            if sent:
+                self._publish_submitted_prompt(command.command_id, display, echo)
 
-    def _send_user_text_locked(self, thread_id: str, text: str, command_id: str) -> None:
+        if not self.after_delivery(publish):
+            publish(True)
+
+    def _send_user_message_locked(self, thread_id: str, prompt: list[dict[str, str]], command_id: str) -> None:
         """Steer the active turn with a user message, or start a turn with it."""
+        if self._native_active_turn_unconfirmed:
+            raise ControlUndelivered("Codex has not reported its current turn yet")
         if self._turn_submission_pending:
             raise RuntimeError("a Codex turn submission is already pending")
+        params = self._user_message_params(thread_id, prompt, command_id)
         if self._active_turn_id:
             self._queue_request_locked(
                 "turn/steer",
-                {
-                    "threadId": thread_id,
-                    "input": [{"type": "text", "text": text}],
-                    "expectedTurnId": self._active_turn_id,
-                },
+                {**params, "expectedTurnId": self._active_turn_id},
                 _TURN_STEER,
                 command_id=command_id,
                 thread_id=thread_id,
-                prompt=text,
+                prompt=prompt,
             )
             if self._active_correlation_id == self._active_turn_id:
                 self._active_correlation_id = command_id
             return
-        turn_params: dict[str, Any] = {
-            "threadId": thread_id,
-            "input": [{"type": "text", "text": text}],
-        }
         if self._model_override:
-            turn_params["model"] = self._model_override
+            params["model"] = self._model_override
         if self._effort_override:
-            turn_params["effort"] = self._effort_override
+            params["effort"] = self._effort_override
         self._queue_request_locked(
             "turn/start",
-            turn_params,
+            params,
             _TURN_START,
             command_id=command_id,
             thread_id=thread_id,
         )
         self._turn_submission_pending = command_id
+
+    def _user_message_params(
+        self, thread_id: str, prompt: list[dict[str, str]], command_id: str,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"threadId": thread_id, "input": prompt}
+        if self.native_tui_factory is not None:
+            params["clientUserMessageId"] = f"deskhelm-{command_id}"
+        return params
 
     def answer_input(self, command: ControlCommand) -> None:
         """Answer a Codex question: a requestUserInput request on its own
@@ -601,7 +701,8 @@ class CodexAppServerAdapter:
             if question is not None:
                 if not set(payload.answers) <= set(question.titles):
                     raise ValueError("the answers name an unknown question")
-                self._send_user_text_locked(thread_id, _question_reply(question, payload.answers), command.command_id)
+                prompt = [{"type": "text", "text": _question_reply(question, payload.answers)}]
+                self._send_user_message_locked(thread_id, prompt, command.command_id)
                 del self._pending_questions[payload.request_id]
                 self._answered_questions[question.call_id] = None
                 while len(self._answered_questions) > MAX_PENDING_QUESTIONS:
@@ -701,39 +802,41 @@ class CodexAppServerAdapter:
                 ready = ready and self._subscribed_thread_id == self._attached_thread_id
             epoch = self._binding_epoch
             thread_id = self._attached_thread_id
-            selected_model = self._model_override
-            selected_effort = self._effort_override
         if not ready:
             return _empty_session_catalog("catalog_unavailable")
         try:
             thread_result = self._call_app_server(
                 "thread/read",
                 {"threadId": thread_id, "includeTurns": False},
+                epoch=epoch,
             )
         except RuntimeError:
             return _empty_session_catalog("catalog_failed")
         thread = thread_result.get("thread")
-        thread_model = ""
+        thread_settings = None
         cwd = ""
-        if isinstance(thread, dict):
-            if isinstance(thread.get("model"), str):
-                thread_model = _catalog_token(thread.get("model"), 128)
+        if isinstance(thread, dict) and thread.get("id") == thread_id:
+            thread_settings = _model_settings(thread)
             if isinstance(thread.get("cwd"), str):
                 cwd = thread["cwd"].strip()
-        models, model_cache, models_notice, models_truncated = self._read_models()
-        servers, mcp_notice, mcp_truncated = self._read_mcp(thread_id)
-        skills, skills_notice, skills_truncated = self._read_skills(cwd)
+        models, model_cache, models_notice, models_truncated = self._read_models(epoch)
+        servers, mcp_notice, mcp_truncated = self._read_mcp(thread_id, epoch)
+        skills, skills_notice, skills_truncated = self._read_skills(cwd, epoch)
         with self._lock:
-            if epoch != self._binding_epoch:
+            if epoch != self._binding_epoch or not self._initialized or thread_id != self._attached_thread_id:
                 return _empty_session_catalog("catalog_unavailable")
             if models_notice == "":
                 self._model_cache = model_cache
                 self._model_cache_at = time.monotonic()
+            model, effort = (
+                (self._model_override, self._effort_override) if self._model_override
+                else self._vendor_model_settings or thread_settings or ("", "")
+            )
         return {
             "available": True,
             "notice": "",
-            "model": selected_model or thread_model,
-            "reasoning_effort": selected_effort,
+            "model": model,
+            "reasoning_effort": effort,
             "models": models,
             "models_notice": models_notice,
             "mcp_servers": servers,
@@ -751,10 +854,10 @@ class CodexAppServerAdapter:
         with self._lock:
             return self._subscribed_thread_id
 
-    def _call_app_server(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    def _call_app_server(self, method: str, params: dict[str, Any], *, epoch: int) -> dict[str, Any]:
         wait = _RpcWait()
         with self._lock:
-            if not self._connected or not self._initialized:
+            if not self._connected or not self._initialized or epoch != self._binding_epoch:
                 raise RuntimeError("catalog_unavailable")
             self._queue_request_locked(method, params, _CATALOG, wait=wait)
         if not wait.event.wait(self.request_timeout_seconds + 0.3):
@@ -764,12 +867,13 @@ class CodexAppServerAdapter:
         return wait.result
 
     def _read_models(
-        self,
+        self, epoch: int,
     ) -> tuple[list[dict[str, Any]], dict[str, tuple[str, ...]], str, bool]:
         try:
             result = self._call_app_server(
                 "model/list",
                 {"limit": _MAX_CATALOG_MODELS, "includeHidden": False},
+                epoch=epoch,
             )
         except RuntimeError:
             return [], {}, "unavailable", False
@@ -778,7 +882,7 @@ class CodexAppServerAdapter:
         parsed, cache, truncated = _parse_models(result)
         return parsed, cache, "", truncated
 
-    def _read_mcp(self, thread_id: str) -> tuple[list[dict[str, Any]], str, bool]:
+    def _read_mcp(self, thread_id: str, epoch: int) -> tuple[list[dict[str, Any]], str, bool]:
         try:
             result = self._call_app_server(
                 "mcpServerStatus/list",
@@ -787,18 +891,20 @@ class CodexAppServerAdapter:
                     "detail": "toolsAndAuthOnly",
                     "threadId": thread_id,
                 },
+                epoch=epoch,
             )
         except RuntimeError:
             return [], "unavailable", False
         return _parse_mcp(result)
 
-    def _read_skills(self, cwd: str) -> tuple[list[dict[str, Any]], str, bool]:
+    def _read_skills(self, cwd: str, epoch: int) -> tuple[list[dict[str, Any]], str, bool]:
         if not cwd or any(ord(character) < 32 for character in cwd):
             return [], "unavailable", False
         try:
             result = self._call_app_server(
                 "skills/list",
                 {"cwds": [cwd], "forceReload": False},
+                epoch=epoch,
             )
         except RuntimeError:
             return [], "unavailable", False
@@ -818,7 +924,7 @@ class CodexAppServerAdapter:
         with self._lock:
             pending = self._pending_approvals.get(payload.request_id)
             if pending is None or pending.expires_at <= now_ms:
-                raise RuntimeError("Codex approval request is no longer pending")
+                raise ControlUndelivered("Codex approval request is no longer pending")
             proxy = self._tui_proxy if pending.proxy_token else None
             if pending.proxy_token and proxy is None:
                 raise ControlUndelivered("Codex TUI approval proxy is unavailable")
@@ -937,19 +1043,16 @@ class CodexAppServerAdapter:
             for request_id in direct_approvals:
                 pending = self._pending_approvals.pop(request_id)
                 self._approvals_by_rpc.pop(pending.rpc_key, None)
-            has_proxy_approval = any(
-                pending.proxy_token
-                for pending in self._pending_approvals.values()
-            )
             self._connected = False
             self._initialized = False
             self._attached_thread_id = ""
             self._subscribed_thread_id = ""
+            self._vendor_model_settings = None
             self._active_turn_id = ""
             self._active_correlation_id = ""
             self._turn_submission_pending = ""
-            clear_attention = self._waiting_on_approval and not has_proxy_approval
-            self._waiting_on_approval = has_proxy_approval
+            clear_attention = self._waiting_on_approval
+            self._waiting_on_approval = False
             self._pending_client_requests.clear()
             self._pending_user_inputs.clear()
             for waiter in catalog_waiters:
@@ -963,7 +1066,7 @@ class CodexAppServerAdapter:
         router = self._router
         if router is not None:
             for request_id in resolved_approvals:
-                router.resolve_approval(request_id)
+                router.resolve_approval(request_id, ResolvedBy.CANCELLED)
         for command_id in failed_commands:
             self._publish_terminal(
                 InteractionKind.TASK_FAILED,
@@ -1035,8 +1138,8 @@ class CodexAppServerAdapter:
                 )
             self._next_discovery_at = now + self.discovery_interval_seconds
 
-    def _flush_outbound(self, transport: AppServerTransport) -> None:
-        for _ in range(self.max_outbound_messages):
+    def _flush_outbound(self, transport: NativeTuiSender, *, limit: int | None = None) -> None:
+        for _ in range(self.max_outbound_messages if limit is None else min(limit, self.max_outbound_messages)):
             try:
                 outbound = self._outbound.get_nowait()
             except Empty:
@@ -1044,8 +1147,25 @@ class CodexAppServerAdapter:
             receipt = outbound.receipt
             if receipt is not None and not receipt.set_running_or_notify_cancel():
                 continue
+            request_id = outbound.message.get("id")
+            if self.native_tui_factory is not None and request_id not in self._pending_client_requests:
+                if receipt is not None:
+                    receipt.set_result(EffectOutcome.UNDELIVERED)
+                continue
             try:
                 transport.send_message(outbound.message)
+            except ControlUndelivered:
+                request = self._pending_client_requests.pop(request_id, None)
+                if request is not None:
+                    if request.wait is not None:
+                        request.wait.fail("catalog_unavailable")
+                    if request.kind == _TURN_START and self._turn_submission_pending == request.command_id:
+                        self._turn_submission_pending = ""
+                    if request.kind == _TURN_STEER and self._active_correlation_id == request.command_id:
+                        self._active_correlation_id = self._active_turn_id
+                if receipt is not None:
+                    receipt.set_result(EffectOutcome.UNDELIVERED)
+                continue
             except Exception as error:
                 if receipt is not None:
                     receipt.set_exception(error)
@@ -1313,6 +1433,7 @@ class CodexAppServerAdapter:
         with self._lock:
             self._attached_thread_id = thread_id
             self._resume_thread_id = thread_id
+            self._vendor_model_settings = _model_settings(result) or _model_settings(thread)
             if not self._active_turn_id:
                 self._active_turn_id = active_turn_id
                 self._active_correlation_id = active_turn_id
@@ -1327,6 +1448,7 @@ class CodexAppServerAdapter:
             return
         if method not in {
             "thread/status/changed",
+            "thread/settings/updated",
             "turn/started",
             "turn/completed",
             "serverRequest/resolved",
@@ -1337,6 +1459,20 @@ class CodexAppServerAdapter:
         if method == "thread/status/changed":
             thread_id = _bounded_string(params.get("threadId"), "threadId")
             self._handle_thread_status(thread_id, params.get("status"))
+            return
+        if method == "thread/settings/updated":
+            settings = params.get("threadSettings")
+            selection = _model_settings(settings, effort_field="effort") if isinstance(settings, dict) else None
+            with self._lock:
+                if (
+                    selection is not None
+                    and params.get("threadId") == self._attached_thread_id == self._subscribed_thread_id
+                    and self._attached_thread_id
+                    and selection != self._vendor_model_settings
+                ):
+                    self._vendor_model_settings = selection
+                    if self.on_model_settings_changed is not None:
+                        self.on_model_settings_changed()
             return
         if method == "turn/started":
             thread_id = _bounded_string(params.get("threadId"), "threadId")
@@ -1354,6 +1490,7 @@ class CodexAppServerAdapter:
                     correlation_id = self._turn_submission_pending or turn_id
                 self._active_turn_id = turn_id
                 self._active_correlation_id = correlation_id
+                self._native_active_turn_unconfirmed = False
                 self._turn_submission_pending = ""
                 self._confirm_subscription_locked(thread_id)
             return
@@ -1374,6 +1511,7 @@ class CodexAppServerAdapter:
                     return
                 self._attached_thread_id = ""
                 self._subscribed_thread_id = ""
+                self._vendor_model_settings = None
                 if not self.thread_id:
                     self._resume_thread_id = ""
                 self._active_turn_id = ""
@@ -1397,6 +1535,7 @@ class CodexAppServerAdapter:
             correlation_id = self._active_correlation_id or turn_id
             self._active_turn_id = ""
             self._active_correlation_id = ""
+            self._native_active_turn_unconfirmed = False
             self._turn_submission_pending = ""
             self._pending_user_inputs.clear()
             resolved_approvals = tuple(self._pending_approvals)
@@ -1410,7 +1549,7 @@ class CodexAppServerAdapter:
         router = self._router
         if router is not None:
             for request_id in resolved_approvals:
-                router.resolve_approval(request_id)
+                router.resolve_approval(request_id, ResolvedBy.CANCELLED)
         if status == "completed":
             self._publish_terminal(
                 InteractionKind.TASK_COMPLETED,
@@ -1481,6 +1620,8 @@ class CodexAppServerAdapter:
             return
         thread_id = _bounded_string(request.params.get("threadId"), "threadId")
         with self._lock:
+            if self.native_tui_factory is not None and not self._initialized:
+                return
             known_threads = {
                 value
                 for value in (
@@ -1495,6 +1636,7 @@ class CodexAppServerAdapter:
                 return
             if self.thread_id and thread_id != self.thread_id:
                 return
+            self._learn_native_active_turn_locked(request.params.get("turnId"))
             if not self._attached_thread_id:
                 self._attach_discovered_thread_locked(thread_id)
                 self._next_discovery_at = time.monotonic()
@@ -1504,29 +1646,26 @@ class CodexAppServerAdapter:
                 request.method,
                 request.params,
                 proxy_token=request.token,
+                expires_at=request.expires_at,
             )
 
-    def _handle_proxied_approval_resolved(self, token: str) -> None:
+    def _handle_proxied_approval_resolved(self, token: str, by: ResolvedBy) -> None:
         rpc_key = ("proxy", token)
-        request_id = ""
-        clear_attention = False
         with self._lock:
             request_id = self._approvals_by_rpc.pop(rpc_key, "")
             if not request_id:
                 return
             self._pending_approvals.pop(request_id, None)
-            clear_attention = (
-                self._waiting_on_approval and not self._pending_approvals
-            )
-            if clear_attention:
-                self._waiting_on_approval = False
-                self._publish_attention(False)
+            # Proxy tracking can expire while Codex is still waiting on the
+            # keyboard. Only Codex status or turn lifecycle clears attention.
             router = self._router
-            if request_id and router is not None:
-                router.resolve_approval(request_id)
+            if router is not None:
+                router.resolve_approval(request_id, by)
 
     def _handle_proxied_thread_resumed(self, thread_id: str | None) -> None:
         with self._lock:
+            if self.native_tui_factory is not None:
+                return
             if thread_id is None:
                 if self.require_tui_selection and (self._attached_thread_id or self._resume_thread_id):
                     self._change_selection_locked("")
@@ -1542,6 +1681,7 @@ class CodexAppServerAdapter:
             self._attached_thread_id = thread_id
             self._subscribed_thread_id = ""
             self._resume_thread_id = thread_id
+            self._vendor_model_settings = None
             self._active_turn_id = ""
             self._active_correlation_id = ""
             self._turn_submission_pending = ""
@@ -1556,6 +1696,7 @@ class CodexAppServerAdapter:
         self._attached_thread_id = self._subscribed_thread_id = ""
         self._resume_thread_id = thread_id
         self._active_turn_id = self._active_correlation_id = self._turn_submission_pending = ""
+        self._native_active_turn_unconfirmed = False
         self._waiting_on_approval = False
         self._pending_approvals.clear()
         self._approvals_by_rpc.clear()
@@ -1565,6 +1706,7 @@ class CodexAppServerAdapter:
         self._item_titles.clear()
         self._submitted_prompts.clear()
         self._model_override = self._effort_override = ""
+        self._vendor_model_settings = None
         self._model_cache.clear()
         self._model_cache_at = 0.0
         for request in self._pending_client_requests.values():
@@ -1583,8 +1725,13 @@ class CodexAppServerAdapter:
         params: dict[str, Any],
         *,
         proxy_token: str = "",
+        expires_at: int | None = None,
     ) -> None:
         now_ms = int(time.time() * 1000)
+        if expires_at is None:
+            expires_at = now_ms + self.approval_timeout_ms
+        elif expires_at <= now_ms:
+            return
         request_id = _deskhelm_request_id(self.session, rpc_key)
         summaries = {
             _COMMAND_APPROVAL_METHOD: _COMMAND_APPROVAL_SUMMARY,
@@ -1618,14 +1765,13 @@ class CodexAppServerAdapter:
                 rpc_id=rpc_id,
                 rpc_key=rpc_key,
                 request_id=request_id,
-                expires_at=now_ms + self.approval_timeout_ms,
+                expires_at=expires_at,
                 method=method,
                 proxy_token=proxy_token,
                 requested_permissions=requested_permissions,
             )
             self._pending_approvals[request_id] = pending
             self._approvals_by_rpc[rpc_key] = request_id
-            self._waiting_on_approval = True
         self._publish_event(
             InteractionEvent(
                 kind=InteractionKind.APPROVAL_REQUEST,
@@ -1821,7 +1967,7 @@ class CodexAppServerAdapter:
             self._pending_user_inputs.pop(rpc_key, None)
         router = self._router
         if request_id and router is not None:
-            router.resolve_approval(request_id)
+            router.resolve_approval(request_id, ResolvedBy.CANCELLED)
 
     def _handle_thread_status(
         self, thread_id: str, status_value: object
@@ -1833,6 +1979,8 @@ class CodexAppServerAdapter:
             # not, so a status change proves no subscription.
             if not self._matches_attaching_thread_locked(thread_id):
                 return
+            if isinstance(status_value, dict) and status_value.get("type") in ("idle", "systemError"):
+                self._native_active_turn_unconfirmed = False
             if waiting == self._waiting_on_approval:
                 return
             self._waiting_on_approval = waiting
@@ -1900,10 +2048,7 @@ class CodexAppServerAdapter:
             if pending or not self._connected or not thread_id or not request.prompt:
                 queued = False
             else:
-                turn_params: dict[str, Any] = {
-                    "threadId": thread_id,
-                    "input": [{"type": "text", "text": request.prompt}],
-                }
+                turn_params = self._user_message_params(thread_id, request.prompt, request.command_id)
                 if self._model_override:
                     turn_params["model"] = self._model_override
                 if self._effort_override:
@@ -1942,7 +2087,7 @@ class CodexAppServerAdapter:
         command_id: str = "",
         thread_id: str = "",
         wait: _RpcWait | None = None,
-        prompt: str = "",
+        prompt: list[dict[str, str]] | None = None,
     ) -> int:
         if not self._connected:
             raise RuntimeError("Codex app-server is not connected")
@@ -2096,7 +2241,7 @@ class CodexAppServerAdapter:
                 and isinstance(payload, MessagePayload)
                 and payload.role is MessageRole.USER
                 and payload.phase is MessagePhase.COMPLETE
-                and self._consume_submitted_prompt(payload.text)
+                and self._consume_submitted_prompt(payload.text, item.get("clientId"))
             ):
                 continue
             try:
@@ -2115,12 +2260,16 @@ class CodexAppServerAdapter:
                 continue
             self._publish_event(event)
 
-    def _publish_submitted_prompt(self, command_id: str, text: str) -> None:
+    def _publish_submitted_prompt(self, command_id: str, text: str, echo: str) -> None:
         clipped = _clip_text(text, MAX_ITEM_TEXT_CHARS).strip()
         if not clipped:
             return
+        echo_key = (
+            f"deskhelm-{command_id}" if self.native_tui_factory is not None
+            else _clip_text(echo, MAX_ITEM_TEXT_CHARS).strip()
+        )
         with self._lock:
-            self._submitted_prompts.append(clipped)
+            self._submitted_prompts.append(echo_key)
             if len(self._submitted_prompts) > _MAX_SUBMITTED_PROMPTS:
                 del self._submitted_prompts[:-_MAX_SUBMITTED_PROMPTS]
         self._publish_event(
@@ -2141,10 +2290,13 @@ class CodexAppServerAdapter:
             )
         )
 
-    def _consume_submitted_prompt(self, text: str) -> bool:
+    def _consume_submitted_prompt(self, text: str, client_id: object) -> bool:
+        key = client_id if self.native_tui_factory is not None else text
+        if not isinstance(key, str):
+            return False
         with self._lock:
             try:
-                self._submitted_prompts.remove(text)
+                self._submitted_prompts.remove(key)
             except ValueError:
                 return False
             return True
@@ -2259,15 +2411,17 @@ def detect_codex_version(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            text=True,
+            encoding="utf-8", errors="replace",
             timeout=timeout_seconds,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise RuntimeError("Codex version could not be determined") from error
+    except OSError as error:
+        raise RuntimeError("Codex executable could not be started") from error
+    except subprocess.TimeoutExpired:
+        return "unknown"
     lines = result.stdout.strip().splitlines()
     if result.returncode != 0 or not lines:
-        raise RuntimeError("Codex version could not be determined")
+        return "unknown"
     return lines[0][:128]
 
 
@@ -2316,6 +2470,11 @@ def _catalog_token(value: object, limit: int) -> str:
     if any(character.isspace() or ord(character) < 32 for character in text):
         return ""
     return text
+
+
+def _model_settings(settings: dict[str, Any], *, effort_field: str = "reasoningEffort") -> tuple[str, str] | None:
+    model = _catalog_token(settings.get("model"), 128)
+    return (model, _catalog_token(settings.get(effort_field), 64)) if model else None
 
 
 def _catalog_label(value: object, limit: int) -> str:

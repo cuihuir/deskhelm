@@ -24,15 +24,17 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
-/** One encrypted pairing record outside Android backup and transfer. */
+/** Atomic, authenticated profile records outside Android backup and transfer. */
 final class PairedHostStore {
     private static final String KEYSTORE = "AndroidKeyStore";
-    private static final String ALIAS = "io.deskhelm.android.paired-host.v1";
+    private static final String LEGACY_ALIAS = "io.deskhelm.android.paired-host.v1";
+    private static final String ALIAS = "io.deskhelm.android.paired-hosts.v2";
     private static final String CIPHER = "AES/GCM/NoPadding";
     private static final int IV_BYTES = 12;
     private static final int TAG_BITS = 128;
-    private static final int MAX_RECORD_BYTES = 1024;
-    private static final byte VERSION = 1;
+    private static final int MAX_RECORD_BYTES = 32 * 1024;
+    private static final int MAX_LEGACY_BYTES = 1024;
+    private static final byte VERSION = 2;
 
     private final Context context;
 
@@ -40,33 +42,61 @@ final class PairedHostStore {
         this.context = context.getApplicationContext();
     }
 
-    PairedHost load() throws IOException, GeneralSecurityException, JSONException {
-        byte[] record = read(recordFile());
+    HostProfiles load() throws IOException, GeneralSecurityException, JSONException {
+        AtomicFile legacy = recordFile("paired-host");
+        JSONObject saved = load(recordFile("paired-hosts"), ALIAS, VERSION, MAX_RECORD_BYTES);
+        if (saved != null) {
+            HostProfiles profiles = HostProfiles.fromRecord(saved);
+            if (recordExists(legacy)) removeLegacy(legacy);
+            return profiles;
+        }
+        JSONObject previous = load(legacy, LEGACY_ALIAS, (byte) 1, MAX_LEGACY_BYTES);
+        if (previous == null) return HostProfiles.EMPTY;
+        HostProfiles migrated = write(HostProfiles.EMPTY.add(PairedHost.fromRecord(previous)));
+        removeLegacy(legacy);
+        return migrated;
+    }
+
+    HostProfiles add(PairedHost paired) throws IOException, GeneralSecurityException, JSONException {
+        return write(load().add(paired));
+    }
+
+    HostProfiles select(String id) throws IOException, GeneralSecurityException, JSONException {
+        HostProfiles before = load();
+        HostProfiles after = before.select(id);
+        return before == after ? before : write(after);
+    }
+
+    HostProfiles forget(String id) throws IOException, GeneralSecurityException, JSONException {
+        HostProfiles before = load();
+        HostProfiles after = before.forget(id);
+        return before == after ? before : write(after);
+    }
+
+    private static JSONObject load(AtomicFile file, String alias, byte version, int limit)
+            throws IOException, GeneralSecurityException, JSONException {
+        byte[] record = read(file, limit);
         if (record == null) return null;
         int offset = 1 + IV_BYTES;
-        if (record.length <= offset + TAG_BITS / Byte.SIZE || record[0] != VERSION) throw new IOException();
+        if (record.length <= offset + TAG_BITS / Byte.SIZE || record[0] != version) throw new IOException();
         Cipher cipher = Cipher.getInstance(CIPHER);
-        cipher.init(Cipher.DECRYPT_MODE, key(false), new GCMParameterSpec(TAG_BITS, record, 1, IV_BYTES));
-        cipher.updateAAD(ALIAS.getBytes(StandardCharsets.UTF_8));
+        cipher.init(Cipher.DECRYPT_MODE, key(alias, false), new GCMParameterSpec(TAG_BITS, record, 1, IV_BYTES));
+        cipher.updateAAD(alias.getBytes(StandardCharsets.UTF_8));
         byte[] plain = cipher.doFinal(record, offset, record.length - offset);
         try {
-            JSONObject value = OperatorWire.object(new String(plain, StandardCharsets.UTF_8));
-            LanHost host = new LanHost(value.getString("host"), value.getInt("port"), value.getString("pin"));
-            return new PairedHost(host, value.opt("token"), value.opt("device_id"));
+            return OperatorWire.object(new String(plain, StandardCharsets.UTF_8));
         } finally {
             Arrays.fill(plain, (byte) 0);
         }
     }
 
-    void save(PairedHost paired) throws IOException, GeneralSecurityException, JSONException {
+    private HostProfiles write(HostProfiles profiles) throws IOException, GeneralSecurityException, JSONException {
         Cipher cipher = Cipher.getInstance(CIPHER);
-        cipher.init(Cipher.ENCRYPT_MODE, key(true));
+        cipher.init(Cipher.ENCRYPT_MODE, key(ALIAS, true));
         cipher.updateAAD(ALIAS.getBytes(StandardCharsets.UTF_8));
         byte[] iv = cipher.getIV();
         if (iv.length != IV_BYTES) throw new GeneralSecurityException();
-        JSONObject value = new JSONObject().put("host", paired.host.ip).put("port", paired.host.port)
-                .put("pin", paired.host.pin).put("token", paired.token).put("device_id", paired.deviceId);
-        byte[] plain = value.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] plain = profiles.toRecord().toString().getBytes(StandardCharsets.UTF_8);
         byte[] encrypted;
         try {
             encrypted = cipher.doFinal(plain);
@@ -74,11 +104,12 @@ final class PairedHostStore {
             Arrays.fill(plain, (byte) 0);
         }
         byte[] record = new byte[1 + iv.length + encrypted.length];
+        if (record.length > MAX_RECORD_BYTES) throw new IOException();
         record[0] = VERSION;
         System.arraycopy(iv, 0, record, 1, iv.length);
         System.arraycopy(encrypted, 0, record, 1 + iv.length, encrypted.length);
 
-        AtomicFile file = recordFile();
+        AtomicFile file = recordFile("paired-hosts");
         FileOutputStream output = file.startWrite();
         try {
             output.write(record);
@@ -89,36 +120,36 @@ final class PairedHostStore {
             throw error;
         }
         // AtomicFile can log a failed commit without throwing an exception.
-        byte[] saved = read(file);
+        byte[] saved = read(file, MAX_RECORD_BYTES);
         if (saved == null || !MessageDigest.isEqual(record, saved)) throw new IOException();
+        // Check the new format is readable before migration removes the only old copy.
+        return HostProfiles.fromRecord(load(file, ALIAS, VERSION, MAX_RECORD_BYTES));
     }
 
-    void forget() throws IOException, GeneralSecurityException {
-        AtomicFile file = recordFile();
-        try {
-            KeyStore keys = keyStore();
-            keys.deleteEntry(ALIAS);
-            if (keys.containsAlias(ALIAS)) throw new GeneralSecurityException();
-        } finally {
-            file.delete();
-            if (recordExists(file)) throw new IOException();
-        }
+    private static void removeLegacy(AtomicFile file) throws IOException, GeneralSecurityException {
+        KeyStore keys = keyStore();
+        keys.deleteEntry(LEGACY_ALIAS);
+        if (keys.containsAlias(LEGACY_ALIAS)) throw new GeneralSecurityException();
+        file.delete();
+        if (recordExists(file)) throw new IOException();
     }
 
-    private AtomicFile recordFile() {
-        return new AtomicFile(new File(context.getNoBackupFilesDir(), "paired-host"));
+    private AtomicFile recordFile(String name) {
+        return new AtomicFile(new File(context.getNoBackupFilesDir(), name));
     }
 
-    private static byte[] read(AtomicFile file) throws IOException {
+    private static byte[] read(AtomicFile file, int limit) throws IOException {
         FileInputStream input;
         try {
             input = file.openRead();
         } catch (FileNotFoundException error) {
-            if (recordExists(file)) throw error;
+            File base = file.getBaseFile();
+            // A .new file without a base is an interrupted first write, not a committed record.
+            if (base.exists() || new File(base + ".bak").exists()) throw error;
             return null;
         }
         try (FileInputStream opened = input) {
-            return OperatorWire.readBytes(opened, MAX_RECORD_BYTES);
+            return OperatorWire.readBytes(opened, limit);
         }
     }
 
@@ -127,13 +158,13 @@ final class PairedHostStore {
         return base.exists() || new File(base + ".bak").exists() || new File(base + ".new").exists();
     }
 
-    private static SecretKey key(boolean create) throws IOException, GeneralSecurityException {
+    private static SecretKey key(String alias, boolean create) throws IOException, GeneralSecurityException {
         KeyStore keys = keyStore();
-        Key existing = keys.getKey(ALIAS, null);
+        Key existing = keys.getKey(alias, null);
         if (existing instanceof SecretKey) return (SecretKey) existing;
         if (existing != null || !create) throw new GeneralSecurityException();
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
-        generator.init(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+        generator.init(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setKeySize(256)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)

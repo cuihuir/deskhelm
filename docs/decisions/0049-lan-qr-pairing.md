@@ -21,7 +21,10 @@ The pin is the lowercase hex SHA-256 digest of the host's DER leaf certificate.
 The code is 24 random bytes encoded as 32 unpadded base64url characters. A
 fresh code replaces the previous one, expires after 120 seconds and can be
 exchanged once. The app scans using its camera and decodes on the phone.
-The host renders the QR locally with libqrencode.
+The host encodes the QR locally using libqrencode or, when the shared library
+is unavailable, Segno from the optional `pairing` extra. Both encoders use
+byte mode for the ASCII URI, and the terminal renderer adds a four-module
+quiet zone.
 
 Android verifies the pinned leaf, dates and IP subject alternative name
 during the TLS handshake before sending the code. It posts JSON

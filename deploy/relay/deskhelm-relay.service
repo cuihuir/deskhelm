@@ -1,0 +1,31 @@
+[Unit]
+Description=DeskHelm SSH byte relay
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+TemporaryFileSystem=/run/sshd:ro
+ExecStartPre=/usr/sbin/sshd -t -f /etc/deskhelm-relay/sshd_config
+ExecStart=/usr/sbin/sshd -D -e -f /etc/deskhelm-relay/sshd_config
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictRealtime=yes
+LockPersonality=yes
+UMask=0077
+MemoryMax=128M
+TasksMax=48
+LimitNOFILE=128
+
+[Install]
+WantedBy=multi-user.target

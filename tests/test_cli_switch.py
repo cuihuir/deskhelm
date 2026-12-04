@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+from uuid import UUID
 
 TESTS = Path(__file__).resolve().parent
 if str(TESTS) not in sys.path:
@@ -95,6 +96,25 @@ class SwitchOverTests(unittest.TestCase):
             self.assertEqual(default_socket_path(), self.directory / "deskhelm" / "bridge.sock")
         self.assertEqual(DEFAULT_PORT, 8766)
 
+    def test_codex_resume_keeps_the_native_uuid_distinct_from_the_bridge_prefix(self) -> None:
+        thread_id = UUID("018f0000-0000-7000-8000-000000000001")
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.directory)}), \
+                mock.patch("deskhelm_codex_adapter.host.run_codex_host", return_value=0) as run:
+            result = deskhelm_main(["codex", "--socket", str(self.path), "resume", str(thread_id),
+                                    "--session-id", "bridge-prefix"])
+        self.assertEqual(result, 0)
+        self.assertEqual(run.call_args.kwargs["resume_thread_id"], thread_id)
+        self.assertEqual(run.call_args.kwargs["session_id_prefix"], "bridge-prefix")
+        self.assertEqual(run.call_args.kwargs["socket_path"], self.path)
+
+    def test_codex_resume_rejects_prompts_options_and_non_uuid_selectors(self) -> None:
+        thread_id = "018f0000-0000-7000-8000-000000000001"
+        for tail in ([], ["thread-name"], ["--remote", "unix:///tmp/other.sock", thread_id],
+                     [thread_id, "start a prompt"], [thread_id, "--last"], [thread_id, "--check"]):
+            with self.subTest(tail=tail), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+                deskhelm_main(["codex", "resume", *tail])
+            self.assertEqual(failure.exception.code, 2)
+
     def test_commands_run_the_v2_hosts_and_surfaces(self) -> None:
         self._bridge_with_session()
         listed = _run(deskhelm_main, ["sessions", "--socket", str(self.path)])
@@ -105,7 +125,9 @@ class SwitchOverTests(unittest.TestCase):
         self.assertIn("fake/session-1/demo", listed[1])
         self.assertEqual((focused[0], focused[1].strip()), (0, "已聚焦这个会话"))
         self.assertEqual(_run(deskhelm_main, ["--help"])[:2], (0, USAGE))
-        self.assertEqual(_run(deskhelm_main, [])[0], 2)
+        with mock.patch("deskhelm_cli.discovery.manage", return_value=0) as start:
+            self.assertEqual(_run(deskhelm_main, [])[0], 0)
+            start.assert_called_once_with()
         unknown = _run(deskhelm_main, ["ptt"])
         self.assertEqual(unknown[0], 2)
         self.assertIn("unknown command 'ptt'", unknown[2])
@@ -189,6 +211,19 @@ class SwitchOverTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("codex-cli 9.9.9 found", stderr)
         self.assertIn("codex preflight passed", stderr)
+
+    def test_codex_preflight_with_no_version_uses_remote_option_support(self) -> None:
+        codex = self.directory / "codex"
+        codex.write_text('#!/bin/sh\n[ "$1" = "--remote" ]\n')
+        codex.chmod(0o755)
+        args = ["codex", "--check", "--codex-executable", str(codex), "--socket", str(self.path)]
+        code, _, stderr = _run(host_main, args)
+        self.assertEqual(code, 0)
+        self.assertIn("version unavailable", stderr)
+        codex.write_text("#!/bin/sh\nexit 2\n")
+        code, _, stderr = _run(host_main, args)
+        self.assertNotEqual(code, 0)
+        self.assertIn("remote terminal options", stderr)
 
     def test_injected_voice_settings_are_redacted_from_the_tui(self) -> None:
         environment = {"DESKHELM_ALPHA_VOICE_SOURCE": "usb-mic", "DESKHELM_ALPHA_TTS_DIRECTORY": "/models/tts",

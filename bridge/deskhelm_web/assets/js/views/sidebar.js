@@ -3,8 +3,10 @@
 // is updated in place, so a streaming reply never replaces the button under
 // the pointer.
 
-import { h, icon } from "../dom.js";
-import { activityText, activityTone, relativeTime } from "../text.js";
+import { copyText, h, icon } from "../dom.js";
+import { activityText, activityTone, presenceOnly, relativeTime } from "../text.js";
+
+const PRESENCE_HINT = "只有通过 DeskHelm 启动的会话才能在这里交互。";
 
 export function avatar(session) {
   const letter = (session.label || session.agent_id || "?").slice(0, 1).toUpperCase();
@@ -21,9 +23,39 @@ export function mountSidebar(store, root, actions) {
   const connection = root.querySelector("#connection");
   const theme = root.querySelector("#theme-toggle");
   const rows = new Map();
-  let layout = "";
+  const layouts = new Map();
+  const managedRows = h("div");
+  const presenceRows = h("div");
+  const presenceCount = h("span", { class: "presence-count" });
+  const presence = h("details", { class: "presence-section", hidden: true },
+    h("summary", {}, icon("chevron"), "仅查看的会话", presenceCount), presenceRows);
+  const hintMessage = h("p");
+  const hintCommand = h("code");
+  const copyCommand = h("button", { class: "button ghost", type: "button", text: "复制命令" });
+  const handoff = h("div", { class: "presence-handoff", hidden: true }, hintCommand, copyCommand);
+  const presenceHint = h("div", { class: "presence-hint" }, hintMessage, handoff);
+  let hintKey = null;
   let frame = 0;
 
+  list.append(managedRows, presence);
+  presence.addEventListener("toggle", () => {
+    if (presence.open) return;
+    hintKey = null;
+    presenceHint.remove();
+  });
+  copyCommand.addEventListener("click", async () => {
+    const command = hintCommand.textContent;
+    if (await copyText(command)) {
+      actions.announce("已复制命令");
+    } else if (command === hintCommand.textContent) {
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(hintCommand);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      actions.announce("已选中命令，可手动复制。");
+    }
+  });
   search.addEventListener("input", () => store.setSearch(search.value.trim().toLowerCase()));
   theme.addEventListener("click", actions.toggleTheme);
   root.querySelector("#close-sidebar").addEventListener("click", () => store.setUi("drawer", false));
@@ -33,6 +65,33 @@ export function mountSidebar(store, root, actions) {
     if (!query) return true;
     const words = [session.label, session.project_id, session.session_id, session.preview, session.runtime.name];
     return words.join(" ").toLowerCase().includes(query);
+  }
+
+  function showPresenceHint(session) {
+    const details = session.terminal_handoff;
+    const hasCommand = typeof details?.command === "string" && details.command
+      && typeof details.message === "string" && details.message;
+    const message = hasCommand ? details.message : PRESENCE_HINT;
+    setText(hintMessage, message);
+    setText(hintCommand, hasCommand ? details.command : "");
+    handoff.hidden = !hasCommand;
+    const button = rows.get(session.key).button;
+    if (button.nextSibling !== presenceHint) button.after(presenceHint);
+    return message;
+  }
+
+  function activate(key) {
+    const session = store.state.sessions.get(key);
+    if (!session) return;
+    if (presenceOnly(session)) {
+      hintKey = key;
+      const message = showPresenceHint(session);
+      presenceHint.scrollIntoView({ block: "nearest" });
+      actions.announce(message);
+      return;
+    }
+    store.select(key);
+    store.setUi("drawer", false);
   }
 
   function makeRow(key) {
@@ -48,7 +107,7 @@ export function mountSidebar(store, root, actions) {
     };
     row.button = h(
       "button",
-      { class: "session", type: "button", dataset: { key }, on: { click: () => { store.select(key); store.setUi("drawer", false); } } },
+      { class: "session", type: "button", dataset: { key }, on: { click: () => activate(key) } },
       row.avatar,
       h(
         "span",
@@ -64,51 +123,76 @@ export function mountSidebar(store, root, actions) {
 
   function fill(session) {
     const row = rows.get(session.key) || makeRow(session.key);
-    const approvals = session.approvals.filter((ticket) => ticket.kind === "approval").length;
+    const observed = presenceOnly(session);
+    const approvals = observed ? 0 : session.approvals.filter((ticket) => ticket.kind === "approval").length;
     row.button.className = session.lifecycle === "active" ? "session" : "session is-off";
     if (session.key === store.state.selected) row.button.setAttribute("aria-current", "true");
     else row.button.removeAttribute("aria-current");
     row.avatar.dataset.agent = session.agent_id;
     setText(row.avatar, (session.label || session.agent_id || "?").slice(0, 1).toUpperCase());
     setText(row.name, session.label);
-    row.focus.hidden = store.state.focus !== session.key;
-    row.unseen.hidden = !store.unseen(session);
+    row.focus.hidden = observed || store.state.focus !== session.key;
+    row.unseen.hidden = observed || !store.unseen(session);
+    row.time.hidden = observed;
     row.time.dataset.time = String(session.updated_at || 0);
     setText(row.time, relativeTime(session.updated_at));
     row.state.className = `state tone-${activityTone(session)}`;
     setText(row.state, activityText(session));
-    setText(row.preview, session.preview || "");
-    row.preview.hidden = !session.preview;
+    const preview = observed ? session.session_id.slice(-8) : session.preview || "";
+    setText(row.preview, preview);
+    row.preview.hidden = !preview;
     row.badge.hidden = !approvals;
     setText(row.badge, String(approvals));
     row.badge.title = `${approvals} 个待批准`;
     return row.button;
   }
 
-  function render() {
-    frame = 0;
-    const { state } = store;
+  function renderRows(container, sessions, empty = "") {
     const groups = new Map();
-    const sessions = [...state.sessions.values()].sort((a, b) => a.opened_at - b.opened_at || a.key.localeCompare(b.key));
     for (const session of sessions) {
-      if (!matches(session)) continue;
       if (!groups.has(session.project_id)) groups.set(session.project_id, []);
       groups.get(session.project_id).push(session);
     }
     const ordered = [...groups].sort(([a], [b]) => a.localeCompare(b));
-    const signature = JSON.stringify([state.sessions.size, ordered.map(([project, members]) => [project, members.map((session) => session.key)])]);
-    if (signature === layout) {
+    const signature = JSON.stringify([empty, ordered.map(([project, members]) => [project, members.map((session) => session.key)])]);
+    if (signature === layouts.get(container)) {
       for (const [, members] of ordered) members.forEach(fill);
     } else {
-      layout = signature;
-      for (const key of [...rows.keys()]) if (!state.sessions.has(key)) rows.delete(key);
+      layouts.set(container, signature);
       const nodes = [];
-      if (!state.sessions.size) nodes.push(h("p", { class: "list-empty", text: "还没有会话" }));
-      else if (!groups.size) nodes.push(h("p", { class: "list-empty", text: "没有匹配的会话" }));
+      if (empty) nodes.push(h("p", { class: "list-empty", text: empty }));
       for (const [project, members] of ordered) {
         nodes.push(h("div", { class: "group" }, h("div", { class: "group-title", text: project }), members.map(fill)));
       }
-      list.replaceChildren(...nodes);
+      container.replaceChildren(...nodes);
+    }
+  }
+
+  function render() {
+    frame = 0;
+    const { state } = store;
+    const managed = [];
+    const observed = [];
+    const sessions = [...state.sessions.values()].sort((a, b) => a.opened_at - b.opened_at || a.key.localeCompare(b.key));
+    for (const session of sessions) {
+      if (matches(session)) (presenceOnly(session) ? observed : managed).push(session);
+    }
+    for (const key of rows.keys()) if (!state.sessions.has(key)) rows.delete(key);
+
+    let empty = "";
+    if (!sessions.length) empty = "还没有会话";
+    else if (!managed.length && !observed.length) empty = "没有匹配的会话";
+    else if (!managed.length && !state.search) empty = "还没有可交互的会话";
+    renderRows(managedRows, managed, empty);
+    renderRows(presenceRows, observed);
+    presence.hidden = !observed.length;
+    setText(presenceCount, `（${observed.length}）`);
+    const observedHint = observed.find((session) => session.key === hintKey);
+    if (observedHint) {
+      showPresenceHint(observedHint);
+    } else {
+      hintKey = null;
+      presenceHint.remove();
     }
     renderConnection();
   }

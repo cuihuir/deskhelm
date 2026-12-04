@@ -87,9 +87,14 @@ export function resultText(payload, ok) {
 
 const LAST_TURN_TEXT = { completed: "已完成", interrupted: "已中断", failed: "失败" };
 
+export function presenceOnly(session) {
+  return session?.activity === "observed" || session?.capabilities?.presence_only === true;
+}
+
 export function activityText(session) {
   if (!session) return "";
   if (session.lifecycle === "disconnected") return "已断开";
+  if (presenceOnly(session)) return words.activity.observed || "已发现 · 仅查看";
   // An idle session says how its last turn ended.
   const ended = session.activity === "idle" && session.outcome ? LAST_TURN_TEXT[session.outcome.status] : "";
   return ended || words.activity[session.activity] || session.activity || "";
@@ -106,6 +111,7 @@ export function activityDetail(session) {
 // One tone per state, shared by the sidebar, the header, and the dot.
 export function activityTone(session) {
   if (!session || session.lifecycle === "disconnected") return "off";
+  if (presenceOnly(session)) return "muted";
   if (session.approvals && session.approvals.some((ticket) => ticket.kind === "approval")) return "warn";
   if (session.activity === "waiting_approval" || session.activity === "waiting_input") return "warn";
   if (session.activity === "working" || session.activity === "starting") return "busy";

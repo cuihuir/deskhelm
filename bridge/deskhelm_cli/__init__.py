@@ -7,16 +7,25 @@ foreground. ``alpha`` remains a hidden alias of ``codex``.
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Callable
+import os
+from pathlib import Path
 import sys
 
-USAGE = """usage: deskhelm <command> [options]
+USAGE = """usage: deskhelm [command] [options]
+
+With no command, start the local Bridge and native session discovery in the background.
 
 commands:
+  stop        stop native session discovery; leave agent terminals running
+  shell-init  enable interactive Codex and Claude launches in Bash or Zsh
   codex       run the managed Codex TUI here as one session (--voice adds voice)
-  agent       run Claude or Grok here as one session: deskhelm agent claude|grok
+  agent       run the Claude TUI or a Grok host, or hand off a Claude session by UUID
   web         serve the Bridge's web page (default http://127.0.0.1:8766)
   pair        pair an Android phone over local Wi-Fi using a terminal QR code
+  relay       show the public pairing QR using this workstation's saved launcher
+  link        pair an Android phone through a public SSH relay using a terminal QR code
   dashboard   watch and steer the sessions in this terminal
   settings    edit DeskHelm settings for a Bridge
   sessions    list the sessions and their pending approvals
@@ -32,9 +41,13 @@ Run `deskhelm <command> --help` for its options.
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if not argv or argv[0] in ("-h", "--help"):
-        print(USAGE, end="", file=sys.stdout if argv else sys.stderr)
-        return 0 if argv else 2
+    if not argv:
+        from .discovery import manage
+
+        return manage()
+    if argv[0] in ("-h", "--help"):
+        print(USAGE, end="")
+        return 0
     handler = _COMMANDS.get(argv[0])
     if handler is None:
         print(f"deskhelm: unknown command {argv[0]!r}\n", file=sys.stderr)
@@ -49,7 +62,31 @@ def _codex(rest: list[str]) -> int:
     return codex_main(rest)
 
 
+def _shell_init(rest: list[str]) -> int:
+    from .shell import initialize
+
+    return initialize(rest)
+
+
+def _shell_codex(rest: list[str]) -> int:
+    from .shell import launch
+
+    return launch(rest)
+
+
+def _shell_claude(rest: list[str]) -> int:
+    from deskhelm_claude_adapter.live_launch import launch
+
+    return launch(rest)
+
+
 def _agent(rest: list[str]) -> int:
+    if rest == ["claude"]:
+        from deskhelm_claude_adapter.live_launch import launch_foreground
+
+        status = launch_foreground()
+        if status is not None:
+            return status
     from deskhelm_host.__main__ import agent_main
 
     return agent_main(rest)
@@ -71,6 +108,30 @@ def _pair(rest: list[str]) -> int:
     from .pair import main as pair_main
 
     return pair_main(rest)
+
+
+def _link(rest: list[str]) -> int:
+    from .link import main as link_main
+
+    return link_main(rest)
+
+
+def _relay(rest: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="deskhelm relay",
+                                     description="Start the configured public link and display its pairing QR.")
+    parser.parse_args(rest)
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    if not config_home.is_absolute():
+        config_home = Path.home() / ".config"
+    launcher = config_home / "deskhelm" / "relay" / "connect"
+    try:
+        os.execv(launcher, [str(launcher)])
+    except FileNotFoundError:
+        print(f"deskhelm relay: cannot start {launcher}. Configure the workstation launcher "
+              "as described in deploy/relay/README.md.", file=sys.stderr)
+    except OSError as error:
+        print(f"deskhelm relay: cannot start {launcher}: {error.strerror}", file=sys.stderr)
+    return 1
 
 
 def _settings(rest: list[str]) -> int:
@@ -106,6 +167,13 @@ def _bridge(rest: list[str]) -> int:
     return core_main(rest)
 
 
+def _stop(rest: list[str]) -> int:
+    from .discovery import manage
+
+    argparse.ArgumentParser(prog="deskhelm stop", description="Stop native session discovery.").parse_args(rest)
+    return manage(stop=True)
+
+
 def _audio(rest: list[str]) -> int:
     from .audio import main as audio_main
 
@@ -132,11 +200,17 @@ def _options_first(command: str, rest: list[str]) -> list[str]:
 
 
 _COMMANDS: dict[str, Callable[[list[str]], int]] = {
+    "stop": _stop,
+    "shell-init": _shell_init,
+    "_shell-codex": _shell_codex,
+    "_shell-claude": _shell_claude,
     "codex": _codex,
     "alpha": _codex,
     "agent": _agent,
     "web": _web,
     "pair": _pair,
+    "relay": _relay,
+    "link": _link,
     "dashboard": _dashboard,
     "settings": _settings,
     "sessions": _client("sessions"),

@@ -1,4 +1,4 @@
-"""Launch permissions for a managed Codex 0.172 or newer TUI."""
+"""Set and verify launch permissions on the managed Codex TUI channel."""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ _PROFILES = {
 class CodexLaunchPermissions:
     cwd: Path
     sandbox: str
+    native_defaults: bool = False
+    legacy_sandbox: bool = False
 
     @property
     def approval_policy(self) -> str:
@@ -28,9 +30,14 @@ class CodexLaunchPermissions:
 
     def thread_start(self, params: dict[str, Any]) -> dict[str, Any]:
         profile, _ = _PROFILES[self.sandbox]
-        overrides = {**params, "permissions": profile, "approvalPolicy": self.approval_policy,
-                     "approvalsReviewer": "user"}
-        overrides.pop("sandbox", None)
+        overrides = {**params, "permissions": profile, "approvalPolicy": self.approval_policy}
+        if not self.native_defaults:
+            overrides["approvalsReviewer"] = "user"
+        if self.legacy_sandbox:
+            overrides.pop("permissions")
+            overrides["sandbox"] = self.sandbox
+        else:
+            overrides.pop("sandbox", None)
         return overrides
 
     def matches(self, result: dict[str, Any]) -> bool:
@@ -50,7 +57,17 @@ class CodexLaunchPermissions:
             return False
         return (
             result.get("cwd") == str(self.cwd)
-            and result.get("runtimeWorkspaceRoots") == [str(self.cwd)]
             and result.get("approvalPolicy") == self.approval_policy
-            and result.get("approvalsReviewer") == "user"
+            and (self.native_defaults or (
+                result.get("runtimeWorkspaceRoots") == [str(self.cwd)]
+                and result.get("approvalsReviewer") == "user"
+            ))
+        )
+
+    def changes_policy(self, params: dict[str, Any]) -> bool:
+        profile, sandbox = _PROFILES[self.sandbox]
+        return (
+            params.get("approvalPolicy") not in (None, self.approval_policy)
+            or params.get("permissions") not in (None, profile)
+            or params.get("sandboxPolicy") not in (None, sandbox)
         )

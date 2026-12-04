@@ -33,6 +33,7 @@ from deskhelm_client import (
     tool_text,
 )
 from deskhelm_client.transcript import Transcript
+from deskhelm_client.texts import presence_only
 from deskhelm_protocol import SessionKey
 
 MAX_DETAIL_EVENTS = 8
@@ -40,6 +41,8 @@ MAX_DETAIL_CHARS = 160
 # More than the Bridge's session limit.
 MAX_TRANSCRIPTS = 64
 HELP = "j/k 移动 · f 聚焦 · i 中断 · a 批准 · r 拒绝 · q 退出"
+PRESENCE_HELP = "j/k 移动 · q 退出"
+PRESENCE_HINT = "请在原生终端查看对话或继续操作。"
 
 
 class _Client(Protocol):
@@ -147,14 +150,18 @@ class Dashboard:
         elif key in {b"k", b"\x1b[A"} and rows:
             with self._lock:
                 self.state.cursor = max(cursor - 1, 0)
-        elif key in {b"f", b"F"} and rows:
-            self._send("focus", rows[cursor][0])
-        elif key in {b"i", b"I"} and rows:
-            self._send("interrupt", rows[cursor][0])
-        elif key in {b"a", b"A", b"r", b"R"} and rows:
-            self._decide("approve" if key in {b"a", b"A"} else "reject", rows[cursor][0])
+        elif key.lower() in {b"f", b"i", b"a", b"r"} and rows:
+            target, view = rows[cursor]
+            if presence_only(view):
+                self._say(PRESENCE_HINT)
+            elif key.lower() == b"f":
+                self._send("focus", target)
+            elif key.lower() == b"i":
+                self._send("interrupt", target)
+            else:
+                self._decide("approve" if key.lower() == b"a" else "reject", target)
         elif key == b"?":
-            self._say(HELP)
+            self._say(PRESENCE_HELP if rows and presence_only(rows[cursor][1]) else HELP)
         self.dirty.set()
         return True
 
@@ -186,17 +193,20 @@ class Dashboard:
             notice = self.state.notice
             transcript = self.state.transcripts.get(rows[cursor][0]) if rows else None
             items = transcript.items() if transcript else []
-        lines = [f"DeskHelm Dashboard · {HELP}", ""]
+        observed = bool(rows) and presence_only(rows[cursor][1])
+        lines = [f"DeskHelm Dashboard · {PRESENCE_HELP if observed else HELP}", ""]
         lines.append("会话" + ("" if self.client.connected else "（未连上 Bridge）"))
         if not rows:
             lines.append("  （没有会话）")
         for index, (key, view) in enumerate(rows):
             marker = ">" if index == cursor else " "
-            focus = "*" if key == console.focus else " "
+            is_observed = presence_only(view)
+            focus = "*" if not is_observed and key == console.focus else " "
             runtime = (view.get("runtime") or {}).get("runtime_name", "")
-            pending = len(console.approvals(key, now_ms=now))
+            pending = 0 if is_observed else len(console.approvals(key, now_ms=now))
             badge = f"  待批准 {pending}" if pending else ""
-            lines.append(f"{marker}{focus} {key.project_id[:20]:<20} {key.agent_id[:10]:<10} {runtime[:16]:<16} {activity_text(view)}{badge}")
+            identity = f"  {key.session_id[-8:]}" if is_observed else ""
+            lines.append(f"{marker}{focus} {key.project_id[:20]:<20} {key.agent_id[:10]:<10} {runtime[:16]:<16} {activity_text(view)}{identity}{badge}")
         lines.extend(["", "选中"])
         if not rows:
             lines.append("  无")
@@ -205,17 +215,20 @@ class Dashboard:
             runtime = view.get("runtime") or {}
             lines.append(f"  {key.agent_id} / {key.session_id} / {key.project_id}")
             lines.append(f"  {runtime.get('runtime_name', '')} {runtime.get('runtime_version', '')}".rstrip())
-            outcome = outcome_text(view.get("last_outcome"))
-            if outcome:
-                lines.append(f"  上一轮：{outcome}")
-            for ticket in view.get("approvals", []):
-                remaining = max(0, (int(ticket.get("expires_at", 0)) - now) // 1000)
-                how = "可在这里处理" if ticket.get("answerable") else "请在 Agent 里处理"
-                lines.append(f"  {ticket.get('kind')}（{remaining} 秒，{how}）：{ticket.get('summary', '')[:MAX_DETAIL_CHARS]}")
-            lines.append("  最近活动：")
-            speaker = agent_label(key.agent_id, runtime.get("runtime_name", ""))
-            recent = [item_line(item, speaker)[:MAX_DETAIL_CHARS] for item in items] or ["（打开后还没有活动）"]
-            lines.extend(f"    {entry}" for entry in recent)
+            if observed:
+                lines.append(f"  {PRESENCE_HINT}")
+            else:
+                outcome = outcome_text(view.get("last_outcome"))
+                if outcome:
+                    lines.append(f"  上一轮：{outcome}")
+                for ticket in view.get("approvals", []):
+                    remaining = max(0, (int(ticket.get("expires_at", 0)) - now) // 1000)
+                    how = "可在这里处理" if ticket.get("answerable") else "请在 Agent 里处理"
+                    lines.append(f"  {ticket.get('kind')}（{remaining} 秒，{how}）：{ticket.get('summary', '')[:MAX_DETAIL_CHARS]}")
+                lines.append("  最近活动：")
+                speaker = agent_label(key.agent_id, runtime.get("runtime_name", ""))
+                recent = [item_line(item, speaker)[:MAX_DETAIL_CHARS] for item in items] or ["（打开后还没有活动）"]
+                lines.extend(f"    {entry}" for entry in recent)
         if notice:
             lines.extend(["", f"提示：{notice}"])
         return lines

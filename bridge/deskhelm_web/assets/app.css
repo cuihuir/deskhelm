@@ -174,6 +174,31 @@ button:disabled { cursor: default; opacity: 0.5; }
 .session-sub { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-3); font-size: 12.5px; }
 .session-sub .state { flex: none; }
 .session-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.presence-section { margin-top: 12px; padding-top: 6px; border-top: 1px solid var(--line); }
+.presence-section summary {
+  display: flex; align-items: center; min-height: 40px; padding: 0 8px; border-radius: 8px;
+  color: var(--text-2); font-size: 12.5px; list-style: none; cursor: pointer;
+}
+.presence-section summary::-webkit-details-marker { display: none; }
+.presence-section summary, .presence-section .session { -webkit-tap-highlight-color: transparent; }
+.presence-section summary:hover, .presence-section summary:active,
+.presence-section .session:active { background: var(--hover); }
+.presence-section summary .icon { width: 14px; height: 14px; margin-right: 6px; }
+.presence-count { font-variant-numeric: tabular-nums; }
+.presence-section[open] summary .icon { transform: rotate(90deg); }
+.presence-section .session, .presence-section .session-sub, .presence-section .state,
+.presence-section .group-title { color: var(--text-2); }
+.presence-section .avatar { background: var(--panel-2); box-shadow: none; color: var(--text-2); }
+.presence-hint {
+  margin: 2px 8px 8px; padding: 8px 10px; border-radius: 8px;
+  background: var(--panel-2); color: var(--text-2); font-size: 12.5px;
+}
+.presence-hint p { margin: 0; }
+.presence-handoff code {
+  display: block; margin-top: 6px; color: var(--text); font: 12px/1.5 var(--mono);
+  overflow-wrap: anywhere; user-select: text;
+}
+.presence-handoff .button { min-height: 44px; margin-top: 2px; }
 .badge {
   display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px;
   border-radius: 10px; background: var(--warn); color: #1d1606; font-size: 12px; font-weight: 700;
@@ -266,6 +291,10 @@ button:disabled { cursor: default; opacity: 0.5; }
 .md code { padding: 0.12em 0.38em; border-radius: 5px; background: var(--panel-2); font-family: var(--mono); font-size: 0.88em; }
 .md a { color: var(--accent); text-decoration: none; }
 .md a:hover { text-decoration: underline; }
+.image-preview .link-button { min-height: 24px; text-decoration: underline; text-underline-offset: 0.15em; }
+.image-preview .link-button[aria-disabled] { color: var(--text-2); cursor: wait; }
+.image-status:not(:empty) { margin-inline-start: 0.5em; color: var(--text-2); }
+.image-preview img { display: block; max-width: min(100%, 480px); max-height: 360px; margin: 0.45em 0; object-fit: contain; }
 .md blockquote { margin: 0 0 0.75em; padding: 0.1em 0 0.1em 1em; border-left: 3px solid var(--line-2); color: var(--text-2); }
 .md hr { margin: 1.2em 0; border: 0; border-top: 1px solid var(--line); }
 .md .table { margin: 0 0 0.75em; overflow-x: auto; }
@@ -421,6 +450,17 @@ pre.output.stderr { color: var(--danger); }
 #prompt:disabled { cursor: not-allowed; }
 .composer-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 8px 10px; }
 .composer-left, .composer-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.composer-attach { flex: 0 0 auto; }
+.attachment-chip {
+  display: flex; align-items: center; gap: 6px; width: fit-content; max-width: calc(100% - 32px);
+  margin: 4px 16px 0; padding-left: 8px; border: 1px solid var(--line); border-radius: 10px;
+  color: var(--text-2); font-size: 13px;
+}
+.attachment-chip > .icon { width: 16px; height: 16px; flex: none; }
+.attachment-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-chip .icon-button { flex: none; }
+.attachment-status { margin: 5px 16px 0; color: var(--text-2); font-size: 13px; }
+.attachment-status:empty { margin: 0; }
 .chip {
   display: inline-flex; align-items: center; gap: 6px; max-width: 300px; height: 30px; padding: 0 11px;
   border: 1px solid var(--line); border-radius: 15px; background: transparent; color: var(--text-2); font-size: 12.5px;
@@ -516,6 +556,7 @@ pre.output.stderr { color: var(--danger); }
 @media (pointer: coarse) {
   #prompt, .answer-input, .search input { font-size: 16px; }
   .send, .stop, .topbar .icon-button, .topbar .actions .button { width: 44px; height: 44px; }
+  .presence-section summary { min-height: 44px; }
   .approval-actions .button, .question-actions .button, .answer-option { min-height: 44px; }
 }
 

@@ -1,0 +1,86 @@
+#!/bin/sh
+set -eu
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 2
+}
+
+[ "$#" -ge 3 ] && [ "$#" -le 5 ] ||
+    fail 'Usage: render-config SSH_PORT HOST_KEY AUTHORIZED_KEYS [LOGIN [LISTEN_IPV4]]'
+
+port=$1
+host_key=$2
+authorized_keys=$3
+login=${4:-deskhelm-relay}
+listen=${5:-0.0.0.0}
+
+case "$port" in
+    ''|*[!0-9]*|0*|??????*) fail 'SSH port must be between 1024 and 65535' ;;
+esac
+[ "$port" -ge 1024 ] && [ "$port" -le 65535 ] ||
+    fail 'SSH port must be between 1024 and 65535'
+
+for path in "$host_key" "$authorized_keys"; do
+    case "$path" in
+        /|*[!a-zA-Z0-9_./-]*) fail 'Key paths must be absolute and contain no spaces' ;;
+        /*) ;;
+        *) fail 'Key paths must be absolute and contain no spaces' ;;
+    esac
+done
+
+case "$login" in
+    [!a-z_]*|*[!a-z0-9_-]*) fail 'Invalid relay login name' ;;
+esac
+printf '%s\n' "$listen" | LC_ALL=C awk -F. '
+    NR != 1 || NF != 4 { exit 1 }
+    {
+        for (i = 1; i <= NF; i++)
+            if ($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i > 255) exit 1
+    }
+' || fail 'Listen address must be an IPv4 address'
+
+cat <<EOF
+# DeskHelm relay. Load this file directly with sshd -f.
+AddressFamily inet
+ListenAddress $listen
+Port $port
+PidFile none
+HostKey $host_key
+HostKeyAlgorithms ssh-ed25519
+
+AllowUsers $login
+PermitRootLogin no
+UsePAM no
+StrictModes yes
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PubkeyAcceptedAlgorithms ssh-ed25519
+AuthorizedKeysFile $authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+HostbasedAuthentication no
+PermitEmptyPasswords no
+
+AllowTcpForwarding remote
+AllowStreamLocalForwarding no
+GatewayPorts clientspecified
+PermitListen 0.0.0.0:*
+PermitOpen none
+MaxSessions 0
+PermitTTY no
+PermitUserEnvironment no
+PermitUserRC no
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+
+LoginGraceTime 20
+MaxAuthTries 3
+MaxStartups 5:30:15
+PerSourceMaxStartups 3
+ClientAliveInterval 20
+ClientAliveCountMax 3
+UseDNS no
+LogLevel INFO
+EOF

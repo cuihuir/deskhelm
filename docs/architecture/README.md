@@ -1,5 +1,7 @@
 # Architecture
 
+从[DeskHelm 如何接入原生会话](native-session-control.md)开始阅读。[事实与操作路径图](native-session-control.html)标出宿主、Bridge 和各端之间的两个方向；正文用一次手机批准说明绑定、执行与恢复分别由谁负责。
+
 存放已进入设计阶段的系统架构、接口边界、状态模型和协议规范。
 
 - [`phase-0.md`](phase-0.md)：Phase 0 架构。

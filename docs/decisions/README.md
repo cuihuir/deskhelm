@@ -160,3 +160,30 @@ session projection.
 [`0049-lan-qr-pairing.md`](0049-lan-qr-pairing.md) defines the terminal QR,
 pinned TLS connection, persistent device credentials and host revocation for
 the Android operator on a local network.
+
+[`0050-public-operator-relay.md`](0050-public-operator-relay.md) extends
+native pairing across a project-operated or self-hosted OpenSSH TCP relay.
+
+[`0051-native-operator-session-launch.md`](0051-native-operator-session-launch.md)
+defines opt-in native session creation from a paired device, local project
+allowlists and host-scoped launch receipts.
+
+[`0052-native-session-presence.md`](0052-native-session-presence.md) defines
+read-only discovery of native agent terminals and the lifetime of their leases.
+
+[`0053-operator-prompt-attachments.md`](0053-operator-prompt-attachments.md)
+defines explicit file delivery from the operator to a managed agent.
+
+[`0054-codex-shell-launch.md`](0054-codex-shell-launch.md) defines opt-in
+Codex shell routing and operation on the existing terminal RPC connection.
+
+[0055 · Shared operator actions](0055-shared-operator-actions.md) proposes a
+workstation-side action projection for Web and Android. It is a design proposal.
+
+[0056 · Claude Code session handoff](0056-claude-native-session-handoff.md)
+defines the single-writer handoff between the native terminal and a managed
+Claude stream.
+
+[0057 · Foreground Claude Code integration](0057-claude-native-terminal-bridge.md)
+binds Web and Android controls to a live Claude Code terminal through a
+session-scoped mod.

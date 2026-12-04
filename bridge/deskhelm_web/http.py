@@ -17,6 +17,7 @@ import queue
 import re
 import secrets
 import threading
+import time
 from threading import Event, Lock, Thread
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -25,6 +26,7 @@ import uuid
 from deskhelm_protocol.paths import runtime_directory
 
 MAX_CONTROL_BODY_BYTES = 256 * 1024
+MAX_UPLOAD_BODY_BYTES = 12 * 1024 * 1024
 MAX_SSE_CLIENTS = 8
 # Streaming replies send one small patch per delta; a browser that falls this
 # far behind reconnects and starts again from a snapshot.
@@ -39,6 +41,10 @@ _UNAUTHORIZED_BODY = (
 _CSP = (
     "default-src 'self'; style-src 'self'; script-src 'self'; "
     "img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'"
+)
+_PAGE_CSP = (
+    "default-src 'self'; style-src 'self'; script-src 'self'; "
+    "img-src 'self' blob:; connect-src 'self' https:; base-uri 'none'; form-action 'self'"
 )
 ASSET_DIRECTORY = Path(__file__).resolve().parent / "assets"
 _CONTENT_TYPES = {
@@ -141,6 +147,7 @@ class WebHttp:
         self.host = host
         self.port = port
         self.stop_event = Event()
+        self._large_posts = threading.BoundedSemaphore(2)
         self._assets = self._browser_assets(access_token)
         self._clients_lock = Lock()
         self._clients: list[queue.Queue[tuple[str, str] | None]] = []
@@ -284,15 +291,50 @@ class WebHttp:
             length = int(request.headers.get("Content-Length", "0"))
         except ValueError:
             length = -1
-        if length < 0 or length > MAX_CONTROL_BODY_BYTES:
+        limit = MAX_UPLOAD_BODY_BYTES if path == "/api/control" else MAX_CONTROL_BODY_BYTES
+        if length < 0 or length > limit:
+            if length > limit and path == "/api/control":
+                self._refuse(request, 413, {"error": "attachment_too_large"})
+                return
             self._refuse(request, 400, {"error": "invalid_control_request"})
             return
-        try:
-            value = json.loads(request.rfile.read(length).decode("utf-8"))
-        except (ValueError, RecursionError):
-            self.send_json(request, 400, {"error": "invalid_control_request"})
+        large = length > MAX_CONTROL_BODY_BYTES
+        if large and not self._large_posts.acquire(blocking=False):
+            self._refuse(request, 503, {"error": "upload_busy"})
             return
-        answered = self.api_post(request, path, value)
+        try:
+            if large:
+                initial_timeout = request.connection.gettimeout()
+                deadline = time.monotonic() + 60
+                raw = bytearray()
+                try:
+                    while len(raw) < length:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError()
+                        request.connection.settimeout(min(15, remaining))
+                        part = request.rfile.read1(min(65536, length - len(raw)))
+                        if not part:
+                            raise ValueError("incomplete upload")
+                        raw.extend(part)
+                finally:
+                    request.connection.settimeout(initial_timeout)
+                value = json.loads(raw.decode("utf-8"))
+                del raw
+                if not isinstance(value, dict) or "attachment" not in value:
+                    raise ValueError("large request requires attachment")
+            else:
+                value = json.loads(request.rfile.read(length).decode("utf-8"))
+            answered = self.api_post(request, path, value)
+        except TimeoutError:
+            self._refuse(request, 408, {"error": "upload_timeout"})
+            return
+        except (ValueError, RecursionError):
+            self._refuse(request, 400, {"error": "invalid_control_request"})
+            return
+        finally:
+            if large:
+                self._large_posts.release()
         if answered is None:
             self.send_json(request, 404, {"error": "not_found"})
             return
@@ -384,7 +426,7 @@ class WebHttp:
         request.send_response(status)
         request.send_header("Content-Type", content_type)
         request.send_header("Content-Length", str(len(body)))
-        self._common_headers(request)
+        self._common_headers(request, page=content_type == "text/html; charset=utf-8")
         for name, value in extra_headers:
             request.send_header(name, value)
         request.end_headers()
@@ -395,12 +437,12 @@ class WebHttp:
             request.close_connection = True
 
     @staticmethod
-    def _common_headers(request: BaseHTTPRequestHandler) -> None:
+    def _common_headers(request: BaseHTTPRequestHandler, *, page: bool = False) -> None:
         request.send_header("Cache-Control", "no-store")
         request.send_header("X-Content-Type-Options", "nosniff")
         request.send_header("X-Robots-Tag", "noindex, nofollow")
         request.send_header("Referrer-Policy", "no-referrer")
-        request.send_header("Content-Security-Policy", _CSP)
+        request.send_header("Content-Security-Policy", _PAGE_CSP if page else _CSP)
 
     def _stream_events(self, request: BaseHTTPRequestHandler, cancelled: Event | None = None) -> None:
         subscriber: queue.Queue[tuple[str, str] | None] = queue.Queue(maxsize=MAX_SSE_QUEUE_EVENTS)

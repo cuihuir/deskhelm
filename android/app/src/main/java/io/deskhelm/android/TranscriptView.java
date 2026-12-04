@@ -2,6 +2,7 @@ package io.deskhelm.android;
 
 import static io.deskhelm.android.MainActivity.capability;
 import static io.deskhelm.android.MainActivity.liveTicket;
+import static io.deskhelm.android.MainActivity.presenceOnly;
 import static io.deskhelm.android.MainActivity.word;
 import static io.deskhelm.android.OperatorUi.MATCH;
 import static io.deskhelm.android.OperatorUi.WRAP;
@@ -12,6 +13,7 @@ import static io.deskhelm.android.OperatorUi.string;
 
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.drawable.InsetDrawable;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -19,6 +21,7 @@ import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
@@ -36,14 +39,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class TranscriptView {
     private static final int MAX_ANSWER_CHARS = 4096;
+    private static final int CODE_PREVIEW_LINES = 8;
 
     interface Actions {
         boolean canRespond(String key, String epoch, String approvalId, boolean question);
+        String responseState(String key, String epoch, String approvalId);
         void respond(String kind, String key, String epoch, String approvalId, JSONObject answers);
         AnswerDraft draft(String sessionKey, String questionKey, int defaultChoice);
     }
@@ -69,8 +75,11 @@ final class TranscriptView {
 
     private static final class Node {
         final View view;
-        final String signature;
+        String signature;
         final Runnable sync;
+        TextView streamingBody;
+        String speaker = "";
+        String requestState = "";
 
         Node(View view, String signature, Runnable sync) {
             this.view = view;
@@ -79,23 +88,37 @@ final class TranscriptView {
         }
     }
 
+    private record CodeKey(String itemId, int index) {}
+
     final ScrollView scroll;
     private final OperatorUi ui;
     private final Actions actions;
     private final LinearLayout list;
     private final Map<String, Node> nodes = new HashMap<>();
     private final Map<String, Set<String>> expandedTools = new HashMap<>();
+    private final Map<String, Set<CodeKey>> expandedCode = new HashMap<>();
+    private final Set<StickyFooter> stickyFooters = new HashSet<>();
     private String showingKey = "";
     private String showingEpoch = "";
     private int scrollRequest;
+    private String pendingReveal = "";
 
     TranscriptView(OperatorUi ui, Actions actions) {
         this.ui = ui;
         this.actions = actions;
         list = ui.column();
-        ui.pad(list, 16, 0, 16, 16);
-        scroll = ui.scroll(list);
+        ui.pad(list, 18, 8, 18, 20);
+        scroll = new ScrollView(ui.context) {
+            @Override
+            protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+                super.onLayout(changed, left, top, right, bottom);
+                updateStickyFooters();
+            }
+        };
+        scroll.setFillViewport(true);
+        scroll.addView(list, new ScrollView.LayoutParams(MATCH, WRAP));
         scroll.setClipToPadding(false);
+        scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> updateStickyFooters());
     }
 
     Position position() {
@@ -104,26 +127,46 @@ final class TranscriptView {
     }
 
     void render(String key, String epoch, JSONObject session, JSONArray items, JSONObject snapshot,
-                Position restore, boolean selected) {
+                Position restore, boolean selected, boolean foreground) {
         boolean switched = !key.equals(showingKey) || !epoch.equals(showingEpoch);
         Position prior = switched ? restore : position();
         if (switched) {
             list.removeAllViews();
             nodes.clear();
+            pendingReveal = "";
+            if (!epoch.equals(showingEpoch)) {
+                expandedTools.clear();
+                expandedCode.clear();
+            }
             showingKey = key;
             showingEpoch = epoch;
         }
         expandedTools.keySet().removeIf(sessionKey -> MainActivity.findSession(snapshot, sessionKey) == null);
+        expandedCode.keySet().removeIf(sessionKey -> MainActivity.findSession(snapshot, sessionKey) == null);
         Map<String, JSONObject> wanted = new LinkedHashMap<>();
         if (session == null) {
             wanted.put("empty", message(selected ? "这个会话已结束。请从会话列表选择活动会话。" : "选择会话以查看最近活动。"));
+        } else if (presenceOnly(session)) {
+            wanted.put("empty", message("请在原生终端查看对话或继续操作。"));
         } else {
             wanted.put("recent", message("最近活动"));
             Set<String> represented = new HashSet<>();
+            boolean hasReply = false;
             for (int index = 0; index < items.length(); index++) {
                 JSONObject item = items.optJSONObject(index);
                 String id = string(item, "id");
                 if (id.isEmpty()) continue;
+                if ("turn".equals(string(item, "type"))) {
+                    boolean quiet = hasReply && quietCompletion(item);
+                    hasReply = false;
+                    if (quiet) continue;
+                } else if ("message".equals(string(item, "type"))) {
+                    String role = string(item, "role");
+                    if ("user".equals(role)) hasReply = false;
+                    if ("assistant".equals(role) && !item.optBoolean("streaming") && !string(item, "text").isEmpty()) {
+                        hasReply = true;
+                    }
+                }
                 wanted.put(id, item);
                 represented.add(string(item, "approval_id"));
             }
@@ -146,6 +189,12 @@ final class TranscriptView {
             }
             if (wanted.size() == 1) wanted.put("empty", message("还没有新的活动。"));
         }
+        Set<String> tools = expandedTools.get(key);
+        if (tools != null && tools.retainAll(wanted.keySet()) && tools.isEmpty()) expandedTools.remove(key);
+        Set<CodeKey> code = expandedCode.get(key);
+        if (code != null && code.removeIf(block -> !wanted.containsKey(block.itemId())) && code.isEmpty()) {
+            expandedCode.remove(key);
+        }
 
         boolean changed = switched;
         for (Iterator<Map.Entry<String, Node>> iterator = nodes.entrySet().iterator(); iterator.hasNext();) {
@@ -156,32 +205,88 @@ final class TranscriptView {
             changed = true;
         }
         int index = 0;
+        boolean needsSpeaker = true;
+        String assistant = first(string(session, "label"), string(session, "agent_id"));
         for (Map.Entry<String, JSONObject> entry : wanted.entrySet()) {
             String id = entry.getKey();
             JSONObject item = entry.getValue();
             String approvalId = string(item, "approval_id");
             JSONObject ticket = approvalId.isEmpty() ? null : liveTicket(session, approvalId);
-            boolean expanded = expandedTools.containsKey(key) && expandedTools.get(key).contains(id);
-            String signature = item.toString() + '\n' + ticket + ':' + expanded
-                    + ':' + capability(session, "user_input") + ':' + capability(session, "approvals");
+            boolean expanded = tools != null && tools.contains(id);
+            String role = string(item, "role");
+            String speaker = "";
+            if ("user".equals(role)) needsSpeaker = true;
+            if ("assistant".equals(role) && needsSpeaker) {
+                speaker = assistant;
+                needsSpeaker = false;
+            }
+            String signature = item.toString();
+            if (!"message".equals(string(item, "type"))) {
+                signature += "\n" + ticket
+                        + ':' + capability(session, "user_input") + ':' + capability(session, "approvals");
+            }
             Node node = nodes.get(id);
-            if (node == null || !node.signature.equals(signature)) {
-                if (node != null) list.removeView(node.view);
-                node = create(id, item, session, ticket, snapshot, signature, expanded);
-                nodes.put(id, node);
-                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(MATCH, WRAP);
-                params.topMargin = ui.dp("recent".equals(id) ? 8 : 12);
-                list.addView(node.view, index, params);
+            boolean differs = node == null || !node.signature.equals(signature) || !node.speaker.equals(speaker);
+            if (differs && node != null && node.streamingBody != null
+                    && node.speaker.equals(speaker) && streamReply(item)) {
+                node.streamingBody.setText(messageBody(item));
+                node.signature = signature;
                 changed = true;
-            } else if (list.getChildAt(index) != node.view) {
+            } else if (differs) {
+                String priorState = node == null ? "" : node.requestState;
+                if (node != null) list.removeView(node.view);
+                node = create(id, item, session, ticket, snapshot, signature, expanded, speaker);
+                node.speaker = speaker;
+                node.requestState = requestState(item, ticket);
+                nodes.put(id, node);
+                LinearLayout.LayoutParams params = node.view.getLayoutParams() instanceof LinearLayout.LayoutParams
+                        ? (LinearLayout.LayoutParams) node.view.getLayoutParams()
+                        : new LinearLayout.LayoutParams(MATCH, WRAP);
+                params.topMargin = ui.dp("recent".equals(id) ? 4 : 16);
+                list.addView(node.view, index, params);
+                if (foreground && !switched && !node.requestState.equals(priorState)
+                        && ("pending".equals(node.requestState)
+                        || !priorState.isEmpty() && node.requestState.startsWith("resolved:"))) {
+                    ui.enter(node.view, 0, 8, 0.72f, 200);
+                    if (node.requestState.startsWith("resolved:")) {
+                        String announcement = resolution(item, snapshot, "input".equals(string(item, "type")));
+                        scroll.announceForAccessibility(announcement);
+                    }
+                }
+                changed = true;
+            }
+            if (list.getChildAt(index) != node.view) {
                 list.removeView(node.view);
                 list.addView(node.view, index);
                 changed = true;
             }
+            if (!approvalId.isEmpty()) node.view.setTag(approvalId);
             if (node.sync != null) node.sync.run();
             index++;
         }
-        if (changed) restore(prior);
+        if (changed && pendingReveal.isEmpty()) restore(prior);
+    }
+
+    void revealTicket(String approvalId) {
+        pendingReveal = approvalId;
+        int request = ++scrollRequest;
+        ViewTreeObserver observer = scroll.getViewTreeObserver();
+        observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                if (observer.isAlive()) observer.removeOnPreDrawListener(this);
+                if (request != scrollRequest || !approvalId.equals(pendingReveal)) return true;
+                pendingReveal = "";
+                for (Node node : nodes.values()) {
+                    if (approvalId.equals(node.view.getTag())) {
+                        scroll.scrollTo(0, node.view.getTop());
+                        break;
+                    }
+                }
+                return true;
+            }
+        });
+        scroll.invalidate();
     }
 
     private void restore(Position position) {
@@ -193,21 +298,34 @@ final class TranscriptView {
         });
     }
 
+    private static String requestState(JSONObject item, JSONObject ticket) {
+        String type = string(item, "type");
+        if (!"approval".equals(type) && !"input".equals(type)) return "";
+        if (ticket != null) return "pending";
+        String resolution = string(item, "resolution");
+        return resolution.isEmpty() ? "" : "resolved:" + resolution + ':' + string(item, "decision");
+    }
+
     private static JSONObject message(String value) {
         return put(new JSONObject(), "text", value);
     }
 
+    private static boolean quietCompletion(JSONObject item) {
+        return "turn".equals(string(item, "type")) && "completed".equals(string(item, "status"))
+                && string(item, "code").isEmpty() && string(item, "message").isEmpty();
+    }
+
     private Node create(String id, JSONObject item, JSONObject session, JSONObject ticket,
-                        JSONObject snapshot, String signature, boolean expanded) {
+                        JSONObject snapshot, String signature, boolean expanded, String speaker) {
         switch (string(item, "type")) {
             case "message":
-                return new Node(messageView(item), signature, null);
+                return messageView(id, item, signature, speaker);
             case "tool":
                 return new Node(tool(id, item, snapshot, expanded), signature, null);
             case "approval":
-                return approval(item, session, ticket, snapshot, signature);
+                return approval(id, item, session, ticket, snapshot, signature);
             case "input":
-                return question(item, session, ticket, snapshot, signature);
+                return question(id, item, session, ticket, snapshot, signature);
             case "turn":
                 String status = string(item, "status");
                 String title = word(snapshot, "outcome", status, status);
@@ -219,21 +337,50 @@ final class TranscriptView {
         }
     }
 
-    private View messageView(JSONObject item) {
+    private static String messageBody(JSONObject item) {
+        return first(string(item, "text"), item.optBoolean("streaming") ? "正在回复…" : "");
+    }
+
+    private static boolean streamReply(JSONObject item) {
+        return "message".equals(string(item, "type")) && "assistant".equals(string(item, "role"))
+                && item.optBoolean("streaming");
+    }
+
+    private Node messageView(String id, JSONObject item, String signature, String speaker) {
         String role = string(item, "role");
-        String body = first(string(item, "text"), item.optBoolean("streaming") ? "正在回复…" : "");
-        if ("system".equals(role)) return selectable(body, 14, ui.secondary);
-        LinearLayout block = ui.column();
-        boolean user = "user".equals(role);
-        if (user) {
-            block.setBackground(ui.shape(ui.raised, 0, 12));
-            ui.pad(block, 12, 9, 12, 10);
+        String body = messageBody(item);
+        if ("system".equals(role)) return new Node(selectable(body, 14, ui.secondary), signature, null);
+        if ("user".equals(role)) {
+            TextView bubble = selectable(body, 16, ui.text);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(WRAP, WRAP);
+            params.gravity = Gravity.END;
+            params.setMarginStart(ui.dp(48));
+            bubble.setLayoutParams(params);
+            bubble.setMaxWidth(ui.dp(500));
+            bubble.setBackground(ui.shape(ui.raised, 0, 16));
+            bubble.setLineSpacing(ui.dp(4), 1);
+            bubble.setHighlightColor(ui.tinted);
+            bubble.setContentDescription("你：" + body);
+            ui.pad(bubble, 14, 10, 14, 10);
+            return new Node(bubble, signature, null);
         }
-        ui.add(block, ui.heading(user ? "你" : "Agent", 14), 0);
-        TextView text = selectable(body, 16, ui.text);
-        text.setLineSpacing(ui.dp(3), 1);
-        ui.add(block, text, 3);
-        return block;
+        LinearLayout block = ui.column();
+        if (!speaker.isEmpty()) {
+            TextView author = ui.heading(speaker, 13);
+            author.setTextColor(ui.secondary);
+            ui.add(block, author, 0);
+        }
+        Node node = new Node(block, signature, null);
+        boolean streaming = streamReply(item);
+        if ("assistant".equals(role) && !streaming) {
+            ReplyView.append(ui, block, body, (code, index) -> collapsibleCode(new CodeKey(id, index), code));
+        } else {
+            TextView text = selectable(body, 16, ui.text);
+            text.setLineSpacing(ui.dp(4), 1);
+            ui.add(block, text, 4);
+            if (streaming) node.streamingBody = text;
+        }
+        return node;
     }
 
     private View tool(String id, JSONObject item, JSONObject snapshot, boolean expanded) {
@@ -249,61 +396,59 @@ final class TranscriptView {
         String name = word(snapshot, "tool", kind, first(kind, "工具"));
         String title = string(item, "title");
         String output = string(item, "output");
-        Button toggle = ui.button(expanded ? "收起" : "展开", false);
-        toggle.setContentDescription((expanded ? "收起" : "展开") + name);
-        LinearLayout header = ui.row();
-        LinearLayout labels = ui.column();
-        ui.add(labels, ui.heading(name, 15), 0);
-        ui.add(labels, ui.label(state, 13, "failed".equals(status) ? ui.error : ui.secondary), 1);
-        if (!expanded && !title.isEmpty()) {
-            TextView excerpt = ui.label(title, 13, ui.secondary);
+        Button toggle = disclosureButton(ui.surface);
+        ui.add(block, ui.heading(name, 15), 0);
+        ui.add(block, ui.label(state, 13, "failed".equals(status) ? ui.error : ui.secondary), 1);
+        TextView excerpt = ui.label(title, 13, ui.secondary);
+        if (!title.isEmpty()) {
             excerpt.setTypeface(Typeface.MONOSPACE);
             excerpt.setMaxLines(1);
             excerpt.setEllipsize(TextUtils.TruncateAt.END);
-            ui.add(labels, excerpt, 2);
+            ui.add(block, excerpt, 2);
         }
-        header.addView(labels, new LinearLayout.LayoutParams(0, WRAP, 1));
-        ui.action(header, toggle, 8);
-        block.addView(header);
-        if (expanded) {
-            if (!title.isEmpty()) ui.add(block, codeBlock(title, false), 8);
+        LinearLayout detail = ui.column();
+        ui.add(block, detail, 0);
+        StickyFooter sticky = addStickyFooter(block, detail, toggle, 4, 0);
+
+        Runnable addDetails = () -> {
+            if (!title.isEmpty()) ui.add(detail, codeBlock(title, false), 8);
             if (item.optBoolean("truncated")) {
-                ui.add(block, ui.label("前面的输出已省略。", 13, ui.secondary), 6);
+                ui.add(detail, ui.label("前面的输出已省略。", 13, ui.secondary), 6);
             }
             if (output.isEmpty()) {
-                ui.add(block, ui.label("运行中".equals(state) ? "还没有输出" : "没有输出", 13, ui.secondary), 6);
+                ui.add(detail, ui.label("running".equals(status) ? "还没有输出" : "没有输出", 13, ui.secondary), 6);
             } else {
-                ui.add(block, codeBlock(output, "file_change".equals(kind) || output.startsWith("diff --git ")), 8);
+                ui.add(detail, codeBlock(output, "file_change".equals(kind) || output.startsWith("diff --git ")), 8);
             }
-        }
+        };
+        Consumer<Boolean> showDetails = open -> {
+            if (open && detail.getChildCount() == 0) addDetails.run();
+            detail.setVisibility(open ? View.VISIBLE : View.GONE);
+            excerpt.setVisibility(open ? View.GONE : View.VISIBLE);
+            showDisclosure(toggle, open, "", name);
+            sticky.setExpanded(open);
+        };
+        showDetails.accept(expanded);
         String key = showingKey;
         toggle.setOnClickListener(view -> {
-            Set<String> expansions = expandedTools.computeIfAbsent(key, ignored -> new HashSet<>());
-            if (!expansions.remove(id)) expansions.add(id);
-            if (expansions.isEmpty()) expandedTools.remove(key);
-            Node old = nodes.get(id);
-            if (old == null || old.view != block) return;
-            int index = list.indexOfChild(block);
-            int top = block.getTop() - scroll.getScrollY();
-            list.removeView(block);
-            Node changed = new Node(tool(id, item, snapshot, !expanded), "", null);
-            nodes.put(id, changed);
-            list.addView(changed.view, index, block.getLayoutParams());
-            scroll.post(() -> {
-                if (nodes.get(id) == changed) scroll.scrollTo(0, changed.view.getTop() - top);
-            });
+            boolean open = toggleExpansion(expandedTools, key, id);
+            if (!open) anchorCollapse(block);
+            showDetails.accept(open);
         });
         return block;
     }
 
-    private Node approval(JSONObject item, JSONObject session, JSONObject ticket, JSONObject snapshot, String signature) {
+    private Node approval(String itemId, JSONObject item, JSONObject session, JSONObject ticket,
+                          JSONObject snapshot, String signature) {
         String id = string(item, "approval_id");
-        LinearLayout card = card(ticket == null ? ui.surface : ui.tinted);
-        ui.add(card, ui.heading(ticket == null ? "批准请求" : "需要批准", 16), 0);
+        LinearLayout card = card(ticket == null ? ui.surface : ui.warningSurface);
+        TextView heading = ui.heading(ticket == null ? "批准请求" : "需要批准", 18);
+        if (ticket != null) heading.setTextColor(ui.warning);
+        ui.add(card, heading, 0);
         String summary = first(string(item, "summary"), "Agent 请求执行一个操作");
         ui.add(card, selectable(summary, 15, ui.text), 4);
         String detail = string(item, "detail");
-        if (!detail.isEmpty()) ui.add(card, codeBlock(detail, false), 10);
+        if (!detail.isEmpty()) ui.add(card, collapsibleCode(new CodeKey(itemId, 0), detail), 10);
         boolean answerable = ticket != null && ticket.optBoolean("answerable")
                 && "answerable".equals(capability(session, "approvals"));
         if (!answerable) {
@@ -312,11 +457,15 @@ final class TranscriptView {
             return new Node(card, signature, null);
         }
         LinearLayout row = ui.row();
-        Button approve = ui.button("批准", true);
+        Button approve = ui.button("批准一次", true);
         Button reject = ui.button("拒绝", false);
-        ui.action(row, approve, 0);
-        ui.action(row, reject, 8);
-        ui.add(card, row, 10);
+        reject.setBackground(ui.touch(ui.background, 0, 12));
+        row.addView(approve, new LinearLayout.LayoutParams(0, WRAP, 1));
+        LinearLayout.LayoutParams rejection = new LinearLayout.LayoutParams(0, WRAP, 1);
+        rejection.setMarginStart(ui.dp(8));
+        row.addView(reject, rejection);
+        ui.add(card, row, 12);
+        TextView feedback = requestFeedback(card);
         String key = showingKey;
         String epoch = showingEpoch;
         approve.setOnClickListener(view -> actions.respond("approve", key, epoch, id, null));
@@ -325,19 +474,23 @@ final class TranscriptView {
             boolean enabled = actions.canRespond(key, epoch, id, false);
             ui.enable(approve, enabled);
             ui.enable(reject, enabled);
+            syncFeedback(feedback, actions.responseState(key, epoch, id));
         });
     }
 
-    private Node question(JSONObject item, JSONObject session, JSONObject ticket, JSONObject snapshot, String signature) {
+    private Node question(String itemId, JSONObject item, JSONObject session, JSONObject ticket,
+                          JSONObject snapshot, String signature) {
         String id = string(item, "approval_id");
-        LinearLayout card = card(ticket == null ? ui.surface : ui.tinted);
-        ui.add(card, ui.heading(ticket == null ? "Agent 的提问" : "Agent 在提问", 16), 0);
+        LinearLayout card = card(ticket == null ? ui.surface : ui.warningSurface);
+        TextView heading = ui.heading(ticket == null ? "Agent 的提问" : "Agent 在提问", 18);
+        if (ticket != null) heading.setTextColor(ui.warning);
+        ui.add(card, heading, 0);
         JSONArray questions = array(item, "questions");
         if (questions.length() == 0) {
             String summary = string(item, "prompt");
             String detail = string(item, "detail");
             if (!summary.isEmpty()) ui.add(card, selectable(summary, 15, ui.text), 4);
-            if (!detail.isEmpty()) ui.add(card, codeBlock(detail, false), 8);
+            if (!detail.isEmpty()) ui.add(card, collapsibleCode(new CodeKey(itemId, 0), detail), 8);
         }
         boolean answerable = ticket != null && ticket.optBoolean("answerable") && questions.length() > 0
                 && "answerable".equals(capability(session, "user_input"));
@@ -384,7 +537,27 @@ final class TranscriptView {
         LinearLayout controls = ui.row();
         ui.action(controls, submit, 0);
         ui.add(card, controls, 10);
-        return new Node(card, signature, sync);
+        TextView feedback = requestFeedback(card);
+        return new Node(card, signature, () -> {
+            sync.run();
+            syncFeedback(feedback, actions.responseState(key, epoch, id));
+        });
+    }
+
+    private TextView requestFeedback(LinearLayout card) {
+        TextView feedback = ui.label("", 13, ui.secondary);
+        feedback.setVisibility(View.GONE);
+        ui.add(card, feedback, 6);
+        return feedback;
+    }
+
+    private void syncFeedback(TextView feedback, String state) {
+        if (state.contentEquals(feedback.getText())) return;
+        // The conversation notice already announces a received command result.
+        feedback.setAccessibilityLiveRegion("正在提交…".equals(state)
+                ? View.ACCESSIBILITY_LIVE_REGION_POLITE : View.ACCESSIBILITY_LIVE_REGION_NONE);
+        feedback.setVisibility(state.isEmpty() ? View.GONE : View.VISIBLE);
+        feedback.setText(state);
     }
 
     private final class QuestionField {
@@ -497,8 +670,8 @@ final class TranscriptView {
 
     private LinearLayout card(int background) {
         LinearLayout card = ui.column();
-        card.setBackground(ui.shape(background, ui.outline, 12));
-        ui.pad(card, 12, 10, 12, 10);
+        card.setBackground(ui.shape(background, 0, 16));
+        ui.pad(card, 14, 12, 14, 12);
         return card;
     }
 
@@ -508,15 +681,158 @@ final class TranscriptView {
         return text;
     }
 
+    private View collapsibleCode(CodeKey id, String value) {
+        int previewEnd = 0;
+        for (int line = 0; line < CODE_PREVIEW_LINES; line++) {
+            previewEnd = value.indexOf('\n', previewEnd) + 1;
+            if (previewEnd == 0 || previewEnd == value.length()) return codeBlock(value, false);
+        }
+        String preview = value.substring(0, previewEnd - 1);
+        LinearLayout block = ui.column();
+        block.setBackground(ui.shape(ui.code, 0, 12));
+        block.setClipToOutline(true);
+        TextView content = codeText("");
+        HorizontalScrollView code = codeScroller(content);
+        ui.add(block, code, 0);
+        Button toggle = disclosureButton(ui.code);
+        StickyFooter sticky = addStickyFooter(block, code, toggle, 0, 4);
+
+        Consumer<Boolean> showCode = open -> {
+            content.setText(open ? value : preview);
+            showDisclosure(toggle, open, "代码", "代码块");
+            sticky.setExpanded(open);
+        };
+        String key = showingKey;
+        Set<CodeKey> openBlocks = expandedCode.get(key);
+        showCode.accept(openBlocks != null && openBlocks.contains(id));
+        toggle.setOnClickListener(view -> {
+            boolean open = toggleExpansion(expandedCode, key, id);
+            if (!open) anchorCollapse(block);
+            showCode.accept(open);
+        });
+        return block;
+    }
+
+    private static <T> boolean toggleExpansion(Map<String, Set<T>> state, String key, T id) {
+        Set<T> items = state.computeIfAbsent(key, ignored -> new HashSet<>());
+        if (items.add(id)) return true;
+        items.remove(id);
+        if (items.isEmpty()) state.remove(key);
+        return false;
+    }
+
+    private void anchorCollapse(View block) {
+        scrollRequest++;
+        pendingReveal = "";
+        int blockTop = topInScroll(block) - scroll.getPaddingTop();
+        if (scroll.getScrollY() > blockTop) scroll.scrollTo(0, blockTop);
+    }
+
+    private Button disclosureButton(int surface) {
+        Button toggle = ui.button("", false);
+        toggle.setTextSize(13);
+        int inset = ui.dp(8);
+        toggle.setBackground(new InsetDrawable(ui.touch(surface, 0, 8), 0, inset, 0, inset));
+        toggle.setPaddingRelative(ui.dp(10), ui.dp(8), ui.dp(4), ui.dp(8));
+        return toggle;
+    }
+
+    private void showDisclosure(Button toggle, boolean open, String label, String subject) {
+        String action = open ? "收起" : "展开";
+        toggle.setText(action + label);
+        toggle.setContentDescription(action + subject);
+        ui.endIcon(toggle, open ? OperatorUi.Icon.CHEVRON_UP : OperatorUi.Icon.CHEVRON_DOWN, ui.accent);
+        toggle.setCompoundDrawablePadding(ui.dp(2));
+    }
+
+    private int topInScroll(View view) {
+        int top = 0;
+        while (view != scroll) {
+            top += view.getTop();
+            view = (View) view.getParent();
+        }
+        return top;
+    }
+
+    private StickyFooter addStickyFooter(LinearLayout block, View content, Button toggle, int top, int inset) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(WRAP, WRAP);
+        params.gravity = Gravity.END;
+        params.topMargin = ui.dp(top);
+        params.bottomMargin = ui.dp(inset);
+        params.setMarginEnd(ui.dp(inset));
+        block.addView(toggle, params);
+        return new StickyFooter(content, toggle);
+    }
+
+    private void updateStickyFooters() {
+        int viewportBottom = scroll.getScrollY() + scroll.getHeight() - scroll.getPaddingBottom() - ui.dp(4);
+        for (StickyFooter sticky : stickyFooters) sticky.update(viewportBottom);
+    }
+
+    private final class StickyFooter implements View.OnAttachStateChangeListener {
+        private final View content;
+        private final Button toggle;
+        private boolean expanded;
+
+        StickyFooter(View content, Button toggle) {
+            this.content = content;
+            this.toggle = toggle;
+            // Keep the same native button above the code without covering the rest of the row.
+            toggle.setElevation(0);
+            toggle.setOutlineProvider(null);
+            toggle.setTranslationZ(1);
+            toggle.addOnAttachStateChangeListener(this);
+        }
+
+        void setExpanded(boolean open) {
+            expanded = open;
+            if (open) {
+                if (toggle.isAttachedToWindow()) stickyFooters.add(this);
+            } else {
+                stickyFooters.remove(this);
+                toggle.setTranslationY(0);
+            }
+        }
+
+        void update(int viewportBottom) {
+            int distance = viewportBottom - topInScroll(toggle) - toggle.getHeight();
+            int limit = content.getTop() - toggle.getTop();
+            toggle.setTranslationY(Math.min(0, Math.max(distance, limit)));
+        }
+
+        @Override
+        public void onViewAttachedToWindow(View view) {
+            if (expanded) stickyFooters.add(this);
+        }
+
+        @Override
+        public void onViewDetachedFromWindow(View view) {
+            stickyFooters.remove(this);
+        }
+    }
+
     private View codeBlock(String value, boolean diff) {
+        TextView content = codeText(value);
+        if (diff) content.setText(colorDiff(value));
+        HorizontalScrollView scroller = codeScroller(content);
+        scroller.setBackground(ui.shape(ui.code, 0, 12));
+        scroller.setClipToOutline(true);
+        return scroller;
+    }
+
+    private TextView codeText(String value) {
         TextView content = selectable(value, 13, ui.text);
         content.setTypeface(Typeface.MONOSPACE);
         content.setHorizontallyScrolling(true);
-        ui.pad(content, 10, 9, 10, 9);
-        if (diff) content.setText(colorDiff(value));
+        content.setLineSpacing(ui.dp(2), 1);
+        content.setHighlightColor(ui.tinted);
+        ui.pad(content, 14, 11, 14, 11);
+        return content;
+    }
+
+    private HorizontalScrollView codeScroller(TextView content) {
         HorizontalScrollView scroller = new HorizontalScrollView(ui.context);
         scroller.setFillViewport(true);
-        scroller.setBackground(ui.shape(ui.code, 0, 8));
         scroller.addView(content, new HorizontalScrollView.LayoutParams(WRAP, WRAP, Gravity.TOP));
         return scroller;
     }

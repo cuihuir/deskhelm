@@ -20,6 +20,42 @@
         ],
         "createdAt": "2026-12-02T03:04:55.048Z",
         "reason": "Codex review: line 269 styles a semantic Markdown blockquote with a neutral quote rule marking the extent of the quoted passage."
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "docs/product/android-operator-prototype.html"
+        ],
+        "createdAt": "2026-12-02T07:18:22.045Z",
+        "reason": "Reviewed the edge-to-edge Android app frame. Its header, list, conversation and composer supply their own insets; Chrome measured 16 to 24 CSS px horizontally at widths 320, 390 and 1024."
+      },
+      {
+        "rule": "overused-font",
+        "value": "roboto",
+        "files": [
+          "docs/product/android-operator-prototype.html"
+        ],
+        "createdAt": "2026-12-02T07:18:22.081Z",
+        "reason": "The Android design specifies the native Roboto face and system CJK fallback to match the installed operator app."
+      },
+      {
+        "rule": "overused-font",
+        "value": "roboto",
+        "files": [
+          "docs/product/android-conversation-preview.html"
+        ],
+        "createdAt": "2026-12-03T08:00:37.839Z",
+        "reason": "The Android conversation preview follows the native Roboto and system CJK typography specified in docs/product/android-operator-ux.md."
+      },
+      {
+        "rule": "overused-font",
+        "value": "geist",
+        "files": [
+          "docs/architecture/native-session-control.html"
+        ],
+        "createdAt": "2026-12-04T01:39:52.636Z",
+        "reason": "Agent review: diagram-design prescribes Geist for node labels in the chosen diagram template."
       }
     ]
   }

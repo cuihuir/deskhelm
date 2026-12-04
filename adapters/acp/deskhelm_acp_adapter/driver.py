@@ -8,8 +8,10 @@ only to content, which only the operator sees.
 
 from __future__ import annotations
 
+from base64 import b64encode
 from collections import deque
 from dataclasses import replace
+import json
 from pathlib import Path
 import re
 from threading import Lock, Thread
@@ -17,8 +19,9 @@ import time
 from typing import Any, Callable
 import uuid
 
+from deskhelm_host.attachments import resolve_attachment
 from deskhelm_host.driver import FactSink, SessionState
-from deskhelm_host.vendor import VendorClosed, VendorProcess
+from deskhelm_host.vendor import MAX_LINE_BYTES, VendorClosed, VendorProcess
 from deskhelm_protocol.model import MAX_DETAIL_CHARS
 from deskhelm_protocol.model import MAX_TEXT_CHARS as MAX_REPLY_CHARS
 from deskhelm_protocol import (
@@ -37,6 +40,8 @@ from deskhelm_protocol import (
 )
 
 MAX_TEXT_CHARS = 8192
+# Leave room for base64 expansion and the escaped prompt in one vendor line.
+MAX_INLINE_IMAGE_BYTES = MAX_LINE_BYTES * 3 // 8
 MAX_TITLE_CHARS = 2048
 MAX_PENDING_PERMISSIONS = 8
 MAX_DECLINED_TOOLS = 64
@@ -61,6 +66,7 @@ class AcpFlavor:
         return CapabilityMatrix(
             version=1,
             prompt_while_busy=PromptWhileBusy.REJECT,
+            prompt_attachment=True,
             interrupt=True,
             approvals=approvals,
             approval_overflow=ApprovalOverflow.DECLINE,
@@ -158,7 +164,7 @@ class AcpSession:
         cwd: Path,
         *,
         runtime_version: str,
-        adapter_version: str = "0.3.0",
+        adapter_version: str = "0.4.0",
         vendor: VendorProcess | None = None,
         clock: Callable[[], int] = lambda: int(time.time() * 1000),
     ) -> None:
@@ -177,6 +183,8 @@ class AcpSession:
         self._turn_ref: str | None = None
         self._interrupting = False
         self._echoes: deque[str] = deque(maxlen=8)
+        self._attachment_active = False
+        self._prompt_images = False
         self._pending: dict[str, OpenRequest] = {}
         self._pending_rpc: dict[str, tuple[Any, list[Any]]] = {}
         # The tool each permission request is about, and the tools refused,
@@ -224,7 +232,7 @@ class AcpSession:
     def perform(self, kind: EffectKind, payload: dict[str, Any]) -> EffectOutcome:
         try:
             if kind is EffectKind.SUBMIT:
-                return self._submit(payload["command_id"], payload["text"])
+                return self._submit(payload["command_id"], payload["text"], payload.get("attachment"))
             if kind is EffectKind.INTERRUPT:
                 return self._interrupt()
             if kind is EffectKind.RESPOND:
@@ -253,7 +261,31 @@ class AcpSession:
 
     # Effects -----------------------------------------------------------
 
-    def _submit(self, command_id: str, text: str) -> EffectOutcome:
+    def _submit(self, command_id: str, text: str, ref: str | None) -> EffectOutcome:
+        vendor_text = text
+        display = _clip(text)
+        image = None
+        if ref is not None:
+            with self._lock:
+                prompt_images = self._prompt_images
+            try:
+                attachment = resolve_attachment(ref, command_id)
+                if prompt_images and attachment.media_type.startswith("image/"):
+                    with attachment.path.open("rb") as file:
+                        data = file.read(MAX_INLINE_IMAGE_BYTES + 1)
+                    if len(data) <= MAX_INLINE_IMAGE_BYTES:
+                        image = {"type": "image", "mimeType": attachment.media_type, "data": b64encode(data).decode("ascii")}
+            except (OSError, ValueError):
+                return EffectOutcome.UNDELIVERED
+            label = f"📎 {attachment.name}"
+            display = "\n\n".join(filter(None, (_clip(text, MAX_TEXT_CHARS - len(label) - 2), label)))
+            if image is None:
+                note = f"Attached file: {json.dumps(str(attachment.path), ensure_ascii=False)}"
+                vendor_text = "\n\n".join(filter(None, (text, note)))
+        prompt = [{"type": "text", "text": vendor_text}] if vendor_text else []
+        if image is not None:
+            prompt.append(image)
+
         # Record the turn before writing, so a fast reply finds it. The write
         # happens without the lock because a stalled vendor would block it.
         with self._lock:
@@ -264,12 +296,13 @@ class AcpSession:
             prompt_id = self._next_id
             self._next_id += 1
             self._prompt_id, self._turn_ref = prompt_id, command_id
-            self._echoes.append(text)
+            self._echoes.append(_clip(vendor_text))
+            self._attachment_active = ref is not None
             self._assistant_ref, self._delta, self._assistant_text = "", "", ""
             self._emit(
                 FactKind.MESSAGE,
                 {"message_ref": command_id, "role": "user", "phase": "complete", "command_id": command_id},
-                {"text": _clip(text)},
+                {"text": display},
             )
             self._emit(FactKind.TURN_STARTED, {"turn_ref": command_id, "command_id": command_id})
         try:
@@ -278,7 +311,7 @@ class AcpSession:
                     "jsonrpc": "2.0",
                     "id": prompt_id,
                     "method": "session/prompt",
-                    "params": {"sessionId": self._vendor_session, "prompt": [{"type": "text", "text": text}]},
+                    "params": {"sessionId": self._vendor_session, "prompt": prompt},
                 }
             )
         except VendorClosed:
@@ -369,8 +402,11 @@ class AcpSession:
     def _initialized(self, value: dict[str, Any]) -> None:
         result = value.get("result")
         if isinstance(result, dict):
+            capabilities = result.get("agentCapabilities")
+            prompt = capabilities.get("promptCapabilities") if isinstance(capabilities, dict) else None
+            self._prompt_images = isinstance(prompt, dict) and prompt.get("image") is True
             names: list[str] = []
-            _flatten(result.get("agentCapabilities"), "", names)
+            _flatten(capabilities, "", names)
             self._catalog["agent_capabilities"] = names
 
     def _session_created(self, value: dict[str, Any]) -> None:
@@ -419,7 +455,9 @@ class AcpSession:
             text = content_text(update.get("content"))
             if text in self._echoes:
                 self._echoes.remove(text)
-            elif text:
+            elif text and not self._attachment_active:
+                # The owned ACP session has no other source of user prompts.
+                # An attachment echo can arrive in chunks containing its path.
                 self._emit(FactKind.MESSAGE, {"message_ref": uuid.uuid4().hex, "role": "user", "phase": "complete"}, {"text": text})
         elif kind == "tool_call":
             # Text after a tool call is a new reply, shown after the tool.
@@ -526,6 +564,7 @@ class AcpSession:
             meta = {**meta, "turn_ref": self._turn_ref}
         self._emit(FactKind.TURN_TERMINAL, meta)
         self._turn_ref, self._prompt_id, self._interrupting = None, None, False
+        self._attachment_active = False
         self._tools.clear()
         self._tool_output.clear()
         self._tool_done.clear()

@@ -10,13 +10,16 @@ import tempfile
 from threading import Event, Thread
 import unittest
 from unittest import mock
+from uuid import UUID
 
 from deskhelm_codex_adapter import ProxiedApprovalRequest
+from deskhelm_codex_adapter.controls import ControlUndelivered
 from deskhelm_codex_adapter.driver import CodexSession
-from deskhelm_codex_adapter.host import codex_sockets, run_codex_host, tui_command
+from deskhelm_codex_adapter.host import accepts_remote_tui_options, codex_sockets, run_codex_host, tui_command
+from deskhelm_codex_adapter.tui_permissions import CodexLaunchPermissions
 from deskhelm_core.server import BridgeServer
 from deskhelm_host import BridgeLink
-from deskhelm_protocol import EffectKind, EffectOutcome, SessionKey
+from deskhelm_protocol import ApprovalSupport, EffectKind, EffectOutcome, FactKind, ResolvedBy, SessionKey
 from tests.helpers.v2 import command, operator, session_view
 
 
@@ -37,6 +40,19 @@ class CodexHostTests(unittest.TestCase):
             with self.subTest(sandbox=sandbox, yolo=yolo):
                 command = tui_command("codex", proxy, sandbox=sandbox, yolo=yolo, version="codex-cli 0.172.0")
                 self.assertEqual(command, ["codex", "--remote", f"unix://{proxy}"])
+
+    def test_startup_resume_passes_only_the_native_thread_uuid(self) -> None:
+        proxy = Path("/run/user/1000/deskhelm/codex-abc-tui.sock")
+        thread_id = UUID("018f0000-0000-7000-8000-000000000001")
+        for version in ("codex-cli 0.172.0", "codex-cli 0.173.0", "codex-cli 1.0.0-rc.1", "development build"):
+            with self.subTest(version=version):
+                command = tui_command("codex", proxy, sandbox="workspace-write", yolo=False,
+                                      version=version, resume_thread_id=thread_id)
+                self.assertEqual(command, ["codex", "--remote", f"unix://{proxy}", "resume", str(thread_id)])
+        legacy = tui_command("codex", proxy, sandbox="read-only", yolo=False,
+                             version="codex-cli 0.166.0", resume_thread_id=thread_id)
+        self.assertEqual(legacy[3:], ["--sandbox", "read-only", "--ask-for-approval", "on-request",
+                                      "resume", str(thread_id)])
 
     def test_sockets_are_per_directory_and_apart_from_the_bridge(self) -> None:
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": directory}):
@@ -61,6 +77,168 @@ class CodexHostTests(unittest.TestCase):
 
         self.assertEqual(code, 2)
         self.assertIn("interactive terminal", stderr.getvalue())
+
+    def test_shell_launch_execs_vendor_directly_when_native_channel_is_unavailable(self) -> None:
+        thread_id = UUID("018f0000-0000-7000-8000-000000000001")
+        host = "deskhelm_codex_adapter.host"
+        for options_supported, resume, environment, yolo, native_args in (
+            (False, None, {}, False, None),
+            (True, thread_id, {}, False, None),
+            (False, None, {}, True, None),
+            (True, None, {"OPENAI_IDENTITY_TOKEN_SOURCE": ""}, True,
+             ("--dangerously-bypass-approvals-and-sandbox",)),
+            (False, None, {}, False, ("resume", "--last", "--model", "fixture")),
+        ):
+            with (
+                self.subTest(options_supported=options_supported, resume=resume, environment=environment, yolo=yolo),
+                mock.patch.dict(os.environ, environment, clear=True),
+                mock.patch(f"{host}._interactive_terminal", return_value=True),
+                mock.patch(f"{host}.detect_codex_version", return_value="codex-cli 0.173.0"),
+                mock.patch(f"{host}.accepts_remote_tui_options", return_value=options_supported) as probe,
+                mock.patch(f"{host}.os.execvp", side_effect=SystemExit(7)) as execute,
+                mock.patch(f"{host}.subprocess.Popen") as launch,
+            ):
+                with self.assertRaises(SystemExit):
+                    run_codex_host(
+                        cwd=Path.cwd(), session=SessionKey("codex", "local-1", "demo"),
+                        digest="0123456789ab", socket_path=Path("/tmp/deskhelm-unused.sock"),
+                        client_id="test", codex="/usr/bin/codex", resume_thread_id=resume, native_launch=True,
+                        yolo=yolo, native_args=native_args,
+                    )
+                arguments = ([] if resume is None else ["resume", str(resume)]) if native_args is None else list(native_args)
+                if yolo and native_args is None:
+                    arguments.append("--yolo")
+                execute.assert_called_once_with("/usr/bin/codex", ["/usr/bin/codex", *arguments])
+                launch.assert_not_called()
+                self.assertEqual(probe.called, resume is None and not environment)
+
+    def test_shell_integration_checks_the_interface_across_version_labels(self) -> None:
+        for version in ("codex-cli 0.172.0", "codex-cli 0.174.0", "codex-cli 1.0.0-rc.1",
+                        "development build", "unknown"):
+            with self.subTest(version=version):
+                self._assert_native_shell_launch(("resume", "--last"), resume=True, version=version)
+
+    def test_remote_tui_option_probe_only_asks_the_cli_for_help(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            codex = Path(directory) / "codex"
+            codex.write_text('#!/bin/sh\n[ "$*" = "--remote unix:///dev/null --cd . --help" ]\n')
+            codex.chmod(0o700)
+            self.assertTrue(accepts_remote_tui_options(str(codex), "--cd", "."))
+            codex.write_text("#!/bin/sh\nexit 2\n")
+            self.assertFalse(accepts_remote_tui_options(str(codex)))
+
+    def test_unavailable_app_server_returns_original_arguments_before_the_tui_starts(self) -> None:
+        host = "deskhelm_codex_adapter.host"
+        args = ("resume", "--last", "--model", "sample")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            codex = root / "codex"
+            codex.write_text(
+                '#!/bin/sh\ncase "$1" in\n--version) exit 1;;\n--remote) exit 0;;\n*) exit 2;;\nesac\n'
+            )
+            codex.chmod(0o700)
+            sockets = root / "app.sock", root / "tui.sock"
+            with (
+                mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": directory}, clear=True),
+                mock.patch(f"{host}._interactive_terminal", return_value=True),
+                mock.patch(f"{host}.termios.tcgetattr", return_value=[]),
+                mock.patch(f"{host}._restore_terminal") as restore,
+                mock.patch(f"{host}.codex_sockets", return_value=sockets),
+                mock.patch(f"{host}._exec_native_codex", return_value=17) as execute,
+                mock.patch.object(sys, "stderr", io.StringIO()),
+            ):
+                code = run_codex_host(cwd=root, session=SessionKey("codex", "local", "sample"),
+                                      digest="test", socket_path=root / "bridge.sock", client_id="test",
+                                      codex=str(codex), native_args=args, native_resume=True, native_launch=True)
+            self.assertEqual(code, 17)
+            execute.assert_called_once_with(str(codex), args)
+            restore.assert_called_once_with([])
+            self.assertFalse(any(path.exists() for path in sockets))
+
+    def test_exited_tui_is_not_launched_again(self) -> None:
+        self._assert_native_shell_launch(("-m", "fixture"), exit_code=2)
+
+    def test_shell_launch_uses_the_guarded_workspace_on_the_native_terminal(self) -> None:
+        for args, yolo, resume in (
+            ((), False, False), (("--yolo",), True, False),
+            (("-m", "fixture"), False, False),
+            (("-m", "fixture", "--yolo"), True, False),
+            (("resume",), False, True), (("resume", "--last"), False, True),
+            (("resume", "--all", "-m", "fixture"), False, True),
+            (("--model", "fixture", "resume", "018f0000-0000-7000-8000-000000000001"), False, True),
+        ):
+            with self.subTest(args=args):
+                self._assert_native_shell_launch(args, yolo=yolo, resume=resume)
+
+    def test_cross_workspace_startup_resumes_the_selected_uuid_after_cleaning_up(self) -> None:
+        thread_id = UUID("018f0000-0000-7000-8000-000000000001")
+        self._assert_native_shell_launch(("resume", "--all", "-m", "fixture"), resume=True, fallback=thread_id)
+
+    def _assert_native_shell_launch(
+        self, args: tuple[str, ...], *, yolo: bool = False, resume: bool = False, fallback: UUID | None = None,
+        version: str = "codex-cli 0.173.0", exit_code: int = 0,
+    ) -> None:
+        host = "deskhelm_codex_adapter.host"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cwd = root / "workspace"
+            app_socket, proxy_socket = root / "app.sock", root / "tui.sock"
+            app_server, terminal = mock.Mock(), mock.Mock()
+            terminal.poll.return_value = None if fallback is not None else exit_code
+            callbacks = object()
+
+            def launch_processes():
+                yield app_server
+                driver.call_args.kwargs["native_tui_factory"](callbacks)
+                if fallback is not None:
+                    proxy.call_args.kwargs["fallback_startup_resume"](fallback)
+                yield terminal
+
+            def check_fallback(executable, arguments):
+                self.assertEqual(executable, "/usr/bin/codex")
+                self.assertEqual(arguments, ["resume", str(fallback), "--model", "fixture"])
+                self.assertEqual(stop.call_args_list, [mock.call(terminal, group=False), mock.call(app_server, group=True)])
+                restore.assert_called_once_with([])
+                return 7
+
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch(f"{host}._interactive_terminal", return_value=True),
+                mock.patch(f"{host}.detect_codex_version", return_value=version),
+                mock.patch(f"{host}.accepts_remote_tui_options", return_value=True),
+                mock.patch(f"{host}.runtime_directory", return_value=root),
+                mock.patch(f"{host}.codex_sockets", return_value=(app_socket, proxy_socket)) as sockets,
+                mock.patch(f"{host}._wait_for_socket"),
+                mock.patch(f"{host}._stop") as stop,
+                mock.patch(f"{host}.termios.tcgetattr", return_value=[]),
+                mock.patch(f"{host}._restore_terminal") as restore,
+                mock.patch(f"{host}.CodexSession") as driver,
+                mock.patch(f"{host}.CodexTuiProxy") as proxy,
+                mock.patch(f"{host}.BridgeLink"),
+                mock.patch(f"{host}.subprocess.Popen", side_effect=launch_processes()) as launch,
+                mock.patch(f"{host}._exec_native_codex", side_effect=check_fallback) as execute,
+            ):
+                status = run_codex_host(
+                    cwd=cwd, session=SessionKey("codex", "local-1", "workspace"),
+                    digest="directory-digest", socket_path=root / "bridge.sock",
+                    client_id="test", codex="/usr/bin/codex", native_launch=True, yolo=yolo,
+                    native_args=args, native_resume=resume, native_model="fixture" if "fixture" in args else None,
+                )
+                self.assertEqual(status, 7 if fallback is not None else exit_code)
+                self.assertEqual(execute.call_count, int(fallback is not None))
+                self.assertNotEqual(sockets.call_args.args[0], "directory-digest")
+                expected_args = args if not yolo else (("--model", "fixture") if "fixture" in args else ())
+                launch.assert_called_with(
+                    ["/usr/bin/codex", "--remote", f"unix://{proxy_socket}", "--cd", str(cwd), *expected_args],
+                    cwd=cwd,
+                )
+                permissions = CodexLaunchPermissions(cwd, "danger-full-access", native_defaults=True) if yolo else None
+                proxy.assert_called_once_with(
+                    proxy_socket, app_socket, launch_permissions=permissions,
+                    native_callbacks=callbacks, native_workspace=cwd,
+                    fallback_startup_resume=mock.ANY if resume else None,
+                )
+                self.assertIs(driver.call_args.kwargs["approvals"], ApprovalSupport.NONE if yolo else ApprovalSupport.ANSWERABLE)
 
 
 class _ScriptedAppServer:
@@ -116,6 +294,137 @@ class _ScriptedProxy:
             token, token, "item/commandExecution/requestApproval",
             {"threadId": thread, "turnId": "manual-turn", "itemId": "tool", "command": "pwd"},
         ))
+
+
+class CodexNativeChannelBindingTests(unittest.TestCase):
+    def setUp(self):
+        self.proxy = _ScriptedProxy()
+        self.bindings = []
+        self.facts = []
+        self.sent = []
+        self.cwd = Path("/work/demo")
+
+        def create_proxy(callbacks):
+            self.callbacks = callbacks
+            return self.proxy
+
+        self.driver = CodexSession(
+            SessionKey("codex", "local", "demo"), socket_path=Path("/tmp/deskhelm-native-test.sock"),
+            runtime_version="codex-cli 0.173.0", bind=self.bindings.append, refresh_catalog=False,
+            native_tui_factory=create_proxy, native_cwd=self.cwd,
+            transport_factory=lambda: self.fail("native TUI must not open an independent RPC transport"),
+        )
+        self.driver.start(lambda kind, meta=None, content=None: self.facts.append((kind, meta, content)))
+        self.addCleanup(self.driver.close)
+        self.sender = mock.Mock(send_message=self.sent.append)
+
+    def _select(self, thread_id, cwd=None, status="idle", **settings):
+        self.callbacks.select({**settings, "thread": {
+            "id": thread_id, "cwd": str(cwd or self.cwd), "ephemeral": False,
+            "threadSource": "user", "canAcceptDirectInput": True, "status": {"type": status},
+        }})
+        return self.bindings[-1] if self.bindings else None
+
+    def _submit(self, key, command_id):
+        return self.driver.perform_bound(key, EffectKind.SUBMIT, {"command_id": command_id, "text": "hello"})
+
+    def test_native_selection_is_passive_and_rejects_previous_lease(self):
+        self.callbacks.flush(self.sender)
+        self.assertEqual(self.sent, [])
+        self.assertIsNone(self._select("other-workspace", Path("/work/other")))
+        first = self._select("a")
+        self.assertIsInstance(first, SessionKey)
+        self.callbacks.flush(self.sender)
+        self.assertEqual(self.sent, [])
+        queued = self._submit(first, "old")
+        self.assertIsInstance(queued, Future)
+
+        self.callbacks.select(None)
+        self.assertTrue(queued.cancelled())
+        second = self._select("a")
+        self.assertIsInstance(second, SessionKey)
+        self.assertNotEqual(first, second)
+        self.assertIs(self._submit(first, "old-lease"), EffectOutcome.UNDELIVERED)
+        self.callbacks.flush(self.sender)
+        self.assertEqual(self.sent, [])
+
+    def test_native_catalog_reports_selection_and_matching_model_updates(self):
+        adapter = self.driver._adapter
+
+        def respond(method, params, *, epoch):
+            if method == "thread/read":
+                return {"thread": {"id": params["threadId"], "cwd": str(self.cwd)}}
+            return {"data": []}
+
+        def settings():
+            key = self.driver._key
+            catalog = adapter.session_catalog(key.agent_id, key.session_id, key.project_id)
+            self.assertTrue(catalog["available"])
+            return catalog["model"], catalog["reasoning_effort"]
+
+        def update(thread_id, model, effort):
+            self.callbacks.receive({"method": "thread/settings/updated", "params": {
+                "threadId": thread_id, "threadSettings": {"model": model, "effort": effort},
+            }})
+
+        with mock.patch.object(adapter, "_call_app_server", side_effect=respond):
+            first = self._select("a", model="gpt-6-luna", reasoningEffort="low")
+            self.assertEqual(settings(), ("gpt-6-luna", "low"))
+            update("other-thread", "gpt-6.1-sol", "high")
+            self.assertEqual(settings(), ("gpt-6-luna", "low"))
+            update("a", "gpt-6.1-sol", "medium")
+            self.assertEqual(settings(), ("gpt-6.1-sol", "medium"))
+            update("a", "gpt-6.1-sol", None)
+            self.assertEqual(settings(), ("gpt-6.1-sol", ""))
+
+            self.callbacks.select(None)
+            self.assertNotEqual(self._select("a"), first)
+            self.assertEqual(settings(), ("", ""))
+            self.assertEqual(self.sent, [])
+
+    def test_resumed_active_turn_waits_for_vendor_turn_id(self):
+        key = self._select("a", status="active")
+        self.assertIs(self._submit(key, "too-early"), EffectOutcome.UNDELIVERED)
+        self.callbacks.flush(self.sender)
+        self.assertEqual(self.sent, [])
+
+        self.callbacks.receive({"method": "turn/started", "params": {
+            "threadId": "a", "turn": {"id": "existing"},
+        }})
+        pending = self._submit(key, "steer")
+        self.callbacks.flush(self.sender)
+        self.assertIs(pending.result(), EffectOutcome.ACCEPTED)
+        self.assertEqual(self.sent[0]["method"], "turn/steer")
+        self.assertEqual(self.sent[0]["params"]["expectedTurnId"], "existing")
+
+    def test_channel_rejection_is_undelivered_and_keeps_binding(self):
+        key = self._select("a")
+        pending = self._submit(key, "first")
+        self.callbacks.flush(mock.Mock(send_message=mock.Mock(side_effect=ControlUndelivered)))
+        self.assertIs(pending.result(), EffectOutcome.UNDELIVERED)
+        next_prompt = self._submit(key, "second")
+        self.callbacks.flush(self.sender)
+        self.assertIs(next_prompt.result(), EffectOutcome.ACCEPTED)
+        self.assertEqual(self.sent[0]["params"]["clientUserMessageId"], "deskhelm-second")
+
+    def test_operator_echo_is_correlated_by_id_when_keyboard_text_matches(self):
+        key = self._select("a")
+        pending = self._submit(key, "operator-prompt")
+        self.callbacks.flush(self.sender)
+        self.assertIs(pending.result(), EffectOutcome.ACCEPTED)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0]["method"], "turn/start")
+        client_id = self.sent[0]["params"]["clientUserMessageId"]
+        self.assertEqual(self.sent[0]["params"]["threadId"], "a")
+
+        for item_id, echoed_client in (("native-message", "native-client"), ("operator-echo", client_id)):
+            self.callbacks.receive({"method": "item/completed", "params": {
+                "threadId": "a", "item": {"type": "userMessage", "id": item_id, "clientId": echoed_client,
+                                         "content": [{"type": "text", "text": "hello"}]},
+            }})
+        messages = [(meta, content) for kind, meta, content in self.facts if kind is FactKind.MESSAGE]
+        self.assertEqual([content["text"] for _, content in messages], ["hello", "hello"])
+        self.assertEqual([meta.get("command_id") for meta, _ in messages], ["operator-prompt", None])
 
 
 class CodexBindingTests(unittest.TestCase):
@@ -262,6 +571,35 @@ class CodexBindingTests(unittest.TestCase):
         second = self._confirm(self.app, "thread-a")
         self.assertTrue(second.session_id.startswith("phone-"))
         self.assertNotEqual(first, second)
+
+    def test_proxy_expiry_preserves_codex_waiting_status_without_a_native_resolution(self):
+        first = self._confirm(self.app, "thread-a")
+        peer = self._peer(("console", "interaction"))
+        self.app.incoming.put({"method": "turn/started", "params": {
+            "threadId": "thread-a", "turn": {"id": "manual-turn"},
+        }})
+        self.proxy.approval("thread-a")
+        ticket = self._view(peer, first, approval=True)["approvals"][0]
+
+        def status(active):
+            self.app.incoming.put({"method": "thread/status/changed", "params": {
+                "threadId": "thread-a", "status": {"type": "active", "activeFlags": ["waitingOnApproval"] if active else []},
+            }})
+            return peer.next("interaction", where=lambda frame: frame["event"]["kind"] == "attention")["event"]
+
+        self.assertTrue(status(True)["payload"]["active"])
+        self.proxy.resolve("approval", ResolvedBy.EXPIRED)
+
+        resolved = peer.next("interaction", where=lambda frame: frame["event"]["kind"] == "approval_resolved")["event"]
+        self.assertEqual(resolved["payload"], {"request_id": ticket["approval_id"], "by": "expired"})
+        def current(frame):
+            view = session_view(frame, first)
+            return view is not None and not view["approvals"] and view["activity"] == "waiting_approval"
+        peer.next("delta", where=current)
+        self.assertTrue(self.proxy.decisions.empty())
+
+        self.assertFalse(status(False)["payload"]["active"])
+        peer.next("delta", where=lambda frame: (view := session_view(frame, first)) and view["activity"] == "working")
 
     def test_cutover_drops_queued_prompt_and_approval_and_each_selection_gets_a_new_key(self):
         first = self._confirm(self.app, "thread-a")

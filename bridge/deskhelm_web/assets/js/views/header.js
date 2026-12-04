@@ -1,7 +1,7 @@
 // The top bar of the selected session, and the banner for connection trouble.
 
 import { h, icon } from "../dom.js";
-import { NOTICE_TEXT, activityDetail, activityTone } from "../text.js";
+import { NOTICE_TEXT, activityDetail, activityTone, presenceOnly } from "../text.js";
 import { avatar } from "./sidebar.js";
 
 export function runtimeLine(session) {
@@ -32,10 +32,13 @@ export function mountHeader(store, root, banner, actions) {
   function render() {
     const session = store.selected();
     const { state } = store;
+    const observed = presenceOnly(session);
     badge.hidden = !session;
     badge.replaceChildren(session ? avatar(session) : "");
     title.textContent = session ? session.label : "DeskHelm";
-    subtitle.textContent = session ? [session.project_id, runtimeLine(session)].filter(Boolean).join(" · ") : "本地 Agent 控制台";
+    subtitle.textContent = session
+      ? [session.project_id, runtimeLine(session), observed ? session.session_id.slice(-8) : ""].filter(Boolean).join(" · ")
+      : "本地 Agent 控制台";
     pill.hidden = !session;
     if (session) {
       pill.className = `pill tone-${activityTone(session)}`;
@@ -43,7 +46,7 @@ export function mountHeader(store, root, banner, actions) {
       if (state.connected && state.stream === "open") pill.prepend(h("span", { class: "dot" }));
     }
     const focused = Boolean(session) && state.focus === session.key;
-    focus.hidden = !session;
+    focus.hidden = !session || observed;
     focus.disabled = focused || !store.canControl(session);
     focus.classList.toggle("is-on", focused);
     focusLabel.textContent = focused ? "语音已聚焦" : "语音聚焦";

@@ -12,7 +12,7 @@ TESTS = Path(__file__).resolve().parent
 if str(TESTS) not in sys.path:
     sys.path.insert(0, str(TESTS))
 
-from deskhelm_client import BridgeClient  # noqa: E402
+from deskhelm_client import BridgeClient, ConsoleState  # noqa: E402
 from deskhelm_core.server import BridgeServer  # noqa: E402
 from deskhelm_dashboard import Dashboard, run_dashboard  # noqa: E402
 from deskhelm_dashboard.app import item_line  # noqa: E402
@@ -96,6 +96,26 @@ class DashboardTests(unittest.TestCase):
 
         self.assertTrue(any(line.startswith(">*") and "空闲" in line for line in screen))
         self.assertEqual(self.dashboard.state.notice, "已聚焦这个会话")
+
+    def test_discovered_sessions_are_distinct_and_accept_no_controls(self) -> None:
+        first = SessionKey("grok", "native-01111111-1111-7111-8111-111111111111", "demo")
+        second = SessionKey("grok", "native-01111111-1111-7111-8111-222222222222", "demo")
+        discovered = {"activity": "observed", "lifecycle": "active"}
+        console = ConsoleState(sessions={first: discovered, second: discovered})
+        client = mock.Mock(connected=True)
+        client.console.return_value = console
+        dashboard = Dashboard(client)
+
+        lines = dashboard.render()
+        native_rows = [line for line in lines if "已发现 · 仅查看" in line]
+        self.assertTrue(native_rows[0].endswith("11111111"))
+        self.assertTrue(native_rows[1].endswith("22222222"))
+        self.assertIn("请在原生终端查看对话或继续操作。", "\n".join(lines))
+        self.assertNotIn("最近活动", "\n".join(lines))
+        self.assertNotIn("聚焦", lines[0])
+        for key in (b"f", b"i", b"a", b"r"):
+            self.assertTrue(dashboard.handle_key(key))
+        client.command.assert_not_called()
 
     def test_recent_activity_shows_items_not_stream_fragments(self) -> None:
         for phase, piece in (("delta", "Hel"), ("delta", "lo"), ("complete", "Hello.")):

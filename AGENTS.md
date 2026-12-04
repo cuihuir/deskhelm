@@ -44,9 +44,10 @@ capability is valuable. Do not split simple work for appearance or assign
 duplicate work to multiple agents. The primary agent owns integration, conflict
 resolution, validation, and final delivery.
 
-When a test or validation task is delegated to a subagent, use a Luna model for
-that subagent. This does not require delegating tests that the primary agent can
-run directly.
+For live Codex agent tests from the Web or Android operator, select
+`gpt-6-luna` for the vendor test session and verify the model used by the
+turn. This applies to the test session only. Select development and
+validation workers according to the task and the user's instructions.
 
 ## 6. Keep Changes Focused
 
@@ -108,8 +109,13 @@ ignored or external storage; never add them to the Bridge package.
 
 ## Project Identity and Scope
 
-DeskHelm is a local-first control surface for coding agents. The GitHub
-repository and product name are `DeskHelm` / `deskhelm`. DeskHelm 0.1.0
+DeskHelm lets developers start in a native coding-agent terminal and
+continue the same session from Android or Web. The vendor owns durable
+history and native resume. Treat presence discovery, live control and
+native resume as independently verified capabilities for each vendor.
+See the [product direction](docs/product/README.md) and
+[cross-device architecture](docs/architecture/native-session-control.md).
+The GitHub repository and product name are `DeskHelm` / `deskhelm`. DeskHelm 0.1.0
 removed the pre-release `agent-io` names (ADR 0003, ADR 0043); do not
 reintroduce them.
 
@@ -119,7 +125,8 @@ The project is a monorepo with these responsibility boundaries:
 Agent runtimes
   -> drivers in adapters/, each inside one session host process
   -> Bridge: session facts, focus, routing, receipts, and approvals
-     -> surfaces: web page, dashboard, and the voice host
+     -> shared HTTP projection: desktop Web and native Android
+     -> local clients: dashboard and the voice host
      -> Physical Surface (future): HID, controls, RGB, displays, and transport
 ```
 
@@ -149,8 +156,8 @@ permissions and stop cyclic delegation within the same task.
   client runtime and transcript fold), `deskhelm_web`, `deskhelm_dashboard`,
   `deskhelm_voice_host`, and `deskhelm_cli` (the `deskhelm` command).
 - `adapters/`: drivers for `codex/` (app-server adapter, TUI proxy, and Codex
-  host), `claude/` (Claude Code stream-json), and `acp/` (generic ACP with the
-  Grok flavor).
+  host), `claude/` (Claude Code foreground mod and stream-json), and `acp/`
+  (generic ACP with the Grok flavor).
 - `android/`: the installed native Android operator. It consumes the same
   HTTP session projection as the desktop Web surface (ADR 0048).
 - `voice/`: the provider-neutral Voice Gateway library `deskhelm_voice`, its
@@ -175,7 +182,8 @@ outside Git.
 
 ADR 0043 defines the architecture, `protocol/deskhelm-v2.md` the wire
 contract, and the component READMEs the details. ADR 0047 defines phase 5 Codex thread bindings.
-Public relay transport and hardware decisions remain open.
+ADR 0050 defines public Android access through a dedicated OpenSSH forward.
+Hardware transport decisions remain open.
 
 ### Bridge and Protocol
 
@@ -332,16 +340,42 @@ Public relay transport and hardware decisions remain open.
 
 ### Claude and Grok
 
-- `deskhelm agent claude|grok` runs that vendor in the current directory as
-  one session host; prompts stay on the vendor's stdin. Agents DeskHelm did
-  not start stay off the page.
-- Claude runs `-p` with `--permission-prompt-tool stdio`, so a tool that needs
-  permission arrives as `can_use_tool`; without it Claude Code 2.1.312 denies
-  such tools silently. The driver declines `AskUserQuestion` at once because
+- Bare `deskhelm agent claude` in a foreground Linux terminal starts or
+  reuses the Bridge and opens the native TUI there. Noninteractive Claude,
+  explicit UUID handoffs and operator-launched stream-json hosts use the
+  vendor's stdin. `deskhelm agent grok` uses its ACP host. Independently
+  verified terminals have separate read-only presence leases.
+- The Claude foreground route loads a mod for one supported interactive
+  invocation. Require an authenticated private Unix exchange from the actual
+  foreground process and vendor confirmation of its selected UUID and
+  workspace before opening a writable lease. Allocate a fresh key for each
+  selection, preserve a surviving key across a Bridge-only restart, and
+  leave unbound verified terminals discoverable. Send idle-session text
+  once with `$.prompt.submit({ text, asUser: true })` and correlate its vendor
+  echo by origin. Keep slash commands, interactive questions, attachments,
+  model configuration and interrupt in the native terminal for this route.
+  Offer one-time decisions only for a matching native `PermissionRequest`
+  from the current main turn. Claude arbitrates with the terminal. Close the
+  Bridge card on native resolution and keep uncertain delivery explicit.
+  Observe and reconnect without submitting a turn. [ADR 0057](docs/decisions/0057-claude-native-terminal-bridge.md)
+- Respect the native UUID writer reservation when a shell-routed launch
+  explicitly selects an existing session. Before remote prompts and approval
+  decisions, a verified second live Claude writer for that UUID fences the
+  current binding. Keep native processes running and show the operator how
+  to recover. Opening a saved UUID is a new process with its own live view.
+- The Claude stream-json route runs `-p` with `--permission-prompt-tool stdio`
+  so permission requests arrive as `can_use_tool`. Claude Code 2.1.312
+  silently denies those requests when the option is absent. The driver
+  declines `AskUserQuestion` at once because
   the session takes no input. Claude Code 2.1.312 sends `system/init` only
   with the first prompt, so the driver sends the SDK `initialize` request at
-  start and is ready when Claude answers it; the answer names the account
-  and is never published.
+  start. New sessions can become ready from that response, whose account
+  fields stay private. For `deskhelm agent claude resume <UUID>`, require
+  both successful initialization and vendor confirmation of the requested
+  resume before publishing a writable lease. Each managed launch has a fresh
+  Bridge key. Refuse an active writer or unverifiable inventory, and never
+  probe a saved conversation by sending a prompt. The native terminal and
+  stream-json take turns writing the same UUID. [ADR 0056](docs/decisions/0056-claude-native-session-handoff.md)
 - Grok approvals select only the option whose ACP kind is `allow_once` or
   `reject_once`. Without one, the decision is undelivered and the request
   stays pending; never fall back to `allow_always` or `reject_always`. A tool
@@ -359,6 +393,16 @@ Public relay transport and hardware decisions remain open.
   breakpoints; Android acceptance runs the installed APK. See the
   [surface design proposal](docs/architecture/mobile-native-sessions.md)
   for planned entry points and acceptance criteria.
+- Rich replies stay on the operator surface. Render the supported Markdown
+  subset with DOM nodes or native Android views. An external image requires
+  an explicit tap on a completed reply. The client fetches it separately
+  from its authenticated DeskHelm connection. Previewing a reply never asks
+  the Bridge or vendor to fetch an image.
+- An explicit operator upload (ADR 0053) is staged privately on the
+  workstation by the authenticated HTTP listener. The Bridge validates the
+  operator tier, attachment scope and host capability, and routes only the
+  reference. The host resolves it for one native submit. A surface offers
+  uploads only when the HTTP projection and the host both support them.
 - Surfaces share `bridge/deskhelm_client`: one connection per process, the
   console resumed from its cursor on the same Bridge instance and reset on a
   new one, replayed interaction handed over once, commands never retried, and
@@ -492,6 +536,11 @@ placeholder task runner without an ADR.
 
 Setup:
 
+- `bash install.sh` installs the current source checkout for one Linux user.
+  Render the release copy with `uv run --no-project python
+  tools/release-installer.py TAG`; it reads the tagged template and embeds
+  its source commit. Ship the signed Android app as `DeskHelm.apk`.
+  See [the release procedure](docs/software/releases.md).
 - `uv sync --extra ptt --locked`: synchronize the root environment with the
   optional `evdev` listener. Resynchronize after pulling so the editable
   install sees new packages.
@@ -511,9 +560,46 @@ Setup:
 Run these from the Agent project directory; every Bridge command takes
 `--socket` to name another Bridge:
 
-- `deskhelm codex --check [--voice [--default-source]]`: find Codex and, with
-  `--voice`, check the voice models, PipeWire selection, and right-Alt key
-  without opening audio or loading weights.
+- Bare `deskhelm` starts or reuses the default Bridge and one background
+  Linux native discovery process. `deskhelm stop` stops only discovery.
+  ADR 0052 defines read-only presence leases and capacity. The adapters
+  probe vendor-owned sessions or verified foreground native Codex TUIs and project display names without
+  submitting turns or changing vendor settings. Web and Android group these
+  sessions behind a collapsed disclosure. Opening a presence row explains
+  the launch requirement and preserves the selected conversation and draft.
+  Test with
+  `tests.test_native_presence`, `tests.test_codex_discovery`,
+  `tests.test_claude_discovery` and `tests.test_grok_discovery`.
+
+- `deskhelm shell-init --install zsh|bash` enables interactive Codex and
+  Claude in new shells. For Codex it supports
+  `-m/--model`, explicit `--yolo` (or its long spelling) and startup
+  `resume` in new shells (ADR 0054). Record tested Codex CLI versions as
+  evidence. Route by the remote TUI interface and confirmed session, without
+  a version allowlist. Preserve native argv on a pre-TUI fallback.
+  `eval "$(deskhelm shell-init)"` enables it for one shell. Route only with
+  a live discovery service and Bridge. Let the native CLI resolve the resume
+  picker, `--last` or an explicit target. Bind the confirmed thread in its
+  original workspace. At startup, hand a selection from another project to
+  native Codex before forwarding the resume. Pass initial prompts and unsupported
+  arguments directly to the installed executable. Keep shell-routed terminals independent in
+  the same directory, with one upstream TUI connection, vendor permissions,
+  native thread history and selection-bound controls. Test the shell
+  boundary with `uv run --locked python -m unittest tests.test_codex_shell`.
+- After installing shell integration, start `deskhelm` and run `claude` or
+  `claude --resume <UUID>` in the original project. The foreground route
+  requires a live discovery service and Bridge on Linux. Leave unsupported
+  or noninteractive arguments with the native CLI. Verify same-UUID
+  terminal → operator → terminal continuity, single prompt delivery, zero turns
+  during observation, and first-answer behavior for exercised permission paths.
+  Claude Code 2.1.312 on Linux is field evidence. Test the host and shell
+  boundaries with `uv run --locked python -m unittest
+  tests.test_claude_live_host tests.test_claude_live_launch`.
+
+- `deskhelm codex --check [--voice [--default-source]]`: check the installed
+  CLI's remote terminal options in help mode. With `--voice`, also check the
+  voice models, PipeWire selection, and right-Alt key without opening audio
+  or loading weights.
 - `deskhelm codex [--codex-sandbox workspace-write]`: run the managed Codex
   TUI here as one session. It needs no project secrets or voice runtime.
   `--tui` stays accepted, and `deskhelm alpha` is a hidden alias.
@@ -522,7 +608,12 @@ Run these from the Agent project directory; every Bridge command takes
   only when that level of access is intended.
 - `deskhelm codex --voice [--default-source]`: also run the voice host for
   this session, with output in `codex-<digest>-voice.log`.
-- `deskhelm agent claude|grok`: run that vendor here as one session.
+- `deskhelm agent claude` opens a native Claude TUI in an ordinary terminal
+  without requiring shell integration. `deskhelm agent grok` runs the ACP host.
+- `deskhelm agent claude resume <UUID>` resumes an exited native Claude
+  session in its original project. Stop that host before running
+  `claude --resume <UUID>` there. Check startup, writer exclusion and
+  fallback with `uv run --locked python -m unittest tests.test_claude_resume`.
 - `deskhelm web [--port 8766] [--allow-remote]`: serve the page. Open the
   printed `http://127.0.0.1:8766/?token=…` link once per browser.
 - `deskhelm settings [--socket PATH]`: save the next Web port for this
@@ -551,11 +642,40 @@ Run these from the Agent project directory; every Bridge command takes
   environment's Python, which needs the `ptt` extra.
 
 The LAN Android entry point is `deskhelm pair [--host <RFC1918 IPv4>]
-[--port 8767] [--socket PATH]`. It needs OpenSSL and libqrencode. Keep
-enrollment and device credentials scoped to the selected Bridge and LAN
-host. The QR pins the leaf certificate before any HTTP credential leaves
-Android. Verify code consumption, revoke active streams, and keep browser
-login credentials separate (ADR 0049).
+[--port 8767] [--socket PATH]`. It needs OpenSSL. QR rendering uses libqrencode
+when available or the optional Segno encoder (`uv sync --locked --extra
+pairing`). Keep enrollment and device credentials scoped to the selected
+Bridge and LAN host. The QR pins the leaf certificate before any HTTP
+credential leaves Android. Verify code consumption, revoke active streams,
+and keep browser login credentials separate (ADR 0049).
+
+`deskhelm link --relay IPV4 --port ROUTE_PORT --ssh-port GATEWAY_PORT
+--identity KEY --known-hosts FILE` serves the paired operator on loopback
+and forwards it through the isolated gateway in `deploy/relay/`. Require a
+verified SSH gateway key, the workstation's pinned TLS 1.3 leaf, and its
+device credential. A gateway belongs to a project operator or a self-hoster;
+each workstation key gets one port. Keep relay credentials, the system SSH
+service and existing proxies separate. Run `tests.test_public_link` with
+the root uv project and `sh android/tests/check-pairing.sh` with the Android
+SDK and JDK (ADR 0050).
+
+`deskhelm relay` executes the workstation's saved `deskhelm/relay/connect`
+launcher under the user's XDG config directory (default `~/.config`) in the
+current terminal. Deployment-specific endpoints and keys stay outside Git.
+
+Android keeps an encrypted, bounded set of paired computers and one active
+connection. Fence drafts, requests, callbacks and receipts by host and
+connection generation. Migrate a single saved pairing before deleting the
+old format. A paired operator may create a session only for a project
+explicitly offered with `--launch-project ID=/absolute/directory` on
+`deskhelm pair` or `deskhelm link`. The host opens a local Kitty terminal
+and reports the actual ready Bridge key (ADR 0051). Do not send a prompt
+to initialize an empty native session.
+
+The Android settings page contains Appearance and About. Apply the persisted
+system/light/dark choice to both the operator and scanner Activity resources;
+system-following is the default. Keep the selected computer and drafts through
+an Activity recreation.
 
 Build the native Android operator from the repository root with
 `android/gradlew -p android :app:assembleDebug` (SDK 35, JDK 17 or 21).

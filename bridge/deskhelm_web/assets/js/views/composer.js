@@ -1,18 +1,31 @@
-// The composer: one prompt box, send and stop, and the model menu for
+// The composer: prompt text and an optional file, send and stop, and the model menu for
 // sessions that can change their model for the next turn.
 
 import { control, sessionFields } from "../api.js";
 import { h, icon, newId } from "../dom.js";
-import { EFFORT_TEXT, UNKNOWN_OUTCOMES, resultText } from "../text.js";
+import { EFFORT_TEXT, UNKNOWN_OUTCOMES, presenceOnly, resultText } from "../text.js";
 
 const BUSY = new Set(["working", "waiting_approval", "waiting_input"]);
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+const MAX_ATTACHMENT_DRAFTS = 4;
 
 export function mountComposer(store, root, actions) {
   const drafts = new Map();
+  const attachments = new Map();
+  let attachmentEpoch = store.state.epoch;
+  let picker = null;
+  let upload = null;
   let draftKey = null;
   const prompt = h("textarea", { id: "prompt", rows: "1", autocomplete: "off", spellcheck: "false", enterkeyhint: "send", "aria-label": "给会话的指令" });
   const send = h("button", { class: "send", type: "submit", title: "发送（Enter）", "aria-label": "发送" }, icon("send"));
   const stop = h("button", { class: "stop", type: "button", title: "中断这一轮", "aria-label": "中断这一轮", on: { click: actions.interrupt } }, icon("stop"));
+  let fileInput = h("input", { id: "prompt-file", type: "file", hidden: true });
+  const attach = h("button", { class: "icon-button composer-attach", type: "button", title: "添加附件（最多 8 MiB）",
+    "aria-label": "添加附件" }, icon("attachment"));
+  const attachmentName = h("span", { class: "attachment-name", dir: "auto" });
+  const remove = h("button", { class: "icon-button", type: "button", "aria-label": "移除附件", title: "移除附件" }, icon("close"));
+  const attachmentChip = h("div", { class: "attachment-chip", hidden: true }, icon("file"), attachmentName, remove);
+  const attachmentStatus = h("div", { class: "attachment-status", role: "status" });
   const chipLabel = h("span", { class: "chip-label" });
   const chip = h("button", { class: "chip", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false" }, icon("sparkle"), chipLabel);
   const menu = h("div", { class: "menu", role: "dialog", "aria-label": "下一轮的模型与推理", hidden: true });
@@ -26,7 +39,10 @@ export function mountComposer(store, root, actions) {
       "div",
       { class: "composer-box" },
       prompt,
-      h("div", { class: "composer-row" }, h("div", { class: "composer-left" }, chip), h("div", { class: "composer-right" }, stop, send)),
+      fileInput,
+      attachmentChip,
+      attachmentStatus,
+      h("div", { class: "composer-row" }, h("div", { class: "composer-left" }, attach, chip), h("div", { class: "composer-right" }, stop, send)),
       menu,
     ),
     h("p", { class: "composer-hint", text: "Enter 发送，Shift+Enter 换行。" }),
@@ -47,6 +63,47 @@ export function mountComposer(store, root, actions) {
     saveDraft(draftKey, prompt.value);
     resize();
     sync();
+  });
+  const canAttach = (session) => session?.capabilities?.prompt_attachment === true && session.max_attachment_bytes > 0;
+  attach.addEventListener("click", () => {
+    const { session, ready } = state();
+    if (!ready || !canAttach(session) || upload) return;
+    const input = fileInput.cloneNode();
+    fileInput.replaceWith(input);
+    fileInput = input;
+    const selection = { key: session.key };
+    picker = selection;
+    input.addEventListener("cancel", () => {
+      if (picker === selection) picker = null;
+    }, { once: true });
+    input.addEventListener("change", () => selectAttachment(input, selection), { once: true });
+    input.click();
+  });
+
+  function selectAttachment(input, selection) {
+    const file = input.files[0];
+    input.value = "";
+    if (picker !== selection) return;
+    picker = null;
+    const { session, ready } = state();
+    const { key } = selection;
+    if (!file || !ready || key !== session.key || !canAttach(session) || upload) return;
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      attachmentStatus.textContent = "附件不能超过 8 MiB。请选择较小的文件。";
+    } else if (!attachments.has(key) && attachments.size >= MAX_ATTACHMENT_DRAFTS) {
+      attachmentStatus.textContent = "附件草稿已满。请先发送或移除其他会话的附件。";
+    } else {
+      attachments.set(key, file);
+      attachmentStatus.textContent = "";
+      sync();
+    }
+  }
+  remove.addEventListener("click", () => {
+    if (upload?.key === draftKey) return;
+    attachments.delete(draftKey);
+    attachmentStatus.textContent = "";
+    sync();
+    if (!attach.disabled && !attach.hidden) attach.focus();
   });
   chip.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -94,6 +151,10 @@ export function mountComposer(store, root, actions) {
   async function submit() {
     const { session, ready, blocked } = state();
     const text = prompt.value;
+    if (ready && !blocked && attachments.has(session.key)) {
+      if (canAttach(session) && !upload) await submitWithAttachment(session, text, attachments.get(session.key));
+      return;
+    }
     if (!ready || blocked || !text.trim()) return;
     const commandId = newId();
     store.addPending(session.key, { commandId, text, status: "sending" });
@@ -122,12 +183,87 @@ export function mountComposer(store, root, actions) {
     actions.announce(resultText(result.payload, result.ok));
   }
 
+  async function submitWithAttachment(session, text, file) {
+    const reader = new FileReader();
+    const operation = { key: session.key, reader, epoch: store.state.epoch };
+    upload = operation;
+    attachmentStatus.textContent = "正在读取附件…";
+    sync();
+    let data;
+    try {
+      data = await new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result.split(",", 2)[1]);
+        reader.onerror = reader.onabort = reject;
+        reader.readAsDataURL(file.slice());
+      });
+    } catch (error) {
+      if (upload === operation && draftKey === operation.key) {
+        attachmentStatus.textContent = "无法读取附件。请重新选择文件。";
+      }
+      if (upload === operation) upload = null;
+      sync();
+      return;
+    }
+    const current = state();
+    if (upload !== operation || !current.ready || current.blocked || current.session.key !== operation.key
+        || !canAttach(current.session) || operation.epoch !== store.state.epoch) {
+      if (upload === operation) {
+        upload = null;
+        attachmentStatus.textContent = "当前无法发送附件。请在会话可用后重试。";
+      }
+      sync();
+      return;
+    }
+    operation.reader = null;
+    attachmentStatus.textContent = "正在发送附件…";
+    const commandId = newId();
+    store.addPending(session.key, { commandId, text: text || file.name, status: "sending" });
+    const result = await control({
+      kind: "submit_prompt", ...sessionFields(session), command_id: commandId, text,
+      attachment: { name: file.name, data },
+    });
+    const code = result.payload.code || result.payload.error;
+    const dispatched = result.ok && code === "dispatched";
+    const unclear = UNKNOWN_OUTCOMES.has(code);
+    store.updatePending(session.key, commandId, dispatched ? { status: "sent" } : unclear
+      ? { status: "unknown" } : { status: "failed", reason: resultText(result.payload, result.ok) });
+    if ((dispatched || unclear) && attachments.get(session.key) === file) {
+      attachments.delete(session.key);
+      if ((drafts.get(session.key) || "") === text) {
+        saveDraft(session.key, "");
+        if (draftKey === session.key) {
+          prompt.value = "";
+          resize();
+        }
+      }
+    }
+    if (upload === operation) upload = null;
+    if (draftKey === session.key) attachmentStatus.textContent = "";
+    sync();
+    actions.announce(resultText(result.payload, result.ok));
+  }
+
   function sync() {
     const { session, ready, busy, blocked } = state();
+    root.hidden = !session || presenceOnly(session);
     const key = session ? session.key : null;
+    if (attachmentEpoch !== store.state.epoch) {
+      attachmentEpoch = store.state.epoch;
+      attachments.clear();
+      picker = null;
+      attachmentStatus.textContent = "";
+    }
+    if (!ready || key !== draftKey || !canAttach(session)) picker = null;
+    if (upload?.reader && (upload.epoch !== attachmentEpoch || !ready || key !== upload.key || !canAttach(session))) {
+      const reader = upload.reader;
+      upload = null;
+      reader.abort();
+      attachmentStatus.textContent = "";
+    }
     if (key !== draftKey) {
       prompt.blur();
       draftKey = key;
+      attachmentStatus.textContent = "";
       prompt.value = drafts.get(key) || "";
       resize();
     }
@@ -138,7 +274,15 @@ export function mountComposer(store, root, actions) {
     else if (!ready) prompt.placeholder = "正在连接…";
     else if (blocked) prompt.placeholder = `${session.label} 正在工作，这一轮结束后再发送`;
     else prompt.placeholder = `给 ${session.label} 发送指令`;
-    send.disabled = !ready || blocked || !prompt.value.trim();
+    const file = attachments.get(key);
+    attach.hidden = !canAttach(session);
+    attach.disabled = !ready || Boolean(upload);
+    attachmentChip.hidden = !file;
+    attachmentName.textContent = file?.name || "";
+    attachmentName.title = file?.name || "";
+    remove.disabled = upload?.key === key;
+    send.disabled = !ready || blocked || upload?.key === key
+      || (file ? !canAttach(session) || Boolean(upload) : !prompt.value.trim());
     stop.hidden = !(ready && busy && session.capabilities.interrupt);
     const configurable = Boolean(session) && Array.isArray(session.capabilities.configure) && session.capabilities.configure.length > 0;
     chip.hidden = !configurable;
@@ -223,6 +367,7 @@ export function mountComposer(store, root, actions) {
 
   for (const topic of ["snapshot", "sessions"]) store.on(topic, () => {
     for (const key of drafts.keys()) if (!store.retainsSession(key)) drafts.delete(key);
+    for (const key of attachments.keys()) if (!store.retainsSession(key)) attachments.delete(key);
     sync();
   });
   for (const topic of ["selection", "connection", "ui", "catalog", "unknown"]) store.on(topic, sync);

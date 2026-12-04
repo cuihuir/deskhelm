@@ -184,10 +184,13 @@ class BridgeLink:
                     "protocol_version": PROTOCOL_VERSION,
                     "role": "host",
                     "client_id": self.client_id,
+                    **({"presence_only": True} if self.driver.capabilities.presence_only else {}),
                 }
             )
         )
-        _expect(sock, decoder, frames, MessageType.HELLO_OK)
+        hello = _expect(sock, decoder, frames, MessageType.HELLO_OK)
+        if self.driver.capabilities.presence_only and hello.get("presence_only") is not True:
+            raise RuntimeError("the Bridge does not support native session presence")
         if self._capture_state is None:
             state = self.driver.state()
         else:

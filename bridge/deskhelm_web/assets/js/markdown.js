@@ -1,11 +1,12 @@
 // A small Markdown renderer for agent replies. It builds DOM nodes and sets
 // text through textContent only, so nothing in a reply becomes markup. It
 // covers what agents write: paragraphs, headings, fenced code, lists, quotes,
-// tables, rules, and inline code, emphasis, and links. Single newlines stay
+// tables, rules, inline code, emphasis, links, and image previews. Single newlines stay
 // line breaks, as agents mean them. Nesting is bounded and every pattern runs
 // in linear time on a line, so no reply can stall the page.
 
 import { copyText, h, icon } from "./dom.js";
+import { imagePreview } from "./image.js";
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
@@ -16,13 +17,13 @@ const TABLE_DIVIDER = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \
 // Deeper lists, quotes, or emphasis than anyone writes stay plain text.
 const MAX_DEPTH = 8;
 
-export function renderMarkdown(text) {
+export function renderMarkdown(text, previews = false) {
   const fragment = document.createDocumentFragment();
-  blocks(String(text).replace(/\r\n?/g, "\n").split("\n"), fragment, 0);
+  blocks(String(text).replace(/\r\n?/g, "\n").split("\n"), fragment, 0, previews);
   return fragment;
 }
 
-function blocks(lines, parent, depth) {
+function blocks(lines, parent, depth, previews) {
   if (depth > MAX_DEPTH) {
     parent.append(h("p", { class: "plain", text: lines.join("\n") }));
     return;
@@ -37,7 +38,7 @@ function blocks(lines, parent, depth) {
     } else if ((open = fenceOpen(line))) {
       index = fence(lines, index, open, parent);
     } else if ((match = HEADING.exec(line))) {
-      parent.append(inline(h(`h${match[1].length}`), headingText(match[2] || ""), 0));
+      parent.append(inline(h(`h${match[1].length}`), headingText(match[2] || ""), 0, previews));
       index += 1;
     } else if (RULE.test(line)) {
       parent.append(h("hr"));
@@ -49,14 +50,14 @@ function blocks(lines, parent, depth) {
         index += 1;
       }
       const quote = h("blockquote");
-      blocks(inner, quote, depth + 1);
+      blocks(inner, quote, depth + 1, previews);
       parent.append(quote);
     } else if (ITEM.test(line)) {
-      index = list(lines, index, parent, depth);
+      index = list(lines, index, parent, depth, previews);
     } else if (isTable(lines, index)) {
-      index = table(lines, index, parent);
+      index = table(lines, index, parent, previews);
     } else {
-      index = paragraph(lines, index, parent);
+      index = paragraph(lines, index, parent, previews);
     }
   }
 }
@@ -84,12 +85,12 @@ function leading(line) {
   return line.length - line.trimStart().length;
 }
 
-function paragraph(lines, index, parent) {
+function paragraph(lines, index, parent, previews) {
   const node = h("p");
   let first = true;
   while (index < lines.length && lines[index].trim() && (first || (!startsBlock(lines[index]) && !isTable(lines, index)))) {
     if (!first) node.append(h("br"));
-    inline(node, lines[index].trim(), 0);
+    inline(node, lines[index].trim(), 0, previews);
     first = false;
     index += 1;
   }
@@ -142,7 +143,7 @@ export function diffBlock(text) {
   return pre;
 }
 
-function list(lines, index, parent, depth) {
+function list(lines, index, parent, depth, previews) {
   const first = ITEM.exec(lines[index]);
   const indent = first[1].length;
   const ordered = /\d/.test(first[2]);
@@ -151,7 +152,7 @@ function list(lines, index, parent, depth) {
   if (ordered && start !== 1) node.start = start;
   let inner = null;
   const flush = () => {
-    if (inner) node.append(listItem(inner, depth));
+    if (inner) node.append(listItem(inner, depth, previews));
   };
   while (index < lines.length) {
     const line = lines[index];
@@ -184,7 +185,7 @@ function list(lines, index, parent, depth) {
   return index;
 }
 
-function listItem(inner, depth) {
+function listItem(inner, depth, previews) {
   const item = h("li");
   const task = /^\[([ xX])\][ \t]+(.*)$/.exec(inner[0]);
   if (task) {
@@ -192,9 +193,9 @@ function listItem(inner, depth) {
     item.append(h("span", { class: task[1] === " " ? "box" : "box is-checked", "aria-hidden": "true" }));
     inner[0] = task[2];
   }
-  if (inner.length === 1) return inline(item, inner[0], 0);
+  if (inner.length === 1) return inline(item, inner[0], 0, previews);
   const content = document.createDocumentFragment();
-  blocks(inner, content, depth + 1);
+  blocks(inner, content, depth + 1, previews);
   item.append(content);
   return item;
 }
@@ -226,13 +227,13 @@ function cells(line) {
   return found;
 }
 
-function table(lines, index, parent) {
+function table(lines, index, parent, previews) {
   const head = cells(lines[index]);
   const aligns = cells(lines[index + 1]).map((cell) => {
     if (cell.startsWith(":") && cell.endsWith(":")) return "center";
     return cell.endsWith(":") ? "right" : "";
   });
-  const cell = (tag, column, text) => inline(h(tag, aligns[column] ? { class: `align-${aligns[column]}` } : null), text, 0);
+  const cell = (tag, column, text) => inline(h(tag, aligns[column] ? { class: `align-${aligns[column]}` } : null), text, 0, previews);
   const body = h("tbody");
   index += 2;
   while (index < lines.length && lines[index].trim() && lines[index].includes("|")) {
@@ -262,7 +263,7 @@ const INLINE = [
 
 // Each pattern's next match is kept until the text before it is consumed,
 // so a long line is scanned once per pattern instead of once per token.
-function inline(node, text, depth) {
+function inline(node, text, depth, previews) {
   if (depth > MAX_DEPTH) {
     node.append(text);
     return node;
@@ -287,30 +288,30 @@ function inline(node, text, depth) {
     }
     const match = next[best];
     if (match.index > position) node.append(text.slice(position, match.index));
-    node.append(token(INLINE[best][0], match, depth));
+    node.append(token(INLINE[best][0], match, depth, previews));
     position = match.index + match[0].length;
   }
   return node;
 }
 
-function token(kind, match, depth) {
+function token(kind, match, depth, previews) {
   switch (kind) {
     case "escape":
       return match[1];
     case "code":
       return h("code", { text: match[2].replace(/^ (.*) $/, "$1") });
     case "image":
-      return link(`图片：${match[1] || match[2]}`, match[2], false, depth);
+      return (previews && imagePreview(match[1], match[2])) || match[0];
     case "link":
       return link(match[1], match[2], true, depth);
     case "url":
       return link(match[0], match[0], false, depth);
     case "strong":
-      return inline(h("strong"), match[1] || match[2], depth + 1);
+      return inline(h("strong"), match[1] || match[2], depth + 1, previews);
     case "strike":
-      return inline(h("del"), match[1], depth + 1);
+      return inline(h("del"), match[1], depth + 1, previews);
     default:
-      return inline(h("em"), match[1], depth + 1);
+      return inline(h("em"), match[1], depth + 1, previews);
   }
 }
 

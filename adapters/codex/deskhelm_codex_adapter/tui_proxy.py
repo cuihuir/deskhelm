@@ -15,8 +15,9 @@ import struct
 from threading import Event, RLock, Thread
 import time
 from typing import Any, Protocol
+import uuid
 
-from deskhelm_protocol import EffectOutcome
+from deskhelm_protocol import EffectOutcome, ResolvedBy
 
 from .controls import ControlUndelivered
 
@@ -28,6 +29,7 @@ from .app_server_transport import (
     UnixWebSocketTransport,
     WEBSOCKET_GUID,
 )
+from .tui_channel import NativeTuiCallbacks, NativeTuiChannel, NativeTuiWorkspace, NativeWorkspaceRead
 from .tui_permissions import CodexLaunchPermissions
 
 
@@ -46,6 +48,16 @@ _QUEUE_POLL_SECONDS = 0.1
 _RESOLVED_SUPPRESSION_MILLISECONDS = 30_000
 _MAX_TUI_CONNECTIONS = 2
 _THREAD_SELECTION_METHODS = {"thread/start", "thread/resume", "thread/fork"}
+_RESUME_OR_TURN_METHODS = {"thread/resume", "thread/fork", "turn/start", "turn/steer", "turn/interrupt"}
+_NATIVE_BACKGROUND_REQUEST_PREFIXES = ("picker-", "temporary-structured-", "tui-dynamic-")
+_NATIVE_WORKSPACE_ERROR = (
+    "DeskHelm could not verify this thread belongs to the current project. "
+    "Run native codex resume from the thread's saved directory."
+)
+_NATIVE_PERMISSIONS_ERROR = (
+    "The Codex thread's workspace or permissions do not match this --yolo launch. "
+    "Open the thread in native Codex to use its saved permissions."
+)
 _PROVIDER_RESUME_ERROR_FIELDS = {
     "modelProviderMismatch": ("currentModelProvider",),
     "modelProviderNotConfigured": (),
@@ -59,13 +71,14 @@ class ProxiedApprovalRequest:
     rpc_id: str | int
     method: str
     params: dict[str, Any]
+    expires_at: int | None = None
 
 
 class TuiApprovalProxy(Protocol):
     def start(
         self,
         on_approval_request: Callable[[ProxiedApprovalRequest], None],
-        on_approval_resolved: Callable[[str], None],
+        on_approval_resolved: Callable[[str, ResolvedBy], None],
         on_thread_resumed: Callable[[str | None], None],
     ) -> None: ...
 
@@ -84,6 +97,7 @@ class _PendingApproval:
     expires_at: int
     method: str
     requested_permissions: dict[str, Any] | None = None
+    native_epoch: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,14 +107,23 @@ class _SuppressedApproval:
     server_resolved: bool = False
     tui_response_seen: bool = False
     notified: bool = False
+    response_sent: bool = False
     receipt: Future[EffectOutcome] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _ThreadSelection:
+    expected_id: str
+    starts_thread: bool
+    native_epoch: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class _UpstreamMessage:
     value: dict[str, Any]
     track_approvals: bool
-    resume_requests: dict[tuple[str, str], str]
+    resume_requests: dict[tuple[str, str], _ThreadSelection]
+    workspace: NativeTuiWorkspace | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +144,10 @@ class CodexTuiProxy:
     max_queued_events: int = 64
     transport_factory: Callable[[], AppServerTransport] | None = None
     launch_permissions: CodexLaunchPermissions | None = None
+    launch_thread_name: str | None = None
+    native_callbacks: NativeTuiCallbacks | None = None
+    native_workspace: Path | None = None
+    fallback_startup_resume: Callable[[uuid.UUID], None] | None = None
     _lock: RLock = field(default_factory=RLock, init=False, repr=False)
     _stop: Event = field(default_factory=Event, init=False, repr=False)
     _listener: socket.socket | None = field(default=None, init=False, repr=False)
@@ -148,8 +175,13 @@ class CodexTuiProxy:
     )
     _connection_generation: int = field(default=0, init=False)
     _primary_connection_generation: int = field(default=0, init=False)
+    _primary_released: Event = field(default_factory=Event, init=False, repr=False)
     _active_connection_count: int = field(default=0, init=False)
     _next_token: int = field(default=1, init=False)
+    _launch_selection_seen: bool = field(default=False, init=False)
+    _name_request_id: str = field(default="", init=False)
+    _native_channel: NativeTuiChannel | None = field(default=None, init=False, repr=False)
+    _native_handoff: bool = field(default=False, init=False, repr=False)
     _pending_by_token: dict[str, _PendingApproval] = field(
         default_factory=dict,
         init=False,
@@ -170,7 +202,7 @@ class CodexTuiProxy:
         init=False,
         repr=False,
     )
-    _on_approval_resolved: Callable[[str], None] | None = field(
+    _on_approval_resolved: Callable[[str, ResolvedBy], None] | None = field(
         default=None,
         init=False,
         repr=False,
@@ -190,6 +222,12 @@ class CodexTuiProxy:
                 raise ValueError(f"{name} must be absolute")
         if self.frontend_socket_path == self.upstream_socket_path:
             raise ValueError("frontend and upstream sockets must differ")
+        if self.native_callbacks is not None and self.launch_thread_name is not None:
+            raise ValueError("native Codex uses its original thread names")
+        if self.native_workspace is not None and (
+            self.native_callbacks is None or not isinstance(self.native_workspace, Path) or not self.native_workspace.is_absolute()
+        ):
+            raise ValueError("native workspace checks require an absolute native Codex directory")
         if self.approval_timeout_ms < 1:
             raise ValueError("approval timeout must be at least 1 ms")
         if self.connect_timeout_seconds <= 0:
@@ -211,7 +249,7 @@ class CodexTuiProxy:
     def start(
         self,
         on_approval_request: Callable[[ProxiedApprovalRequest], None],
-        on_approval_resolved: Callable[[str], None],
+        on_approval_resolved: Callable[[str, ResolvedBy], None],
         on_thread_resumed: Callable[[str | None], None],
     ) -> None:
         if not all(
@@ -261,8 +299,11 @@ class CodexTuiProxy:
             raise ValueError("unsupported voice approval decision")
         with self._lock:
             pending = self._pending_by_token.get(token)
-            if pending is None:
-                raise RuntimeError("Codex TUI approval is no longer pending")
+            if pending is None or pending.expires_at <= int(time.time() * 1000):
+                raise ControlUndelivered("Codex TUI approval is no longer pending")
+            native_channel = self._native_channel
+            if native_channel is not None and not native_channel.accepts(pending.native_epoch):
+                raise ControlUndelivered("Codex TUI approval belongs to an earlier selection")
             if (
                 pending.rpc_key not in self._suppressed_by_rpc
                 and len(self._suppressed_by_rpc) >= self.max_pending_approvals
@@ -295,6 +336,7 @@ class CodexTuiProxy:
                 self.frontend_socket_path.unlink(missing_ok=True)
                 return
             self._stop.set()
+            self._primary_released.set()
             listener = self._listener
             frontend = self._frontend
             upstream = self._upstream
@@ -334,6 +376,7 @@ class CodexTuiProxy:
                 is_primary = self._primary_connection_generation == 0
                 if is_primary:
                     self._primary_connection_generation = generation
+                    self._primary_released.clear()
             Thread(
                 target=self._serve_accepted_connection,
                 args=(connection, generation, is_primary),
@@ -353,8 +396,7 @@ class CodexTuiProxy:
             pass
         finally:
             connection.close()
-            if is_primary:
-                self._clear_connection(generation)
+            self._clear_connection(generation)
             with self._lock:
                 self._active_connection_count -= 1
 
@@ -370,15 +412,23 @@ class CodexTuiProxy:
             handshake_timeout_seconds=self.connect_timeout_seconds,
         )
         frontend.accept_handshake()
+        if not is_primary:
+            is_primary = self._claim_startup_connection(generation)
         factory = self.transport_factory
         if factory is None:
             return
         upstream = factory()
         upstream.connect()
+        native_callbacks = self.native_callbacks if is_primary else None
+        native_channel = NativeTuiChannel(upstream, native_callbacks) if native_callbacks is not None else None
+        workspace = (
+            NativeTuiWorkspace(self.native_workspace, self.connect_timeout_seconds)
+            if self.native_workspace is not None else None
+        )
         events: Queue[object] = Queue(maxsize=self.max_queued_events)
         decisions: Queue[object] = Queue(maxsize=self.max_pending_approvals)
         connection_stop = Event()
-        resume_requests: dict[tuple[str, str], str] = {}
+        resume_requests: dict[tuple[str, str], _ThreadSelection] = {}
         with self._lock:
             if self._stop.is_set():
                 upstream.close()
@@ -389,6 +439,7 @@ class CodexTuiProxy:
                 self._events = events
                 self._decisions = decisions
                 self._connection_stop = connection_stop
+                self._native_channel = native_channel
         reader = Thread(
             target=self._read_upstream,
             args=(
@@ -397,6 +448,7 @@ class CodexTuiProxy:
                 connection_stop,
                 is_primary,
                 resume_requests,
+                workspace,
             ),
             name="deskhelm-codex-tui-upstream",
             daemon=True,
@@ -404,12 +456,16 @@ class CodexTuiProxy:
         reader.start()
         try:
             while not self._stop.is_set() and not connection_stop.is_set():
-                processed = self._drain_events(
-                    frontend,
-                    upstream,
-                    decisions,
-                    limit=self.max_pending_approvals,
-                )
+                if native_channel is not None and frontend.has_input():
+                    self._receive_tui(frontend, upstream, is_primary, resume_requests, workspace)
+                processed = 0
+                if workspace is None or workspace.pending is None:
+                    processed = self._drain_events(
+                        frontend,
+                        upstream,
+                        decisions,
+                        limit=self.max_pending_approvals,
+                    )
                 processed += self._drain_events(
                     frontend,
                     upstream,
@@ -417,20 +473,10 @@ class CodexTuiProxy:
                     limit=32,
                 )
                 if frontend.has_input():
-                    message = frontend.receive_message(0.1)
-                    if message is not None:
-                        self._handle_tui_message(
-                            frontend,
-                            upstream,
-                            message,
-                            track_approvals=is_primary,
-                            resume_requests=resume_requests,
-                        )
+                    self._receive_tui(frontend, upstream, is_primary, resume_requests, workspace)
                 elif processed == 0:
-                    if not self._process_one_event(
-                        frontend,
-                        upstream,
-                        decisions,
+                    if (workspace is not None and workspace.pending is not None) or not self._process_one_event(
+                        frontend, upstream, decisions,
                     ):
                         self._process_one_event(
                             frontend,
@@ -438,15 +484,52 @@ class CodexTuiProxy:
                             events,
                             timeout_seconds=_CONNECTION_POLL_SECONDS,
                         )
+                if (
+                    native_channel is not None and not connection_stop.is_set() and not frontend.has_input()
+                    and (workspace is None or workspace.pending is None)
+                ):
+                    self._drain_events(frontend, upstream, decisions, limit=self.max_pending_approvals)
+                    native_channel.flush()
                 if is_primary:
                     self._expire_pending()
+                if workspace is not None and (expired := workspace.expired()) is not None:
+                    frontend.send_message(_selection_error(expired.original_id, _NATIVE_WORKSPACE_ERROR))
         finally:
             connection_stop.set()
+            if native_channel is not None:
+                native_channel.retire()
             upstream.close()
             frontend.close()
             reader.join(timeout=1.0)
             if is_primary:
                 self._clear_connection(generation)
+
+    def _claim_startup_connection(self, generation: int) -> bool:
+        # Codex may reconnect after the startup picker before its first
+        # socket closes. In-app pickers keep the existing primary selection.
+        if self.fallback_startup_resume is None or not self._primary_released.wait(self.connect_timeout_seconds):
+            return False
+        with self._lock:
+            if self._stop.is_set() or self._primary_connection_generation or self.fallback_startup_resume is None:
+                return False
+            self._primary_connection_generation = generation
+            self._primary_released.clear()
+            return True
+
+    def _receive_tui(
+        self,
+        frontend: _ServerWebSocketConnection,
+        upstream: AppServerTransport,
+        is_primary: bool,
+        resume_requests: dict[tuple[str, str], _ThreadSelection],
+        workspace: NativeTuiWorkspace | None,
+    ) -> None:
+        message = frontend.receive_message(0.1)
+        if message is not None:
+            self._handle_tui_message(
+                frontend, upstream, message, track_approvals=is_primary, resume_requests=resume_requests,
+                workspace=workspace,
+            )
 
     def _read_upstream(
         self,
@@ -454,7 +537,8 @@ class CodexTuiProxy:
         events: Queue[object],
         connection_stop: Event,
         track_approvals: bool,
-        resume_requests: dict[tuple[str, str], str],
+        resume_requests: dict[tuple[str, str], _ThreadSelection],
+        workspace: NativeTuiWorkspace | None,
     ) -> None:
         try:
             while not self._stop.is_set() and not connection_stop.is_set():
@@ -465,6 +549,7 @@ class CodexTuiProxy:
                     message,
                     track_approvals,
                     resume_requests,
+                    workspace,
                 )
                 while not self._stop.is_set() and not connection_stop.is_set():
                     try:
@@ -490,9 +575,11 @@ class CodexTuiProxy:
         if isinstance(event, _UpstreamMessage):
             self._handle_upstream_message(
                 frontend,
+                upstream,
                 event.value,
                 track_approvals=event.track_approvals,
                 resume_requests=event.resume_requests,
+                workspace=event.workspace,
             )
         elif isinstance(event, _VoiceDecision):
             self._send_decision(upstream, event)
@@ -502,6 +589,26 @@ class CodexTuiProxy:
 
     def _send_decision(self, upstream: AppServerTransport, event: _VoiceDecision) -> None:
         pending, receipt = event.pending, event.receipt
+        with self._lock:
+            suppressed = self._suppressed_by_rpc.get(pending.rpc_key)
+            still_pending = suppressed is not None and suppressed.token == pending.token and not suppressed.server_resolved
+            native_channel = self._native_channel
+            if still_pending and native_channel is not None and not native_channel.accepts(pending.native_epoch):
+                self._suppressed_by_rpc.pop(pending.rpc_key)
+                still_pending = False
+        if not still_pending:
+            if receipt is not None and receipt.set_running_or_notify_cancel():
+                receipt.set_result(EffectOutcome.UNDELIVERED)
+            return
+        if pending.expires_at <= int(time.time() * 1000):
+            with self._lock:
+                suppressed = self._suppressed_by_rpc.get(pending.rpc_key)
+                if suppressed is not None and suppressed.token == pending.token:
+                    self._suppressed_by_rpc.pop(pending.rpc_key)
+            self._notify_resolved(pending.token, ResolvedBy.EXPIRED)
+            if receipt is not None and receipt.set_running_or_notify_cancel():
+                receipt.set_result(EffectOutcome.UNDELIVERED)
+            return
         if receipt is not None and not receipt.set_running_or_notify_cancel():
             # Cutover cancelled the write. The original TUI can still decide.
             with self._lock:
@@ -522,6 +629,10 @@ class CodexTuiProxy:
             if receipt is not None:
                 receipt.set_exception(error)
             raise
+        with self._lock:
+            suppressed = self._suppressed_by_rpc.get(pending.rpc_key)
+            if suppressed is not None and suppressed.token == pending.token:
+                self._suppressed_by_rpc[pending.rpc_key] = replace(suppressed, response_sent=True)
         if receipt is not None:
             receipt.set_result(EffectOutcome.ACCEPTED)
 
@@ -543,36 +654,89 @@ class CodexTuiProxy:
     def _handle_upstream_message(
         self,
         frontend: _ServerWebSocketConnection,
+        upstream: AppServerTransport,
         message: dict[str, Any],
         *,
         track_approvals: bool,
-        resume_requests: dict[tuple[str, str], str],
+        resume_requests: dict[tuple[str, str], _ThreadSelection],
+        workspace: NativeTuiWorkspace | None,
     ) -> None:
-        expected = _take_resume_request(message, resume_requests)
+        native_channel = self._native_channel if track_approvals else None
+        if workspace is not None:
+            pending, message = workspace.native_response(message)
+            if pending is not None and message is not None:
+                epoch = native_channel.epoch if native_channel is not None else None
+                saved_cwd = workspace.saved_cwd(pending, message) if pending.epoch == epoch else None
+                if (
+                    native_channel is not None
+                    and pending.request.get("method") == "thread/resume"
+                    and not _native_background(pending.original_id)
+                    and self._handoff_startup_resume(pending, saved_cwd, workspace.workspace)
+                ):
+                    return
+                if saved_cwd == workspace.workspace:
+                    self._handle_tui_message(
+                        frontend, upstream, pending.request, track_approvals=track_approvals,
+                        resume_requests=resume_requests, workspace=workspace, workspace_verified=True,
+                    )
+                    return
+                frontend.send_message(_selection_error(pending.original_id, _NATIVE_WORKSPACE_ERROR))
+                return
+            if message is None:
+                return
+        if native_channel is not None:
+            message = native_channel.native_response(message)
+            if message is None:
+                return
+        if (track_approvals and self._name_request_id and "method" not in message
+                and message.get("id") == self._name_request_id):
+            self._name_request_id = ""
+            return
+        selection = _take_resume_request(message, resume_requests)
         selected = None
-        permissions = self.launch_permissions
-        if expected and permissions is not None and _resume_may_open_read_only(message.get("error")):
+        managed = self.native_callbacks is None
+        permissions = self.launch_permissions if managed or track_approvals else None
+        if (managed and selection is not None and selection.expected_id and permissions is not None
+                and _resume_may_open_read_only(message.get("error"))):
             # Codex can switch the TUI to history after this error. Retire the
             # old target before the TUI sees it, even if loading history fails.
             self._notify_thread_resumed(None)
-        if expected is not None and "error" not in message:
+        if selection is not None and "error" not in message:
             result = message.get("result")
             if isinstance(result, dict):
-                selected = _selected_thread(result, expected)
+                selected = _selected_thread(result, selection.expected_id)
             if permissions is not None and (selected is None or not permissions.matches(result)):
-                frontend.send_message(_selection_error(
-                    message["id"], "The Codex thread's workspace or permissions do not match this DeskHelm launch."
-                ))
+                error = (
+                    "The Codex thread's workspace or permissions do not match this DeskHelm launch."
+                    if managed else _NATIVE_PERMISSIONS_ERROR
+                )
+                frontend.send_message(_selection_error(message["id"], error))
                 return
+            if managed and permissions is not None and selected is not None and selected.get("ephemeral") is False:
+                self._name_launched_thread(upstream, selection, selected)
         resumed_thread_id = selected["id"] if selected is not None and selected.get("ephemeral") is not True else ""
-        if resumed_thread_id and permissions is None:
+        if managed and resumed_thread_id and permissions is None:
             self._notify_thread_resumed(resumed_thread_id)
         frontend.send_message(message)
-        if resumed_thread_id and permissions is not None:
+        if managed and resumed_thread_id and permissions is not None:
             self._notify_thread_resumed(resumed_thread_id)
         if not track_approvals:
             return
         method = message.get("method")
+        if native_channel is not None:
+            if selection is not None and selection.native_epoch is not None and selected is not None:
+                if selected.get("ephemeral") is not True:
+                    with self._lock:
+                        self.fallback_startup_resume = None
+                native_channel.confirm(selection.native_epoch, message["result"], selected)
+            params = message.get("params")
+            status = params.get("status") if isinstance(params, dict) else None
+            if native_channel.matches(params) and (
+                method == "thread/closed"
+                or (method == "thread/status/changed" and isinstance(status, dict) and status.get("type") == "notLoaded")
+            ):
+                self._retire_native_selection(native_channel)
+            native_channel.notify(message)
         if method == _SERVER_REQUEST_RESOLVED:
             params = message.get("params")
             if isinstance(params, dict):
@@ -582,6 +746,8 @@ class CodexTuiProxy:
             return
         params = message.get("params")
         if not isinstance(params, dict):
+            return
+        if native_channel is not None and not native_channel.matches(params):
             return
         try:
             rpc_id = _rpc_id(message.get("id"))
@@ -615,17 +781,52 @@ class CodexTuiProxy:
                 expires_at=now_ms + self.approval_timeout_ms,
                 method=method,
                 requested_permissions=requested_permissions,
+                native_epoch=native_channel.epoch if native_channel is not None else None,
             )
             self._pending_by_token[token] = pending
             self._pending_by_rpc[rpc_key] = token
-            request = ProxiedApprovalRequest(token, rpc_id, method, params)
+            request = ProxiedApprovalRequest(token, rpc_id, method, params, pending.expires_at)
             callback = self._on_approval_request
         if callback is None or request is None:
             return
         try:
             callback(request)
         except Exception:
-            self._resolve_token(request.token)
+            self._resolve_token(request.token, ResolvedBy.CANCELLED)
+
+    def _handoff_startup_resume(self, pending: NativeWorkspaceRead, saved_cwd: str | None, workspace: str) -> bool:
+        with self._lock:
+            fallback = self.fallback_startup_resume
+            self.fallback_startup_resume = None
+            if fallback is None or saved_cwd is None or saved_cwd == workspace:
+                return False
+            try:
+                thread_id = uuid.UUID(pending.thread_id)
+            except ValueError:
+                return False
+            self._native_handoff = True
+        # The host will shut down the TUI before launching native resume.
+        fallback(thread_id)
+        return True
+
+    def _name_launched_thread(
+        self, upstream: AppServerTransport, selection: _ThreadSelection, thread: dict[str, Any],
+    ) -> None:
+        with self._lock:
+            if self.launch_thread_name is None or self._launch_selection_seen:
+                return
+            self._launch_selection_seen = True
+            if not selection.starts_thread or thread.get("name") is not None or thread.get("turns") != []:
+                return
+            name_request_id = self._name_request_id = f"deskhelm-name-{uuid.uuid4().hex}"
+        # Codex 0.172 defers a fresh thread's rollout until the first turn or
+        # an explicit name. Naming creates the empty native session so the
+        # adapter can confirm its own subscription using ordinary resume.
+        upstream.send_message({
+            "id": name_request_id,
+            "method": "thread/name/set",
+            "params": {"threadId": thread["id"], "name": self.launch_thread_name},
+        })
 
     def _handle_tui_message(
         self,
@@ -634,12 +835,39 @@ class CodexTuiProxy:
         message: dict[str, Any],
         *,
         track_approvals: bool,
-        resume_requests: dict[tuple[str, str], str],
+        resume_requests: dict[tuple[str, str], _ThreadSelection],
+        workspace: NativeTuiWorkspace | None,
+        workspace_verified: bool = False,
     ) -> None:
         resume_request = _resume_request(message, track_approvals)
         permissions = self.launch_permissions
         method = message.get("method")
-        if permissions is not None and isinstance(method, str) and method in _THREAD_SELECTION_METHODS:
+        native_channel = self._native_channel if track_approvals else None
+        if workspace is not None and workspace.pending is not None and "method" in message:
+            rpc_id = message.get("id")
+            if rpc_id == workspace.pending.original_id:
+                return  # The original request already owns this response ID.
+            if isinstance(method, str) and method in _THREAD_SELECTION_METHODS:
+                if "id" in message:
+                    frontend.send_message(_selection_error(rpc_id, "DeskHelm is verifying another native thread selection."))
+                return
+        if workspace is not None and not workspace_verified and method in ("thread/resume", "thread/fork"):
+            try:
+                rpc_id = _rpc_id(message.get("id"))
+            except ValueError:
+                return
+            epoch = native_channel.epoch if native_channel is not None else None
+            # Hold effects on the old selection until this read completes. A
+            # local refusal leaves the TUI's original subscription in place.
+            if not workspace.read(upstream, rpc_id, message, epoch):
+                frontend.send_message(_selection_error(rpc_id, _NATIVE_WORKSPACE_ERROR))
+            return
+        if native_channel is not None:
+            resume_request = self._native_selection_request(native_channel, message, resume_request, resume_requests)
+        if (
+            permissions is not None and isinstance(method, str) and method in _THREAD_SELECTION_METHODS
+            and (self.native_callbacks is None or (native_channel is not None and resume_request is not None))
+        ):
             if resume_request is None:
                 if "id" in message:
                     frontend.send_message(_selection_error(message["id"], "Invalid Codex thread selection request."))
@@ -655,15 +883,26 @@ class CodexTuiProxy:
                 if params is not None and not isinstance(params, dict):
                     frontend.send_message(_selection_error(message["id"], "Invalid Codex thread selection request."))
                     return
+                if workspace is not None and (params or {}).get("cwd") not in (None, workspace.workspace):
+                    frontend.send_message(_selection_error(message["id"], _NATIVE_WORKSPACE_ERROR))
+                    return
                 message = {**message, "params": permissions.thread_start(params or {})}
         if resume_request is not None and len(resume_requests) < self.max_queued_events:
-            key, thread_id = resume_request
-            resume_requests[key] = thread_id
+            key, selection = resume_request
+            resume_requests[key] = selection
+        if (self.native_callbacks is not None and isinstance(method, str)
+                and (method == "thread/start" or method in _RESUME_OR_TURN_METHODS)):
+            with self._lock:
+                if self._native_handoff:
+                    return
+                if method != "thread/start":
+                    self.fallback_startup_resume = None
         if not track_approvals:
-            upstream.send_message(message)
+            upstream.send_message(workspace.native_request(message) if workspace is not None else message)
             return
         if "method" in message or "id" not in message:
-            upstream.send_message(message)
+            wire_request = native_channel.native_request(message) if native_channel is not None else message
+            upstream.send_message(workspace.native_request(wire_request) if workspace is not None else wire_request)
             return
         try:
             rpc_key = _rpc_key(_rpc_id(message.get("id")))
@@ -680,7 +919,10 @@ class CodexTuiProxy:
             else:
                 suppressed = self._suppressed_by_rpc.get(rpc_key)
                 if suppressed is not None:
-                    if not suppressed.server_resolved and suppressed.receipt is not None and suppressed.receipt.cancel():
+                    if (
+                        not suppressed.server_resolved and not suppressed.response_sent
+                        and (suppressed.receipt is None or suppressed.receipt.cancel())
+                    ):
                         # A native answer can win while the remote decision is unwritten.
                         self._suppressed_by_rpc.pop(rpc_key)
                         callback_token = suppressed.token
@@ -694,9 +936,59 @@ class CodexTuiProxy:
             return
         try:
             upstream.send_message(message)
-        finally:
+        except Exception:
             if callback_token:
-                self._notify_resolved(callback_token)
+                self._notify_resolved(callback_token, ResolvedBy.CANCELLED)
+            raise
+        if callback_token:
+            valid_result = isinstance(message.get("result"), dict) and "error" not in message
+            by = ResolvedBy.NATIVE if valid_result else ResolvedBy.CANCELLED
+            self._notify_resolved(callback_token, by)
+
+    def _native_selection_request(
+        self,
+        channel: NativeTuiChannel,
+        message: dict[str, Any],
+        selection: tuple[tuple[str, str], _ThreadSelection] | None,
+        requests: dict[tuple[str, str], _ThreadSelection],
+    ) -> tuple[tuple[str, str], _ThreadSelection] | None:
+        request_id, method, params = message.get("id"), message.get("method"), message.get("params")
+        if _native_background(request_id):
+            return None
+        matches = channel.matches(params)
+        if method in ("thread/unsubscribe", "thread/archive") and matches:
+            self._retire_native_selection(channel)
+        if method in ("turn/start", "turn/steer", "turn/interrupt") and not matches:
+            self._retire_native_selection(channel)
+        permissions = self.launch_permissions
+        if matches and (method == "turn/start" or (method == "thread/settings/update" and permissions is not None)):
+            if channel.changes_workspace(params) or (permissions is not None and permissions.changes_policy(params)):
+                self._retire_native_selection(channel)
+        if selection is None:
+            return None
+        self._retire_native_selection(channel)
+        # Overlapping selections have no authoritative display order.
+        if requests:
+            return selection
+        key, request = selection
+        return key, replace(request, native_epoch=channel.epoch)
+
+    def _retire_native_selection(self, channel: NativeTuiChannel) -> None:
+        channel.retire()
+        with self._lock:
+            pending_tokens = tuple(self._pending_by_token)
+            unwritten = tuple(
+                (key, suppressed) for key, suppressed in self._suppressed_by_rpc.items()
+                if not suppressed.response_sent and not suppressed.server_resolved
+            )
+            for key, suppressed in unwritten:
+                self._suppressed_by_rpc.pop(key)
+                if suppressed.receipt is not None:
+                    suppressed.receipt.cancel()
+        for token in pending_tokens:
+            self._resolve_token(token, ResolvedBy.CANCELLED)
+        for _, suppressed in unwritten:
+            self._notify_resolved(suppressed.token, ResolvedBy.CANCELLED)
 
     def _resolve_rpc(self, rpc_id_value: object) -> None:
         try:
@@ -704,7 +996,7 @@ class CodexTuiProxy:
         except ValueError:
             return
         token = ""
-        suppressed_token = ""
+        suppressed_resolution: tuple[str, ResolvedBy] | None = None
         with self._lock:
             token = self._pending_by_rpc.pop(rpc_key, "")
             if token:
@@ -714,7 +1006,8 @@ class CodexTuiProxy:
                 if suppressed.receipt is not None:
                     suppressed.receipt.cancel()
                 if not suppressed.notified:
-                    suppressed_token = suppressed.token
+                    by = ResolvedBy.DESKHELM if suppressed.response_sent else ResolvedBy.CANCELLED
+                    suppressed_resolution = (suppressed.token, by)
                 if suppressed.tui_response_seen:
                     self._suppressed_by_rpc.pop(rpc_key, None)
                 else:
@@ -729,17 +1022,17 @@ class CodexTuiProxy:
                         notified=True,
                     )
         if token:
-            self._notify_resolved(token)
-        if suppressed_token:
-            self._notify_resolved(suppressed_token)
+            self._notify_resolved(token, ResolvedBy.CANCELLED)
+        if suppressed_resolution is not None:
+            self._notify_resolved(*suppressed_resolution)
 
-    def _resolve_token(self, token: str) -> None:
+    def _resolve_token(self, token: str, by: ResolvedBy) -> None:
         with self._lock:
             pending = self._pending_by_token.pop(token, None)
             if pending is None:
                 return
             self._pending_by_rpc.pop(pending.rpc_key, None)
-        self._notify_resolved(token)
+        self._notify_resolved(token, by)
 
     def _expire_pending(self) -> None:
         now_ms = int(time.time() * 1000)
@@ -763,9 +1056,9 @@ class CodexTuiProxy:
             for rpc_key in expired_suppressions:
                 self._suppressed_by_rpc.pop(rpc_key, None)
         for token in expired:
-            self._resolve_token(token)
+            self._resolve_token(token, ResolvedBy.EXPIRED)
         for token in expired_suppression_tokens:
-            self._notify_resolved(token)
+            self._notify_resolved(token, ResolvedBy.EXPIRED)
 
     def _clear_connection(self, generation: int) -> None:
         with self._lock:
@@ -785,7 +1078,9 @@ class CodexTuiProxy:
             self._events = None
             self._decisions = None
             self._connection_stop = None
+            self._native_channel = None
             self._primary_connection_generation = 0
+            self._primary_released.set()
         if decisions is not None:
             while True:
                 try:
@@ -795,14 +1090,14 @@ class CodexTuiProxy:
                 if isinstance(event, _VoiceDecision) and event.receipt is not None:
                     event.receipt.cancel()
         for token in unresolved:
-            self._notify_resolved(token)
+            self._notify_resolved(token, ResolvedBy.CANCELLED)
 
-    def _notify_resolved(self, token: str) -> None:
+    def _notify_resolved(self, token: str, by: ResolvedBy) -> None:
         callback = self._on_approval_resolved
         if callback is None:
             return
         try:
-            callback(token)
+            callback(token, by)
         except Exception:
             pass
 
@@ -1034,9 +1329,13 @@ def _rpc_key(value: str | int) -> tuple[str, str]:
     return ("string" if isinstance(value, str) else "integer", str(value))
 
 
+def _native_background(request_id: object) -> bool:
+    return isinstance(request_id, str) and request_id.startswith(_NATIVE_BACKGROUND_REQUEST_PREFIXES)
+
+
 def _resume_request(
     message: dict[str, Any], primary: bool
-) -> tuple[tuple[str, str], str] | None:
+) -> tuple[tuple[str, str], _ThreadSelection] | None:
     method = message.get("method")
     if method == "thread/resume":
         params = message.get("params")
@@ -1048,15 +1347,15 @@ def _resume_request(
     else:
         return None
     try:
-        return _rpc_key(_rpc_id(message.get("id"))), thread_id
+        return _rpc_key(_rpc_id(message.get("id"))), _ThreadSelection(thread_id, method == "thread/start")
     except ValueError:
         return None
 
 
 def _take_resume_request(
     message: dict[str, Any],
-    resume_requests: dict[tuple[str, str], str],
-) -> str | None:
+    resume_requests: dict[tuple[str, str], _ThreadSelection],
+) -> _ThreadSelection | None:
     if "method" in message:
         return None
     try:

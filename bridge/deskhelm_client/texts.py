@@ -25,6 +25,12 @@ RESULT_TEXT = {
     "connection_lost": "与 Bridge 的连接中断，结果未知",
     "timeout": "Bridge 没有及时回应，结果未知",
     "client_busy": "操作太多，请稍后再试",
+    "invalid_attachment": "附件或文件名无效，请重新选择",
+    "attachment_too_large": "附件超过 8 MiB，请选择较小的文件",
+    "attachment_storage_full": "电脑上的附件暂存空间已满",
+    "attachment_unavailable": "电脑无法暂存这个附件",
+    "upload_busy": "电脑正在接收其他附件，请稍后再试",
+    "upload_timeout": "附件上传超时，请检查连接",
 }
 
 ACTIVITY_TEXT = {
@@ -33,6 +39,7 @@ ACTIVITY_TEXT = {
     "working": "工作中",
     "waiting_approval": "等待批准",
     "waiting_input": "等待输入",
+    "observed": "已发现 · 仅查看",
 }
 
 OUTCOME_TEXT = {
@@ -92,7 +99,13 @@ def result_text(code: str) -> str:
 def activity_text(view: dict[str, Any]) -> str:
     if view.get("lifecycle") == "disconnected":
         return "已断开"
+    if presence_only(view):
+        return ACTIVITY_TEXT["observed"]
     return ACTIVITY_TEXT.get(str(view.get("activity")), str(view.get("activity") or ""))
+
+
+def presence_only(view: dict[str, Any]) -> bool:
+    return view.get("activity") == "observed" or (view.get("capabilities") or {}).get("presence_only") is True
 
 
 def outcome_text(outcome: dict[str, Any] | None) -> str:

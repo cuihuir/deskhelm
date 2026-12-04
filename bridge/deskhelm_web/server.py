@@ -32,6 +32,7 @@ from deskhelm_client.texts import (
     TOOL_TEXT,
 )
 from deskhelm_client.transcript import Transcript
+from deskhelm_host.attachments import MAX_FILE_BYTES, AttachmentError, stage_attachment
 from deskhelm_protocol import SessionKey
 from deskhelm_protocol.model import MAX_IDENTITY_CHARS, MAX_LABEL_CHARS, MAX_TEXT_CHARS, answers_field
 
@@ -51,6 +52,7 @@ WORDS = {
 }
 _SEPARATOR = "\u001f"
 _COMMAND_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
+_CLAUDE_NATIVE_ID = re.compile(r"native-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})")
 _CATALOG_FIELDS = (
     "agent_capabilities",
     "model",
@@ -220,6 +222,26 @@ class WebSurface(WebHttp):
             kind, key, payload, command_id = _control(value)
         except ValueError:
             return 400, {"error": "invalid_control_request"}
+        if isinstance(value, dict) and "attachment" in value:
+            if not self.client.connected:
+                return 503, {"error": "bridge_unavailable"}
+            session = self.client.console().sessions.get(key)
+            rejection = None
+            if session is None:
+                rejection = "target_not_found"
+            elif session.get("lifecycle") != "active":
+                rejection = "target_inactive"
+            elif not session.get("capabilities", {}).get("prompt_attachment"):
+                rejection = "unsupported"
+            if rejection:
+                return 200, {"command_id": command_id, "status": "rejected", "code": rejection,
+                             "duplicate": False, "message": result_text(rejection)}
+            try:
+                payload["attachment"] = stage_attachment(value["attachment"], self.client.client_id, key, command_id)
+            except AttachmentError as error:
+                return error.status, {"error": error.code}
+            except (ValueError, OSError):
+                return 503, {"error": "attachment_unavailable"}
         result = self.client.command(kind, key, payload, command_id=command_id)
         if result.code == "bridge_unavailable":
             return 503, {"error": "bridge_unavailable", "message": result_text(result.code)}
@@ -306,11 +328,14 @@ def _control(value: object) -> tuple[str, SessionKey, dict[str, Any], str | None
     command_id = value.get("command_id")
     if command_id is not None and (not isinstance(command_id, str) or not _COMMAND_ID.fullmatch(command_id)):
         raise ValueError("command_id is invalid")
+    attached = "attachment" in value
+    if attached and (kind != "submit_prompt" or command_id is None):
+        raise ValueError("attachments require a named submit")
     if kind in ("focus", "interrupt"):
         return kind, key, {}, command_id
     if kind == "submit_prompt":
         text = value.get("text")
-        if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT_CHARS:
+        if not isinstance(text, str) or (not text.strip() and not attached) or len(text) > MAX_TEXT_CHARS:
             raise ValueError("prompt is invalid")
         return kind, key, {"text": text}, command_id
     if kind in ("approve", "reject"):
@@ -333,8 +358,9 @@ def _control(value: object) -> tuple[str, SessionKey, dict[str, Any], str | None
 
 def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, preview: str, now: int) -> dict[str, Any]:
     runtime = view.get("runtime") if isinstance(view.get("runtime"), dict) else {}
+    capabilities = view.get("capabilities") if isinstance(view.get("capabilities"), dict) else {}
     outcome = view.get("last_outcome") if isinstance(view.get("last_outcome"), dict) else None
-    return {
+    payload = {
         "key": _joined(key),
         **key.to_dict(),
         "label": agent_label(key.agent_id, runtime.get("runtime_name", "")),
@@ -343,7 +369,9 @@ def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, previe
         "activity": view.get("activity") or "",
         "attention": bool(view.get("attention")),
         "outcome": None if outcome is None else {"status": outcome.get("status"), "failure": outcome.get("failure")},
-        "capabilities": view.get("capabilities") if isinstance(view.get("capabilities"), dict) else {},
+        "capabilities": capabilities,
+        # Older HTTP processes forward vendor flags but accept only prompt text.
+        "max_attachment_bytes": MAX_FILE_BYTES if capabilities.get("prompt_attachment") else 0,
         "approvals": [
             {name: ticket.get(name) for name in ("approval_id", "kind", "summary", "expires_at", "answerable")}
             for ticket in view.get("approvals", [])
@@ -354,3 +382,11 @@ def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, previe
         "catalog_rev": int(view.get("catalog_rev") or 0),
         "preview": preview,
     }
+    if key.agent_id == "claude" and capabilities.get("presence_only") is True and view.get("lifecycle") == "active":
+        native_id = _CLAUDE_NATIVE_ID.fullmatch(key.session_id)
+        if native_id:
+            payload["terminal_handoff"] = {
+                "message": "先复制命令。退出电脑上的 Claude Code 后，在原项目目录运行。",
+                "command": f"deskhelm agent claude resume {native_id[1]}",
+            }
+    return payload

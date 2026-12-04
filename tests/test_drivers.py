@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 if str(TESTS) not in sys.path:
@@ -15,8 +16,9 @@ from helpers.replay import _FakeVendor, _QueueTransport  # noqa: E402
 
 from deskhelm_acp_adapter import AcpSession, GrokFlavor  # noqa: E402
 from deskhelm_claude_adapter.command import claude_argv  # noqa: E402
-from deskhelm_claude_adapter.driver import MAX_PENDING_APPROVALS, ClaudeSession  # noqa: E402
+from deskhelm_claude_adapter.driver import MAX_INLINE_IMAGE_BYTES, MAX_PENDING_APPROVALS, ClaudeSession  # noqa: E402
 from deskhelm_codex_adapter.driver import CodexSession  # noqa: E402
+from deskhelm_host.attachments import Attachment  # noqa: E402
 from deskhelm_protocol import EffectKind, EffectOutcome, FactKind, SessionKey  # noqa: E402
 
 
@@ -59,9 +61,10 @@ class _DriverCase(unittest.TestCase):
     def start(self, factory):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        self.cwd = Path(directory.name)
         self.vendor = _FakeVendor()
         self.clock = [1_000_000]
-        self.driver = factory(Path(directory.name), self.vendor, lambda: self.clock[0])
+        self.driver = factory(self.cwd, self.vendor, lambda: self.clock[0])
         self.facts = _Recorder()
         self.driver.start(self.facts)
         self.addCleanup(self.driver.close)
@@ -204,6 +207,41 @@ class ClaudeDriverTests(_DriverCase):
         self.assertEqual(self.facts.of(FactKind.TOOL)[0][0]["label"], "tool")
         self.assertNotIn("secret-argument", json.dumps(self.facts.facts))
 
+    def test_image_prompt_uses_one_native_message_and_keeps_its_echo_private(self) -> None:
+        staged = self.cwd / "staged-file"
+        staged.write_bytes(b"image")
+        attachment = Attachment(path=staged, name="diagram.png", media_type="image/png")
+        with patch("deskhelm_claude_adapter.driver.resolve_attachment", return_value=attachment) as resolve:
+            outcome = self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "", "attachment": "e" * 64})
+        frame = self.vendor.written.get(timeout=2)
+        self.feed(frame, {"type": "result", "subtype": "success", "result": ""})
+        self.facts.wait_for(FactKind.TURN_TERMINAL)
+
+        self.assertTrue(self.driver.capabilities.prompt_attachment)
+        self.assertIs(outcome, EffectOutcome.ACCEPTED)
+        resolve.assert_called_once_with("e" * 64, "c1")
+        self.assertEqual(frame["message"]["content"], [{"type": "image", "source": {
+            "type": "base64", "media_type": "image/png", "data": "aW1hZ2U=",
+        }}])
+        self.assertEqual([content["text"] for _, content in self.facts.of(FactKind.MESSAGE)], ["📎 diagram.png"])
+
+    def test_large_image_uses_local_path_and_suppresses_a_text_echo(self) -> None:
+        staged = self.cwd / "staged-large"
+        staged.write_bytes(b"x" * (MAX_INLINE_IMAGE_BYTES + 1))
+        attachment = Attachment(path=staged, name="large.webp", media_type="image/webp")
+        with patch("deskhelm_claude_adapter.driver.resolve_attachment", return_value=attachment):
+            outcome = self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "review", "attachment": "e" * 64})
+        blocks = self.vendor.written.get(timeout=2)["message"]["content"]
+        self.assertEqual(blocks, [{"type": "text", "text": f'review\n\nAttached file: "{staged}"'}])
+        self.feed(
+            {"type": "user", "message": {"role": "user", "content": blocks[0]["text"]}},
+            {"type": "result", "subtype": "success", "result": ""},
+        )
+        self.facts.wait_for(FactKind.TURN_TERMINAL)
+
+        self.assertIs(outcome, EffectOutcome.ACCEPTED)
+        self.assertEqual([content["text"] for _, content in self.facts.of(FactKind.MESSAGE)], ["review\n\n📎 large.webp"])
+
     def test_the_synthetic_stream_keeps_thoughts_and_errors_private_and_arguments_in_content(self) -> None:
         lines = _lines("claude-stream", "synthetic-turn.jsonl")
         self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "Reply pong"})
@@ -313,7 +351,9 @@ class AcpDriverTests(_DriverCase):
         )
         _written(self.vendor)
         self.feed(
-            {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}},
+            {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {
+                "loadSession": True, "promptCapabilities": {"image": True},
+            }}},
             {"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "vendor-session"}},
         )
         self.facts.wait_for(FactKind.READY)
@@ -325,6 +365,38 @@ class AcpDriverTests(_DriverCase):
             "method": "session/request_permission",
             "params": {"toolCall": {"title": "Execute `rm -rf ~/x`", "kind": "execute"}, "options": options},
         }
+
+    def test_file_prompt_uses_local_path_and_suppresses_split_echo(self) -> None:
+        path = self.cwd / "staged-file"
+        attachment = Attachment(path=path, name="example.txt", media_type="application/octet-stream")
+        with patch("deskhelm_acp_adapter.driver.resolve_attachment", return_value=attachment):
+            outcome = self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "review", "attachment": "e" * 64})
+        request = self.vendor.written.get(timeout=2)
+        self.assertEqual(request["method"], "session/prompt")
+        self.assertEqual(request["params"]["prompt"], [{"type": "text", "text": f'review\n\nAttached file: "{path}"'}])
+        self.feed(
+            {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "review\n\nAttached file: "}}}},
+            {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": f'"{path}"'}}}},
+            {"id": request["id"], "result": {"stopReason": "end_turn"}},
+        )
+        self.facts.wait_for(FactKind.TURN_TERMINAL)
+
+        self.assertTrue(self.driver.capabilities.prompt_attachment)
+        self.assertIs(outcome, EffectOutcome.ACCEPTED)
+        self.assertEqual([content["text"] for _, content in self.facts.of(FactKind.MESSAGE)], ["review\n\n📎 example.txt"])
+
+    def test_agent_image_capability_enables_native_acp_content(self) -> None:
+        path = self.cwd / "staged-file"
+        path.write_bytes(b"image")
+        attachment = Attachment(path=path, name="example.png", media_type="image/png")
+        with patch("deskhelm_acp_adapter.driver.resolve_attachment", return_value=attachment):
+            outcome = self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "", "attachment": "e" * 64})
+        request = self.vendor.written.get(timeout=2)
+
+        self.assertIs(outcome, EffectOutcome.ACCEPTED)
+        self.assertEqual(request["params"]["prompt"], [{"type": "image", "mimeType": "image/png", "data": "aW1hZ2U="}])
 
     def test_yolo_session_reports_unanswerable_approvals(self) -> None:
         self.feed(
@@ -689,6 +761,45 @@ class CodexDriverTests(unittest.TestCase):
         self.assertEqual((message["role"], message["command_id"]), ("user", "c1"))
         self.assertEqual((started["turn_ref"], started["command_id"]), ("c1", "c1"))
 
+    def test_attached_image_stays_native_across_idle_steer_fallback(self) -> None:
+        self.inject(self.turn_started())
+        attachment = Attachment(path=Path("/private-stage/input"), name="photo.png", media_type="image/png")
+        with patch("deskhelm_codex_adapter.app_server.resolve_attachment", return_value=attachment) as resolve:
+            outcome = self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "review", "attachment": "e" * 64})
+            steer = self.outgoing(lambda message: message.get("method") == "turn/steer")
+            self.inject({"id": steer["id"], "error": {"code": -32600, "message": "no active turn to steer"}})
+            start = self.outgoing(lambda message: message.get("method") == "turn/start")
+        self.inject({"method": "item/completed", "params": {"threadId": "thread-1", "item": {
+            "id": "native-echo", "type": "userMessage", "content": start["params"]["input"],
+        }}})
+
+        self.assertTrue(self.driver.capabilities.prompt_attachment)
+        self.assertIs(outcome, EffectOutcome.ACCEPTED)
+        resolve.assert_called_once_with("e" * 64, "c1")
+        self.assertEqual(steer["params"]["input"], start["params"]["input"])
+        self.assertEqual(start["params"]["input"], [
+            {"type": "text", "text": "review"}, {"type": "localImage", "path": str(attachment.path)},
+        ])
+        self.assertEqual([content["text"] for _, content in self.facts.of(FactKind.MESSAGE)], ["review\n\n📎 photo.png"])
+
+    def test_attached_file_uses_one_path_prompt_without_echoing_it(self) -> None:
+        ref = "e" * 64
+        attachment = Attachment(path=Path("/private-stage/input"), name="review.txt", media_type="application/octet-stream")
+        with patch("deskhelm_codex_adapter.app_server.resolve_attachment", side_effect=ValueError):
+            missing = self.driver.perform(EffectKind.SUBMIT, {"command_id": "missing", "text": "", "attachment": ref})
+        self.assertIs(missing, EffectOutcome.UNDELIVERED)
+        self.assertIsNone(self.driver.state().turn_ref)
+        with patch("deskhelm_codex_adapter.app_server.resolve_attachment", return_value=attachment):
+            outcome = self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "", "attachment": ref})
+        start = self.outgoing(lambda message: message.get("method") == "turn/start")
+        self.inject({"method": "item/completed", "params": {"threadId": "thread-1", "item": {
+            "id": "native-echo", "type": "userMessage", "content": start["params"]["input"],
+        }}})
+
+        self.assertIs(outcome, EffectOutcome.ACCEPTED)
+        self.assertEqual(start["params"]["input"], [{"type": "text", "text": 'Attached file: "/private-stage/input"'}])
+        self.assertEqual([content["text"] for _, content in self.facts.of(FactKind.MESSAGE)], ["📎 review.txt"])
+
     def test_a_refused_steer_is_a_notice_and_the_turn_goes_on(self) -> None:
         self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "first"})
         self.answer("turn/start", {"turn": {"id": "turn-1", "items": [], "status": "inProgress"}})
@@ -731,6 +842,13 @@ class CodexDriverTests(unittest.TestCase):
         )
         self.facts.wait_for(FactKind.REQUEST_OPENED)
         opened = self.facts.of(FactKind.REQUEST_OPENED)[0][0]
+
+        with patch("deskhelm_codex_adapter.app_server.resolve_attachment") as resolve:
+            rejected = self.driver.perform(
+                EffectKind.SUBMIT, {"command_id": "question-file", "text": "option one", "attachment": "e" * 64}
+            )
+        self.assertIs(rejected, EffectOutcome.UNDELIVERED)
+        resolve.assert_not_called()
 
         outcome = self.driver.perform(EffectKind.SUBMIT, {"command_id": "c9", "text": "option one"})
         reply = self.outgoing(lambda message: message.get("id") == 77)

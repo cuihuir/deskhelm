@@ -4,7 +4,7 @@
 
 import { copyText, h, icon, nearBottom } from "../dom.js";
 import { diffBlock, looksLikeDiff, renderMarkdown } from "../markdown.js";
-import { countdown, historyHint, outcomeText, resolutionText, toolIcon, toolStatusText, toolWord } from "../text.js";
+import { countdown, historyHint, outcomeText, presenceOnly, resolutionText, toolIcon, toolStatusText, toolWord } from "../text.js";
 
 const STREAM_RENDER_MS = 50;
 const MAX_STREAM_RENDER_MS = 1000;
@@ -59,13 +59,15 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     dirty.clear();
     const session = store.selected();
     if (!session) {
-      list.replaceChildren(store.state.sessions.size ? h("div") : hero());
+      list.replaceChildren(hero());
       tail.replaceChildren();
       jump.hidden = true;
       return;
     }
     list.replaceChildren();
-    for (const item of store.items(key).values()) place(item);
+    if (!presenceOnly(session)) {
+      for (const item of store.items(key).values()) place(item);
+    }
     renderTail();
     const position = positions.get(key);
     scroller.scrollTop = typeof position === "number" ? position : scroller.scrollHeight;
@@ -95,9 +97,9 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     }
   }
 
-  function markdown(text) {
+  function markdown(text, previews) {
     try {
-      return renderMarkdown(text);
+      return renderMarkdown(text, previews);
     } catch (error) {
       console.error(error);
       return document.createTextNode(text);
@@ -111,7 +113,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     if (item.role === "system") {
       return h("div", { class: "msg system" }, h("p", { text: item.text }));
     }
-    const body = h("div", { class: "md" }, markdown(item.text));
+    const body = h("div", { class: "md" }, markdown(item.text, !item.streaming));
     if (item.streaming && !item.text) body.append(dots());
     const node = h("div", { class: item.streaming ? "msg assistant is-streaming" : "msg assistant" }, body);
     if (!item.streaming && item.text && navigator.clipboard) {
@@ -376,6 +378,11 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
 
   function renderTail() {
     const session = store.selected();
+    if (presenceOnly(session)) {
+      tail.replaceChildren(h("div", { class: "empty" },
+        h("p", { class: "hint", text: "请在原生终端查看对话或继续操作。" })));
+      return;
+    }
     const transcript = store.items(key);
     const nodesInTail = [];
     if (session) {
@@ -431,8 +438,8 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       "div",
       { class: "hero" },
       h("img", { src: "/assets/icon.svg", alt: "", width: "40", height: "40" }),
-      h("h2", { text: "还没有会话" }),
-      h("p", { text: "在项目目录里启动一个 Agent，它会出现在这里：" }),
+      h("h2", { text: "还没有可交互的会话" }),
+      h("p", { text: "在项目目录里用 DeskHelm 启动一个会话。" }),
       h("div", { class: "commands" }, commands.map((command) => h("code", { text: command }))),
     );
   }
@@ -494,7 +501,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
         if (!ids.size) expanded.delete(changed);
       }
     }
-    if (changed !== key) return;
+    if (changed !== key || presenceOnly(store.selected())) return;
     const item = store.items(key).get(id);
     if (op === "append" && item && nodes.has(id)) {
       dirty.add(id);
@@ -519,6 +526,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     else if (arrived && item.type === "turn") actions.announce(outcomeText(item));
   });
   const refreshApprovals = () => {
+    if (presenceOnly(store.selected())) return;
     for (const item of store.items(key).values()) {
       if (item.type === "approval") place(item);
       else if (item.type === "input" && cardStates.get(`${key}\u001f${item.id}`) !== questionStatus(item).signature) place(item);

@@ -1,0 +1,5 @@
+{
+  "name": "deskhelm-live",
+  "version": "0.1.0",
+  "description": "Connects this Claude Code terminal to the local DeskHelm operator."
+}

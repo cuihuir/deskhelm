@@ -16,16 +16,21 @@ network is needed; Playwright drives the given Chrome and downloads no browser.
 from __future__ import annotations
 
 import argparse
+from base64 import b64decode
 from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue
+import struct
 import sys
 import tempfile
 import threading
 import time
+from unittest.mock import patch
+import zlib
 
 from deskhelm_core.server import BridgeServer
 from deskhelm_host import BridgeLink, SessionState
+from deskhelm_host.attachments import resolve_attachment
 from deskhelm_protocol import (
     ApprovalOverflow,
     ApprovalSupport,
@@ -46,6 +51,15 @@ TOKEN = "check-web-page-token-0123456789"
 CODEX = SessionKey("codex", "local-3f2a9c", "deskhelm")
 CLAUDE = SessionKey("claude", "local-77b1e0", "website")
 GROK = SessionKey("grok", "local-0c9d41", "deskhelm")
+NATIVE_GROK = (
+    SessionKey("grok", "native-01111111-1111-7111-8111-111111111111", GROK.project_id),
+    SessionKey("grok", "native-01111111-1111-7111-8111-222222222222", GROK.project_id),
+)
+NATIVE_CLAUDE_ID = "01111111-1111-7111-8111-333333333333"
+NATIVE_CLAUDE = (
+    SessionKey("claude", "native-not-a-uuid-44444444", CLAUDE.project_id),
+    SessionKey("claude", f"native-{NATIVE_CLAUDE_ID}", CLAUDE.project_id),
+)
 CATALOG = {
     "model": "gpt-5.5-codex",
     "reasoning_effort": "medium",
@@ -112,7 +126,7 @@ class ScriptedDriver:
         return self.outcome
 
     def state(self) -> SessionState:
-        return SessionState(ready=True, open_requests=self.open_requests)
+        return SessionState(ready=not self.capabilities.presence_only, open_requests=self.open_requests)
 
     def wait(self) -> int:
         return 0
@@ -151,7 +165,8 @@ def capabilities(**changes) -> CapabilityMatrix:
 
 
 def host(path: Path, key: SessionKey, driver: ScriptedDriver) -> BridgeLink:
-    link = BridgeLink(path, key, driver, client_id=f"check-{key.agent_id}", reconnect_initial=0.05, reconnect_max=0.1)
+    link = BridgeLink(path, key, driver, client_id=f"check-{key.agent_id}-{key.session_id[-8:]}",
+                      reconnect_initial=0.05, reconnect_max=0.1)
     link.start()
     if not link.opened.wait(3):
         raise RuntimeError("the session did not open")
@@ -188,6 +203,116 @@ def select_session(page: Page, name: str) -> None:
         drawer.click()
     page.locator("#session-list .session", has_text=name).click()
     page.locator("#topbar h1", has_text=name).wait_for(timeout=5000)
+
+
+def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: Check, shots: Path | None) -> None:
+    hint = "只有通过 DeskHelm 启动的会话才能在这里交互。"
+    handoff = "先复制命令。退出电脑上的 Claude Code 后，在原项目目录运行。"
+    command = f"deskhelm agent claude resume {NATIVE_CLAUDE_ID}"
+    for page, mode in ((desktop, "desktop"), (mobile, "mobile")):
+        select_session(page, "Codex")
+        draft = f"{mode} draft before native presence"
+        page.fill("#prompt", draft)
+        drawer = page.locator(".topbar button.only-narrow")
+        if drawer.is_visible():
+            drawer.click()
+        summary = page.locator(".presence-section summary", has_text="仅查看的会话（4）")
+        summary.wait_for(timeout=5000)
+        rows = page.locator(".presence-section .session")
+        target = rows.filter(has_text="22222222")
+        check(f"{mode} starts with native presence collapsed after the managed rows",
+              not target.is_visible()
+              and page.locator("#session-list > :last-child").evaluate("node => node.matches('details.presence-section')")
+              and page.locator("#session-list [aria-current=true]").get_by_text("Codex").is_visible())
+        if shots:
+            page.screenshot(path=str(shots / f"{mode}-native-presence-collapsed.png"))
+        if mode == "desktop":
+            summary.press("Enter")
+        else:
+            summary.tap()
+        target.wait_for(timeout=5000)
+        check(f"{mode} distinguishes two native sessions in the same project",
+              rows.filter(has_text="Grok").count() == 2 and rows.filter(has_text="11111111").count() == 1)
+        posts = []
+
+        def record_command(request):
+            if request.method == "POST" and "/api/" in request.url:
+                posts.append(request.url)
+
+        page.on("request", record_command)
+        try:
+            if mode == "desktop":
+                target.press("Enter")
+            else:
+                target.tap()
+            page.locator(".presence-hint", has_text=hint).wait_for(timeout=5000)
+            check(f"{mode} explains native presence without switching away, sending commands, or losing the draft",
+                  announced(page, hint) and not posts
+                  and page.locator("#topbar h1").text_content() == "Codex"
+                  and page.locator("#prompt").input_value() == draft
+                  and target.get_attribute("aria-current") is None
+                  and summary.is_visible())
+            page.locator(".presence-section .session", has_text="44444444").click()
+            check(f"{mode} keeps generic instructions for malformed Claude identifiers",
+                  page.locator(".presence-hint", has_text=hint).is_visible()
+                  and page.locator(".presence-handoff").is_hidden())
+
+            native_claude = page.locator(".presence-section .session", has_text="33333333")
+            native_claude.click()
+            page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+            copy = page.get_by_role("button", name="复制命令")
+            if mode == "mobile":
+                copy.tap()
+            else:
+                copy.press("Enter")
+            check(f"{mode} copies the exact Claude resume command without sending or changing sessions",
+                  page.locator(".presence-hint", has_text=handoff).is_visible()
+                  and page.locator(".presence-handoff code").text_content() == command
+                  and announced(page, "已复制命令")
+                  and page.evaluate("navigator.clipboard.readText()") == command
+                  and page.locator("#topbar h1").text_content() == "Codex"
+                  and page.locator("#prompt").input_value() == draft
+                  and native_claude.get_attribute("aria-current") is None and not posts)
+            if mode == "desktop":
+                page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: undefined})")
+                copy.press("Enter")
+                check("the command can be selected when browser clipboard access is unavailable",
+                      announced(page, "已选中命令，可手动复制。")
+                      and page.evaluate("String(window.getSelection())") == command)
+                page.evaluate("window.getSelection().removeAllRanges()")
+        finally:
+            page.remove_listener("request", record_command)
+        if shots:
+            page.screenshot(path=str(shots / f"{mode}-native-presence.png"))
+
+    links.pop().close()
+    for page, mode in ((desktop, "desktop"), (mobile, "mobile")):
+        page.locator(".presence-section summary", has_text="仅查看的会话（3）").wait_for(timeout=5000)
+        check(f"{mode} removes the command when its Claude lease closes",
+              page.locator(".presence-section .session", has_text="11111111").is_visible()
+              and page.locator(".presence-hint").count() == 0)
+    links.pop().close()
+    links.pop().close()
+    for page, mode in ((desktop, "desktop"), (mobile, "mobile")):
+        page.locator(".presence-section summary", has_text="仅查看的会话（1）").wait_for(timeout=5000)
+        check(f"{mode} keeps the disclosure expanded when an observed lease closes",
+              page.locator(".presence-section .session", has_text="11111111").is_visible()
+              and page.locator(".presence-hint").count() == 0)
+
+    # Keep just a native lease. An older page may have saved it as its preferred session.
+    native_key = desktop.locator(".presence-section .session").get_attribute("data-key")
+    for link in links[:-1]:
+        link.close()
+    del links[:-1]
+    desktop.evaluate("key => localStorage.setItem('deskhelm-web-selection', key)", native_key)
+    desktop.reload()
+    desktop.locator("#connection", has_text="已连接 · 1 个会话").wait_for(timeout=5000)
+    check("a presence-only snapshot keeps the launch instructions and never restores a native selection",
+          desktop.locator("#topbar h1").text_content() == "DeskHelm"
+          and desktop.get_by_role("heading", name="还没有可交互的会话").is_visible()
+          and desktop.locator("#composer").is_hidden()
+          and desktop.locator(".presence-section summary", has_text="仅查看的会话（1）").is_visible()
+          and desktop.locator(".presence-section .session").is_hidden())
 
 
 def shared_session(desktop: Page, mobile: Page, driver: ScriptedDriver, check: Check, shots: Path | None) -> None:
@@ -436,6 +561,222 @@ def reconnect_page(desktop: Page, mobile: Page, driver: ScriptedDriver, check: C
           mobile.locator(".items .msg.user", has_text="prompt draft").count() == 3)
 
 
+def check_images(page: Page, codex: ScriptedDriver, check: Check, shots: Path | None) -> None:
+    remote = "https://fixture-images.example"
+
+    def chunk(name: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    row = b"\0" + b"\x24\x62\x91" * 320 + b"\xa4\xcc\xdf" * 320
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 640, 280, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(row * 280)) + chunk(b"IEND", b""))
+    jpeg = b64decode(
+        "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8Q"
+        "EBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+        "EBAQEBAQEBD/wAARCAACAAMDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAAB//EABQQAQAAAAAAAAAAAAAAAAAAAAD/"
+        "xAAUAQEAAAAAAAAAAAAAAAAAAAAH/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8ADC2In//Z"
+    )
+    webp = b64decode("UklGRjYAAABXRUJQVlA4ICoAAACwAQCdASoDAAIAAgA0JaACdLoABGaAAP7v3l/52thiCpf/wrW9nsDydAA=")
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>'
+    images = {
+        "/board": ("image/png", png),
+        "/jpeg": ("image/jpeg", jpeg),
+        "/webp": ("image/webp", webp),
+        "/svg": ("image/svg+xml", svg),
+        "/spoof": ("image/png", svg),
+        "/oversize": ("image/png", b"\0" * (4 * 1024 * 1024 + 1)),
+        "/wide": ("image/png", png[:16] + struct.pack(">I", 8193) + png[20:]),
+    }
+    requests: list[tuple[str, dict[str, str]]] = []
+    controls: list[str] = []
+
+    def respond(route: Route) -> None:
+        path = route.request.url.removeprefix(remote)
+        requests.append((path, route.request.all_headers()))
+        cors = {"Access-Control-Allow-Origin": "*"}
+        if path == "/redirect":
+            route.fulfill(status=302, headers={**cors, "Location": f"{remote}/followed"})
+        elif path in images:
+            kind, body = images[path]
+            route.fulfill(content_type=kind, headers=cors, body=body)
+        else:
+            route.fulfill(status=404, headers=cors)
+
+    page.route(f"{remote}/**", respond)
+    page.on("request", lambda request: controls.append(request.url) if request.url.endswith("/api/control") else None)
+    page.context.add_cookies([{"name": "fixture-cookie", "value": "must-not-send", "url": remote,
+                               "secure": True, "sameSite": "None"}])
+    body = f"""Image fixture
+
+![Board diagram]({remote}/board)
+![JPEG diagram]({remote}/jpeg)
+![WebP diagram]({remote}/webp)
+![Vector diagram]({remote}/svg)
+![Spoofed diagram]({remote}/spoof)
+![Large response]({remote}/oversize)
+![Wide image]({remote}/wide)
+![Redirected image]({remote}/redirect)
+![Local](file:///tmp/fixture.png)
+![Relative](./fixture.png)
+![Loopback](https://127.0.0.1/fixture.png)
+![IPv6](https://[::1]/fixture.png)
+![Plain HTTP](http://fixture-images.example/fixture.png)
+![Embed](data:image/png;base64,AA==)
+![Credentials](https://user:pass@fixture-images.example/fixture.png)
+<img src="{remote}/raw-html">
+`![Inline code]({remote}/inline-code)`
+
+```md
+![Fenced code]({remote}/fenced-code)
+```
+"""
+    reply = page.locator(".msg.assistant", has_text="Image fixture")
+    button = reply.get_by_role("button", name="查看图片 · Board diagram · fixture-images.example")
+    codex.emit(FactKind.MESSAGE, {"message_ref": "md-images", "role": "assistant", "phase": "delta"}, {"text": body})
+    reply.wait_for(timeout=5000)
+    check("a streaming reply offers no image requests or image actions", not requests and button.count() == 0)
+    codex.emit(FactKind.MESSAGE, {"message_ref": "md-images", "role": "assistant", "phase": "complete"}, {"text": body})
+    button.wait_for(timeout=5000)
+    page.reload()
+    button.wait_for(timeout=5000)
+    check("a completed reply and its replay have no automatic image fetch", not requests and reply.locator("img").count() == 0)
+    check("unsafe URLs, HTML and code produce no preview controls",
+          reply.locator(".image-preview").count() == 8 and "![Local](file:///tmp/fixture.png)" in reply.text_content()
+          and "<img src=" in reply.text_content() and "![Fenced code]" in reply.locator("pre").text_content())
+    button.focus()
+    page.keyboard.press("Enter")
+    thumbnail = reply.locator("img[alt='Board diagram']")
+    thumbnail.wait_for(timeout=5000)
+    check("keyboard activation decodes and sizes a real remote thumbnail",
+          thumbnail.evaluate("img => img.complete && img.naturalWidth === 640 && img.width <= 480"))
+    check("the browser sends no credentials or referrer",
+          [path for path, _ in requests] == ["/board"]
+          and not {"referer", "cookie", "authorization"}.intersection(requests[0][1]) and not controls)
+    if shots:
+        reply.locator(".image-preview").first.screenshot(path=str(shots / "image-preview.png"))
+    viewport = page.viewport_size
+    page.set_viewport_size({"width": 390, "height": 780})
+    check("a large thumbnail fits the narrow layout",
+          thumbnail.evaluate("img => img.getBoundingClientRect().right <= window.innerWidth"))
+    if shots:
+        reply.locator(".image-preview").first.screenshot(path=str(shots / "image-preview-narrow.png"))
+    page.set_viewport_size(viewport)
+    for label in ("JPEG diagram", "WebP diagram"):
+        card = reply.locator(".image-preview", has_text=label)
+        card.get_by_role("button").click()
+        card.locator("img").wait_for(timeout=5000)
+        check(f"{label} decodes at its native dimensions", card.locator("img").evaluate("img => img.naturalWidth === 3"))
+    for label in ("Vector diagram", "Spoofed diagram", "Large response", "Wide image", "Redirected image"):
+        card = reply.locator(".image-preview", has_text=label)
+        card.get_by_role("button").click()
+        card.get_by_role("status").get_by_text("图片无法显示").wait_for(timeout=5000)
+        check(f"{label} falls back to text", card.locator("img").count() == 0)
+    check("a redirect is never followed and previews never post a control command",
+          [path for path, _ in requests] == list(images) + ["/redirect"] and not controls)
+
+
+def check_attachments(page: Page, codex: ScriptedDriver, check: Check, shots: Path | None) -> None:
+    posts: list[dict] = []
+
+    def record(request) -> None:
+        if request.url.endswith("/api/control"):
+            posts.append(request.post_data_json)
+
+    def pick(file) -> None:
+        with page.expect_file_chooser() as chosen:
+            attach.click()
+        chosen.value.set_files(file)
+
+    attach = page.get_by_role("button", name="添加附件")
+    remove = page.get_by_role("button", name="移除附件")
+    codex_row = page.locator("#session-list .session", has_text="Codex")
+    claude_row = page.locator("#session-list .session", has_text="Claude")
+    chip = page.locator(".attachment-chip")
+    fixture = {"name": "empty.txt", "mimeType": "text/plain", "buffer": b""}
+    page.on("request", record)
+    try:
+        with page.expect_file_chooser() as stale:
+            attach.click()
+        claude_row.click()
+        check("a session without attachment support hides the picker", attach.is_hidden())
+        codex_row.click()
+        stale.value.set_files(fixture)
+        check("a stale picker cannot attach a file after changing sessions",
+              chip.is_hidden() and not posts)
+
+        with tempfile.TemporaryDirectory() as directory:
+            oversized = Path(directory) / "large.bin"
+            with oversized.open("wb") as file:
+                file.truncate(8 * 1024 * 1024 + 1)
+            pick(oversized)
+            check("the picker rejects files over 8 MiB before any request",
+                  "附件不能超过 8 MiB" in page.locator(".attachment-status").text_content()
+                  and chip.is_hidden() and not posts)
+
+        pick(fixture)
+        chip.wait_for()
+        if shots:
+            page.locator("#composer").screenshot(path=str(shots / "prompt-attachment.png"))
+        claude_row.click()
+        check("a selected file stays in its original session without posting",
+              chip.is_hidden() and not posts)
+        codex_row.click()
+        check("the selected filename can be removed", "empty.txt" in chip.text_content() and remove.is_visible())
+        remove.click()
+        check("removing an attachment leaves an empty composer unsendable",
+              chip.is_hidden() and page.locator(".send").is_disabled() and not posts)
+        pick(fixture)
+        viewport = page.viewport_size
+        page.set_viewport_size({"width": 390, "height": 480})
+        check("the attachment row and Send fit beside the mobile keyboard",
+              chip.is_visible() and page.locator(".send").evaluate(
+                  "button => button.getBoundingClientRect().bottom <= window.innerHeight"))
+        if shots:
+            page.locator("#composer").screenshot(path=str(shots / "prompt-attachment-narrow.png"))
+        page.set_viewport_size(viewport)
+
+        # Hold this read until the user has visited a different conversation.
+        page.evaluate("""() => {
+          const read = FileReader.prototype.readAsDataURL;
+          FileReader.prototype.readAsDataURL = function (file) {
+            FileReader.prototype.readAsDataURL = read;
+            window.finishAttachmentRead = () => new Promise((resolve) => {
+              this.addEventListener("loadend", resolve, { once: true });
+              read.call(this, file);
+            });
+          };
+        }""")
+        page.locator(".send").click()
+        claude_row.click()
+        codex_row.click()
+        page.evaluate("() => window.finishAttachmentRead()")
+        check("a file read that finishes after a session switch cannot send",
+              chip.is_visible() and not posts and codex.performed.empty())
+
+        page.fill("#prompt", "inspect this")
+        codex.outcome = EffectOutcome.UNDELIVERED
+        page.locator(".send").click()
+        rejected = codex.take(EffectKind.SUBMIT)
+        pending(page, "inspect this").locator(".msg-state", has_text="Agent 当前无法接收这个操作").wait_for(timeout=5000)
+        check("a definitive rejection preserves the attached draft",
+              chip.is_visible() and page.input_value("#prompt") == "inspect this" and len(posts) == 1)
+
+        codex.outcome = EffectOutcome.ACCEPTED
+        page.fill("#prompt", "")
+        page.locator(".send").click()
+        submitted = codex.take(EffectKind.SUBMIT)
+        staged = resolve_attachment(submitted["attachment"], submitted["command_id"])
+        chip.wait_for(state="hidden")
+        check("Send dispatches one attachment-only prompt with the original empty file",
+              submitted["command_id"] != rejected["command_id"] and len(posts) == 2
+              and posts[-1]["text"] == "" and posts[-1]["attachment"] == {"name": "empty.txt", "data": ""}
+              and staged.name == "empty.txt" and staged.path.read_bytes() == b"")
+        user_message(codex, submitted["command_id"], "empty.txt")
+    finally:
+        codex.outcome = EffectOutcome.ACCEPTED
+        page.remove_listener("request", record)
+
+
 def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Check, shots: Path | None, restart_bridge) -> None:
     codex, claude = drivers["codex"], drivers["claude"]
     page.locator("#session-list .session", has_text="Codex").click()
@@ -488,6 +829,7 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     check("a heading keeps a # that follows a word", reply.locator("h3").text_content() == "Using C#")
     check("inline code that starts with three backticks opens no block",
           reply.locator(".code").count() == 0 and reply.locator("p", has_text="After the inline code.").count() == 1)
+    check_images(page, codex, check, shots)
     codex.emit(FactKind.MESSAGE, {"message_ref": "md2", "role": "assistant", "phase": "complete"},
                {"text": "- " * 3000 + "x\n  y\n\nNESTED-END"})
     page.locator(".msg.assistant", has_text="NESTED-END").wait_for(timeout=5000)
@@ -510,6 +852,8 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     check("the interrupted turn is marked", page.locator(".composer .stop").is_hidden())
     check("a tool still running when its turn ends shows as stopped",
           page.locator(".tool", has_text="sleep 60").locator(".tool-status").text_content() == "已停止")
+
+    check_attachments(page, codex, check, shots)
 
     # Prompt outcomes.
     send(page, "first prompt")
@@ -722,7 +1066,7 @@ def main() -> int:
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
     check = Check()
-    with tempfile.TemporaryDirectory() as directory:
+    with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"XDG_RUNTIME_DIR": directory}):
         path = Path(directory) / "bridge.sock"
         bridge = {"server": BridgeServer(path, tick_seconds=0.05)}
         bridge["server"].start()
@@ -735,7 +1079,8 @@ def main() -> int:
         drivers = {
             "codex": ScriptedDriver(capabilities(configure=frozenset({"model", "effort"}),
                                                  catalog=frozenset({"models", "mcp", "skills"}),
-                                                 user_input=InputSupport.ANSWERABLE)),
+                                                 user_input=InputSupport.ANSWERABLE,
+                                                 prompt_attachment=True)),
             "claude": ScriptedDriver(capabilities()),
             "grok": ScriptedDriver(capabilities()),
         }
@@ -767,6 +1112,12 @@ def main() -> int:
                     view.goto(f"http://127.0.0.1:{web.port}/?token={TOKEN}")
                 try:
                     run(page, mobile, drivers, check, args.screenshots, restart_bridge)
+                    for key in (*NATIVE_GROK, *NATIVE_CLAUDE):
+                        native_driver = ScriptedDriver(capabilities(
+                            interrupt=False, approvals=ApprovalSupport.NONE, presence_only=True
+                        ))
+                        links.append(host(path, key, native_driver))
+                    check_presence(page, mobile, links, check, args.screenshots)
                 finally:
                     if args.screenshots:
                         page.screenshot(path=str(args.screenshots / "last.png"))

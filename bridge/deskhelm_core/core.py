@@ -39,7 +39,7 @@ from deskhelm_protocol import (
     Tier,
     TurnStatus,
 )
-from deskhelm_protocol.model import MAX_OPEN_REQUESTS, enum_field, identity_field
+from deskhelm_protocol.model import MAX_OPEN_REQUESTS, attachment_scope, bool_field, enum_field, identity_field
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +63,7 @@ class Activity(StrEnum):
     WORKING = "working"
     WAITING_APPROVAL = "waiting_approval"
     WAITING_INPUT = "waiting_input"
+    OBSERVED = "observed"
 
 
 class Lifecycle(StrEnum):
@@ -95,6 +96,8 @@ class CoreLimits:
     window_events: int = 200
     window_bytes: int = 256 * 1024
     max_tickets: int = 16
+    max_observed_sessions: int = 12
+    max_observed_hosts: int = 12
 
 
 class _Refused(Exception):
@@ -183,6 +186,7 @@ class _Connection:
     role: Role | None = None
     client_id: str = ""
     tier: Tier | None = None
+    presence_only: bool = False
     session: SessionKey | None = None
     streams: set[Stream] = field(default_factory=set)
     interaction_filter: frozenset[SessionKey] | None = None
@@ -312,6 +316,7 @@ class Core:
             raise _Refused("unsupported_version", "the Bridge speaks protocol version 2")
         role = enum_field(Role, frame.get("role"), "role")
         client_id = identity_field(frame.get("client_id"), "client_id")
+        presence_only = False
         if role is Role.CLIENT:
             tier = enum_field(Tier, frame.get("tier"), "tier")
             limit = self.limits.max_clients
@@ -319,10 +324,16 @@ class Core:
             if "tier" in frame:
                 raise ProtocolViolation("a host has no tier")
             tier = None
-            limit = self.limits.max_hosts
-        if sum(1 for other in self._connections.values() if other.role is role) >= limit:
+            presence_only = bool_field(frame.get("presence_only", False), "hello.presence_only")
+            limit = self.limits.max_observed_hosts if presence_only else self.limits.max_hosts
+        count = sum(
+            other.role is role and other.presence_only == presence_only
+            for other in self._connections.values()
+        )
+        if count >= limit:
             raise _Refused("capacity", f"too many {role.value} connections")
         state.role, state.client_id, state.tier = role, client_id, tier
+        state.presence_only = presence_only
         self._send(
             state.connection_id,
             {
@@ -330,6 +341,7 @@ class Core:
                 "protocol_version": PROTOCOL_VERSION,
                 "connection_id": state.connection_id,
                 "instance_id": self.instance_id,
+                "presence_only": True,
                 **({"subscribe_ack": True} if role is Role.CLIENT else {}),
             },
         )
@@ -342,6 +354,8 @@ class Core:
             self._session_open(state, frame, now)
             return
         record = self._owned(state)
+        if record.capabilities.presence_only and kind != MessageType.SESSION_CLOSE:
+            raise ProtocolViolation("an observed session can only close its lease")
         if kind == MessageType.FACT:
             self._fact(record, Fact.from_dict(frame), now)
         elif kind == MessageType.EFFECT_RESULT:
@@ -364,18 +378,27 @@ class Core:
         key = SessionKey.from_dict(frame.get("session"))
         runtime = RuntimeIdentity.from_dict(frame.get("runtime"))
         capabilities = CapabilityMatrix.from_dict(frame.get("capabilities"))
+        if capabilities.presence_only != state.presence_only:
+            raise ProtocolViolation("the session's presence_only capability must match its host hello")
         raw_requests = frame.get("open_requests", [])
         if not isinstance(raw_requests, list) or len(raw_requests) > MAX_OPEN_REQUESTS:
             raise ProtocolViolation("open_requests must be a short list")
+        if capabilities.presence_only and raw_requests:
+            raise ProtocolViolation("an observed session cannot open requests")
         requests = [OpenRequest.from_dict(item) for item in raw_requests]
         record = self._sessions.get(key)
         if record is not None and record.lifecycle is Lifecycle.ACTIVE:
             self._send(state.connection_id, _open_result("rejected", "already_active"))
             raise _Refused("already_active", "the session is open on another connection")
-        if record is None and len(self._sessions) >= self.limits.max_sessions:
-            self._send(state.connection_id, _open_result("rejected", "capacity"))
-            raise _Refused("capacity", "the Bridge holds its maximum number of sessions")
         if record is None:
+            limit = self.limits.max_observed_sessions if capabilities.presence_only else self.limits.max_sessions
+            count = sum(
+                other.capabilities.presence_only == capabilities.presence_only
+                for other in self._sessions.values()
+            )
+            if count >= limit:
+                self._send(state.connection_id, _open_result("rejected", "capacity"))
+                raise _Refused("capacity", "the Bridge holds its maximum number of sessions")
             record = SessionRecord(
                 key=key,
                 owner=state.connection_id,
@@ -386,6 +409,8 @@ class Core:
             self._sessions[key] = record
         else:
             # A replacement host reopens a disconnected session.
+            if capabilities.presence_only:
+                raise ProtocolViolation("an observed lease cannot replace a disconnected host session")
             record.owner = state.connection_id
             record.runtime, record.capabilities = runtime, capabilities
             record.lifecycle, record.disconnected_at = Lifecycle.ACTIVE, None
@@ -451,7 +476,10 @@ class Core:
             record.catalog_rev += 1
         elif fact.kind is FactKind.CAPABILITIES:
             # A driver may learn what its vendor allows only after the handshake.
-            record.capabilities = CapabilityMatrix.from_dict(meta["capabilities"])
+            capabilities = CapabilityMatrix.from_dict(meta["capabilities"])
+            if capabilities.presence_only:
+                raise ProtocolViolation("presence_only can only be set when opening a session")
+            record.capabilities = capabilities
         elif fact.kind is FactKind.SESSION_ENDED:
             self._remove_session(record, now)
             return
@@ -643,6 +671,13 @@ class Core:
         if state.tier is None or command.kind not in _TIER_COMMANDS[state.tier]:
             self._result(connection, command.command_id, ResultCode.NOT_PERMITTED)
             return
+        if "attachment" in command.payload:
+            if state.tier is not Tier.OPERATOR:
+                self._result(connection, command.command_id, ResultCode.NOT_PERMITTED)
+                return
+            if not command.payload["attachment"].startswith(attachment_scope(command.issued_by, command.target, command.command_id)):
+                self._result(connection, command.command_id, ResultCode.INVALID_COMMAND)
+                return
         scope = (command.issued_by, command.idempotency_key)
         fingerprint = command.fingerprint()
         receipt = self._receipts.get(scope)
@@ -657,6 +692,9 @@ class Core:
         record = self._sessions.get(command.target)
         if record is None:
             self._result(connection, command.command_id, ResultCode.TARGET_NOT_FOUND)
+            return
+        if record.capabilities.presence_only:
+            self._result(connection, command.command_id, ResultCode.UNSUPPORTED)
             return
         if record.lifecycle is not Lifecycle.ACTIVE or record.owner is None:
             self._result(connection, command.command_id, ResultCode.TARGET_INACTIVE)
@@ -698,9 +736,11 @@ class Core:
     ) -> tuple[EffectKind, dict[str, Any], str | None] | ResultCode:
         capabilities = record.capabilities
         if command.kind is CommandKind.SUBMIT_PROMPT:
+            if "attachment" in command.payload and not capabilities.prompt_attachment:
+                return ResultCode.UNSUPPORTED
             if record.activity in _BUSY and capabilities.prompt_while_busy is PromptWhileBusy.REJECT:
                 return ResultCode.UNSUPPORTED
-            return EffectKind.SUBMIT, {"text": command.payload["text"]}, None
+            return EffectKind.SUBMIT, dict(command.payload), None
         if command.kind is CommandKind.INTERRUPT:
             if not capabilities.interrupt:
                 return ResultCode.UNSUPPORTED
@@ -795,7 +835,9 @@ class Core:
     def _recompute(self, record: SessionRecord) -> None:
         tickets = record.tickets.values()
         inputs = [ticket for ticket in tickets if ticket.kind is RequestKind.INPUT]
-        if any(ticket.kind is RequestKind.APPROVAL for ticket in tickets) or record.attention:
+        if record.capabilities.presence_only:
+            activity = Activity.OBSERVED
+        elif any(ticket.kind is RequestKind.APPROVAL for ticket in tickets) or record.attention:
             activity = Activity.WAITING_APPROVAL
         elif any(ticket.blocking for ticket in inputs):
             activity = Activity.WAITING_INPUT
@@ -909,6 +951,9 @@ class Core:
             return
         record = self._sessions.get(state.session)
         if record is None or record.owner != state.connection_id:
+            return
+        if record.capabilities.presence_only:
+            self._remove_session(record, now)
             return
         for flight in [flight for flight in self._in_flight.values() if flight.session == record.key]:
             # The effect may already have reached the vendor.

@@ -1,0 +1,52 @@
+# Publishing the Linux installer and Android app
+
+Use a tagged commit with the release version in `pyproject.toml` and the
+corresponding uv locks. Include `install.sh`, the launcher's executable
+bit, and the Python sources in that commit. For Android, increment the
+integer `versionCode` and set the user-facing `versionName` in
+`android/app/build.gradle`. Keep the same Android signing identity across
+public releases so that users can upgrade in place.
+
+v0.4.0 establishes the first public Android signing identity. Its keystore
+stays outside the checkout. The maintainer's `project-secrets` release profile
+supplies `ANDROID_KEYSTORE_PATH`, `ANDROID_KEY_ALIAS`,
+`ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_PASSWORD`. Keep an offline backup
+of the keystore and its passwords for future upgrades. The release notes
+provide the public signer certificate SHA-256 for verification.
+
+1. Run the tests for the tagged sources. From the repository root, render
+   the Linux asset into an empty staging directory. For example, with
+   `tag=v1.2.3` set to the actual tag:
+
+   ```sh
+   stage=$(mktemp -d)
+   uv run --no-project python tools/release-installer.py "$tag" > "$stage/install.sh"
+   bash -n "$stage/install.sh"
+   ```
+
+   The renderer loads the template from the tag and pins the full commit
+   SHA. The installer downloads that commit's source archive and resolves
+   the environment from its lockfile. Run the staged installer in a clean
+   user account after the tag is publicly accessible.
+
+2. From the **same tagged sources**, build a signed release APK using
+   Android Studio's **Generate Signed Bundle / APK**. Use the project release
+   keystore, kept outside Git. Copy the result to `$stage/DeskHelm.apk` and
+   verify it against the expected release signer:
+
+   ```sh
+   "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$stage/DeskHelm.apk"
+   "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id "$stage/DeskHelm.apk"
+   "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest debuggable "$stage/DeskHelm.apk"
+   ```
+
+   The application ID must be `io.deskhelm.android` and debuggable must
+   be `false`. When a previous public APK exists, check an in-place upgrade.
+
+3. Compute `sha256sum install.sh DeskHelm.apk` in the staging directory and
+   upload the resulting `SHA256SUMS` with **install.sh** and **DeskHelm.apk** to the GitHub Release for the
+   tag before publishing. Linux users use the one-line command in the
+   [quick start](../../README.md#install-on-linux). Android users download
+   the signed APK from the same release. Mark a stable release as latest
+   when it should serve the default installer URL. Download the published
+   assets, check their hashes and run the public installer in a clean account.

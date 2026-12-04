@@ -1,148 +1,216 @@
 # DeskHelm
 
-**A local-first control surface for coding agents.**
+**Start in your terminal. Answer from your phone. Resume the same session.**
 
-DeskHelm brings Codex, Claude Code, and Grok sessions together on Linux. Use
-the browser to follow replies and tool output, review approvals, answer Codex
-questions, send prompts, or interrupt a turn. Codex still runs in its native
-terminal UI. A terminal dashboard and optional local push-to-talk give you
-other ways to act on a session.
+You start a task in Codex and leave your desk. When Codex asks to run a command,
+you can read the command in the DeskHelm Android app and approve it once. If you
+answer at the keyboard first, the request closes on your phone too. The next day,
+run `codex resume` and choose that same thread, even with DeskHelm turned off.
 
-The Android app on `next` connects to the same sessions through native
-Android screens. On an Android 10 phone over USB, a prompt and a one-time
-approval reached Codex CLI 0.172.0. Its native terminal then resumed the
-same thread. On local Wi-Fi, run `deskhelm pair` in a second terminal and
-scan its one-time QR code in the app. Tailscale
-and cellular handoff remain pending. The latest published Linux release is
-v0.3.0. [Build and connect the Android app](android/README.md) · [Field record](docs/architecture/mobile-native-sessions.md)
+DeskHelm connects coding agents on your Linux workstation to native Android and
+the web. The vendor runs the tools, enforces permissions, and keeps the history.
+DeskHelm shares recent activity and pending requests across your devices. Opening a
+client, reading a diff, or reconnecting adds zero prompts or model turns.
+
+[Install on Linux](#install-on-linux) · [Download Android](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk) · [Try the Web demo](#try-the-web-demo) · [中文说明](docs/product/README.md)
+
+## Why DeskHelm
+
+We built DeskHelm because we wanted to move between a terminal and a phone several
+times during one task. In our Paseo trial, importing a vendor session sometimes
+failed. After working in Paseo, we couldn't reliably pick up the conversation
+in the vendor CLI. In the herdr terminal view we tried, reading a long diff on a
+phone meant scrolling a terminal pane to find the approval prompt. Ovis, a client
+for herdr, now offers mobile chat and tappable approvals. Our test follows the work
+one step further, back into the original vendor thread after DeskHelm exits.
+[Paseo session import](https://github.com/getpaseo/paseo/blob/476ad7f414a81f8832ca0d93b87b7c85fca8baab/packages/server/src/server/agent/import-sessions.ts) · [Ovis agent support](https://github.com/devswha/ovis/blob/3d6166fe48c6b9dabb40ac70f389779891796e79/docs/guide.md#supported-agents)
+
+## Try the Web demo
+
+After installing DeskHelm, start a scripted session. It works without an agent
+account.
+
+```sh
+deskhelm simulate
+```
+
+In a second terminal, run `deskhelm web`. Open the local sign-in link it
+prints, select the demo session, and send `approve`. Review the simulated
+command and approve it to see the result.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/web-page-dark.png">
-  <img alt="The DeskHelm web page: Codex, Claude Code, and Grok sessions on the left, and a Claude Code session with a file diff and an approval that shows the command it would run" src="docs/images/web-page-light.png">
+  <img alt="DeskHelm Web showing a Claude Code file diff and the command awaiting approval alongside the session list" src="docs/images/web-page-light.png">
 </picture>
 
-## How It Works
+## Use your own session
+
+### Install on Linux
+
+The **v0.4.0** release includes a per-user Linux installer and a signed Android
+APK. Run this on your Linux workstation.
+
+```sh
+curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.sh | bash
+```
+
+The installer uses uv to set up the locked Python environment and puts
+`deskhelm` in `~/.local/bin`. Add that directory to `PATH` if needed. To install
+from a source checkout, run `bash install.sh` from its root.
+[Release and source downloads](https://github.com/cuihuir/deskhelm/releases/latest)
+
+On Android, install **DeskHelm.apk** from the same release. The app supports
+Android 8.0 and later, and public relay connections require Android 10 or
+later. If you already use a debug APK, check the signing-key and pairing
+instructions before switching. [Android installation and pairing](android/README.md#install-the-release)
+
+### Start Codex in any terminal on Linux
+
+With Codex CLI installed, enable the integration once for your shell. Use
+`bash` in place of `zsh` for Bash.
+
+```sh
+deskhelm shell-init --install zsh
+```
+
+Open a new terminal in your project directory and start DeskHelm and Codex.
+
+```sh
+deskhelm
+codex
+```
+
+The first command starts or reuses the local Bridge and session discovery, then
+returns you to the shell. In other enabled terminals, start Codex as usual. You
+can select a model with `codex -m MODEL` or pick up work with `codex resume` in
+the thread's original project. Enabling shell integration adds a line to your
+shell startup file and leaves the agent's own configuration intact. [Supported launches and native fallback](docs/decisions/0054-codex-shell-launch.md)
+
+Keep the agent running and use a second terminal for the client you want.
+
+| Where you are | What to do |
+|---|---|
+| Android on the same Wi-Fi | Run `deskhelm pair`, scan the one-time QR code in the app, and keep the pairing terminal open. |
+| Android away from home | Set up a self-hosted relay, then start the workstation link and scan its QR code. Keep the link running. [Relay setup](deploy/relay/README.md) |
+| At your desk | Run `deskhelm web` and open the local link, or run `deskhelm dashboard` for the TUI. The dashboard and `deskhelm settings` can also open with [terminal shortcuts](bridge/README.md#terminal-settings-and-shortcuts). |
+
+### Continue a Claude Code session
+
+In an ordinary Linux terminal, run `deskhelm agent claude` in your project.
+It starts the Bridge if needed and opens the native Claude Code interface in
+that terminal. Select the project on your paired phone and leave this terminal
+open. Both devices use the same running Claude process.
+
+Enable shell integration once with `deskhelm shell-init --install zsh` or
+`deskhelm shell-init --install bash`. Open a new terminal in your project
+directory, then run `deskhelm` and start `claude` as usual. For closed, saved
+conversations, use `claude --resume <UUID>` in the original project directory.
+Leave Claude running and select that session in the paired Android app or in
+the local console started with `deskhelm web`. To connect over the internet
+with an existing public pairing, run `deskhelm relay` on the configured
+workstation. [Foreground Claude integration](docs/decisions/0057-claude-native-terminal-bridge.md) · [Relay setup](deploy/relay/README.md)
+
+Send text from Web or Android when Claude is idle, then continue typing in the
+same terminal. Use Claude's terminal controls for slash commands, model
+selection, questions, attachments, and interrupting a turn. Answer supported
+permission requests once at the keyboard or from an operator. Keep one
+Claude process writing a conversation at a time. Exit it before resuming the
+same UUID elsewhere. DeskHelm pauses remote prompts and approvals when it
+verifies another live writer for that conversation.
+
+With Claude Code 2.1.312 on Linux, Android continued the same conversation
+through a public relay using the live provider. Separate tests with an
+isolated Messages fixture verified one-time Bash approval from Android and
+competing terminal and Web decisions. [Acceptance record](docs/decisions/0057-claude-native-terminal-bridge.md)
+
+When an independently running terminal appears under **仅查看的会话**, you
+can copy its handoff command while the session is listed. Finish the current
+turn, exit Claude, then run the copied command in the original project directory.
+
+```sh
+deskhelm agent claude resume <UUID>
+```
+
+To return a handed-off conversation to the terminal, stop the host and use
+`claude --resume <UUID>` in the same directory. [Manual Claude handoff](docs/decisions/0056-claude-native-session-handoff.md)
+
+## Agent support
+
+Codex and Claude Code are the first-party targets. These capabilities describe
+**v0.4.0**. A verified independent terminal appears in the
+collapsed **仅查看的会话** list. Its row tells you the agent is online. Remote
+input requires a live session opened through a supported path.
+
+| Agent | Discover an independent session | Start a session you can control from Web or Android | Resume the same thread in the vendor CLI |
+|---|---|---|---|
+| Codex (alpha) | Yes, for recognized foreground terminals | Bash/Zsh shell integration or `deskhelm codex` | Verified on supported launches using the original Codex thread ID |
+| Claude Code | Yes, for vendor-listed interactive terminals | Bash/Zsh shell integration or explicit `deskhelm agent claude` | `claude --resume <UUID>` after the current writer exits |
+| Grok CLI (experimental ACP adapter) | Yes, when discovery can verify it | `deskhelm agent grok` | Same-thread round trip awaits verification |
+
+In one field test, Android sent a prompt and approved a command over the public
+relay, then native Codex resumed the same thread ID. The Bash/Zsh round trip
+was verified with **Codex CLI 0.173.0**. Every build goes through the same
+remote terminal and session checks. On 0.151.0, testing covered remote options
+and the app-server handshake only. [Field records](docs/architecture/mobile-native-sessions.md) · [Shell integration](docs/decisions/0054-codex-shell-launch.md)
+
+## How a session travels
 
 ```mermaid
-flowchart LR
-  subgraph agents ["Coding agents"]
-    codex["Codex CLI"]
-    claude["Claude Code"]
-    grok["Grok"]
-  end
-  subgraph hosts ["Session hosts · one per session"]
-    hcodex["deskhelm codex"]
-    hclaude["deskhelm agent claude"]
-    hgrok["deskhelm agent grok"]
-  end
-  bridge{{"Bridge<br/>sessions, approvals, and focus"}}
-  subgraph surfaces ["Surfaces"]
-    web["Web page"]
-    dashboard["Terminal dashboard"]
-    voice["Voice"]
-  end
-  codex <--> hcodex
-  claude <--> hclaude
-  grok <--> hgrok
-  hcodex & hclaude & hgrok <--> bridge
-  bridge <--> web & dashboard & voice
+flowchart TD
+  agent["Vendor CLI and native history"] <--> host["Session host and adapter"]
+  host <--> bridge["Local Bridge"]
+  bridge <--> tui["Terminal dashboard"]
+  bridge <--> view["Shared session view"]
+  view <--> web["Desktop Web"]
+  view <--> phone["Native Android"]
 ```
 
-- **Session hosts** run each agent in your project directory and translate
-  its own protocol (Codex app-server, Claude Code stream-json, or ACP) into
-  facts. Codex keeps its TUI in your terminal. DeskHelm proxies its approvals.
-- **The Bridge** listens on a local Unix socket and tracks session state,
-  pending approvals, and which session voice controls. It holds a bounded
-  window of recent activity in memory. The session hosts keep their agents
-  running if the Bridge restarts.
-- **Surfaces** send commands and receive updates. The web page and dashboard
-  have operator access. The voice host receives status updates and speaks
-  fixed notices.
+Each session host translates events and user actions through the agent's own
+interface. The Bridge tracks the live session, pending requests and delivery
+receipts, and keeps a bounded window of recent activity in memory. If the Bridge
+restarts, a surviving host reconnects and reports outstanding requests. Earlier
+activity in that window is lost. The vendor retains the history used for native
+resume. The proposed adapter interface would also let clients request older
+entries read-only from a supported vendor history source. [Core architecture](docs/architecture/native-session-control.md)
 
-## Quick Start
+Web and Android render the same replies, diffs and requests with controls suited
+to each screen. You can read Markdown, expand code, send a file or photo, and
+choose a model and reasoning effort where the session supports it. Each device
+keeps its own draft and reading position. [Android operator guide](android/README.md#browse-sessions-and-switch-computers)
 
-You need Linux, Python 3.11 or newer, and [uv](https://docs.astral.sh/uv/).
-The demo runs without an agent CLI, model, or dedicated hardware.
+### Connecting from outside
 
-1. Clone the repository and link the launcher into `~/.local/bin`. Make sure
-   that directory is on your `PATH`.
+The workstation opens an outbound SSH connection to your configured relay.
+The Android app uses the certificate fingerprint from pairing
+to authenticate the workstation. TLS runs from phone to workstation. The VPS
+forwards encrypted traffic and can see network addresses, timing and traffic
+volume. The workstation authorizes and revokes phones. [Relay setup and trust model](deploy/relay/README.md)
 
-   ```bash
-   git clone https://github.com/cuihuir/deskhelm.git && cd deskhelm
-   uv sync --extra ptt --locked
-   mkdir -p "$HOME/.local/bin"
-   ln -s "$PWD/tools/deskhelm-user-launcher" ~/.local/bin/deskhelm
-   ```
+Scan a separate QR code for each computer. Switching computers in the app shows
+that workstation's sessions after synchronization. Drafts and pending actions
+stay with the computer and session where they began.
 
-2. Start a demo session. The first session starts the Bridge in the
-   background.
+## Designing extensions
 
-   ```bash
-   deskhelm simulate
-   ```
+The public plugin interface is **in design**. A plugin will declare the events
+it needs, the content it can show, and the actions a user can take. Web and
+Android will render the same declaration with their own controls. An author
+building a status list should be able to start with a manifest and a sample
+event, without writing client code or running a model.
 
-3. In another terminal, serve the page and open the link it prints once per
-   browser.
-
-   ```bash
-   deskhelm web             # prints http://127.0.0.1:8766/?token=...
-   ```
-
-4. Select the demo session and send `approve` to try the approval flow.
-
-To use a real agent, install its CLI and run the corresponding command from
-your project directory.
-
-```bash
-deskhelm codex
-deskhelm agent claude
-deskhelm agent grok
-```
-
-The release was checked live with Codex CLI 0.166.0, Claude Code 2.1.312,
-and Grok 1.0.60. The Codex integration is alpha and uses Codex's experimental
-app-server transport.
-
-| Command | What it does |
+| Proposed example | What the extension contributes |
 |---|---|
-| `deskhelm dashboard` | Watch sessions, set focus, interrupt turns, and approve or reject requests from a terminal |
-| `deskhelm settings` | Edit the default web port for a Bridge |
-| `deskhelm sessions` | List sessions and their pending approvals |
-| `deskhelm codex --check` | Check Codex and the Bridge without starting a session |
-| `deskhelm codex --voice` | Attach voice. Hold right Alt to talk to the focused session. Say `批准` or `拒绝` to answer its single pending approval. |
+| **Pi agent adapter** | The reference for community authors bringing dsh, zcode or Grok CLI to the plugin interface. It exposes native capabilities and must demonstrate a terminal → phone → native CLI round trip on the same session. |
+| **Waiting on me** | A standalone read-only list of sessions waiting for a decision. It subscribes to request status on a selected workstation. Tapping a row opens the original request. Answering in the terminal clears the row. |
+| **Group chat bot** | A user addresses a participant and assigns a bounded task. The group shows the assignment, result and cancellation. Each assignment is delivered once. Replaying the group starts zero new tasks. |
+| **Workstation voice and physical controls** | Voice input, Bluetooth remotes and gamepads connect to the workstation. A device can display session status and act on the explicitly focused session. A focus change during a press or utterance cancels the pending action. |
 
-Open the Dashboard and settings in separate tabs with the [Kitty shortcut mappings](bridge/README.md#terminal-settings-and-shortcuts).
+A reminder needs only a session and request reference. Reading the underlying
+command, sending information to an external service, and acting on a request
+each require their own permission. A review extension could put a comment on a
+specific version and line of a diff into the user's draft. The user chooses
+when to send it back to the agent. A review bot may receive read-only access
+to that project. The workstation keeps its assignment and result with references
+to the original diffs and attachments.
 
-Voice is optional and runs local models from a separate environment:
-`(cd voice/runtime && uv sync --locked --python 3.12)`, then set the model
-and audio settings described in [`bridge/README.md`](bridge/README.md#voice-host).
-
-## Repository
-
-| Path | Purpose |
-|---|---|
-| [`bridge/`](bridge/) | The Bridge, session hosts, surfaces, and voice host |
-| [`adapters/`](adapters/) | Drivers for Codex, Claude Code, and ACP agents such as Grok |
-| [`protocol/`](protocol/) | The local protocol v2 specification |
-| [`voice/`](voice/) | The voice gateway: push-to-talk, ASR, TTS, and benchmarks |
-| [`docs/`](docs/) | Research, architecture, product documents, and decisions |
-| [`tests/`](tests/) | Cross-component, compatibility, and replay tests |
-| [`tools/`](tools/) | The launcher, the PTY relay, the page check, and voice tools |
-| [`hardware/`](hardware/), [`firmware/`](firmware/), [`configurator/`](configurator/) | Exploratory device work |
-
-## Development
-
-- [`bridge/README.md`](bridge/README.md) and
-  [`adapters/README.md`](adapters/README.md): the components and their
-  commands.
-- [`protocol/deskhelm-v2.md`](protocol/deskhelm-v2.md): the wire contract.
-- [`docs/decisions/`](docs/decisions/): decisions recorded before
-  implementation spreads across components.
-- [`Handoff.md`](Handoff.md): the final state, validation, and known limitations.
-
-Before committing, run:
-
-```bash
-git diff --check
-uv run --project voice/runtime --locked --no-sync python -m unittest discover -s tests -v
-```
+[Current adapters](adapters/README.md) · [Bridge and local voice](bridge/README.md) · [Protocol v2](protocol/deskhelm-v2.md) · [Design decisions](docs/decisions/)

@@ -5,6 +5,8 @@
 // each with a revision. An event at or below the snapshot's revision is
 // already in the snapshot and is dropped (ADR 0044).
 
+import { presenceOnly } from "./text.js";
+
 const SELECTION_KEY = "deskhelm-web-selection";
 const MAX_REMOVED_SESSIONS = 64;
 const MAX_PENDING_PROMPTS = 16;
@@ -168,15 +170,20 @@ export function createStore() {
 
   // Selection ---------------------------------------------------------
 
+  function canSelect(key) {
+    const session = state.sessions.get(key);
+    return Boolean(session && !presenceOnly(session));
+  }
+
   // A session that leaves for a moment, as during a Bridge restart, comes
   // back into view when it returns; the fallback is never stored.
   function ensureSelection() {
     let next = state.selected;
-    if (state.preferred && state.sessions.has(state.preferred)) {
+    if (canSelect(state.preferred)) {
       next = state.preferred;
-    } else if (!next || !state.sessions.has(next)) {
-      const sessions = [...state.sessions.values()];
-      const focused = state.focus && state.sessions.has(state.focus) ? state.focus : null;
+    } else if (!canSelect(next)) {
+      const sessions = [...state.sessions.values()].filter((session) => !presenceOnly(session));
+      const focused = canSelect(state.focus) ? state.focus : null;
       const waiting = sessions.find((session) => session.approvals.length);
       const latest = sessions.sort((a, b) => b.updated_at - a.updated_at)[0];
       next = focused || (waiting || latest || {}).key || null;
@@ -189,7 +196,7 @@ export function createStore() {
   }
 
   function select(key) {
-    if (!state.sessions.has(key)) return;
+    if (!canSelect(key)) return;
     state.preferred = key;
     storageSet(SELECTION_KEY, key);
     if (key === state.selected) return;
@@ -204,7 +211,8 @@ export function createStore() {
 
   function canControl(session) {
     const current = session && state.sessions.get(session.key);
-    return Boolean(current && current.lifecycle === "active" && state.connected && state.stream === "open");
+    return Boolean(current && current.lifecycle === "active" && !presenceOnly(current)
+      && state.connected && state.stream === "open");
   }
 
   function items(key) {

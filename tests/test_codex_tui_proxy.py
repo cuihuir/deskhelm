@@ -12,10 +12,14 @@ import tempfile
 from threading import Event, Lock, Thread
 import time
 import unittest
+from uuid import UUID
 
 from deskhelm_codex_adapter import CodexTuiProxy, UnixWebSocketTransport
 from deskhelm_codex_adapter.app_server_transport import WEBSOCKET_GUID
+from deskhelm_codex_adapter.controls import ControlUndelivered
+from deskhelm_codex_adapter.tui_channel import NativeTuiCallbacks, NativeTuiSender
 from deskhelm_codex_adapter.tui_permissions import CodexLaunchPermissions
+from deskhelm_protocol import ResolvedBy
 
 
 class _FakeUpstreamServer:
@@ -135,7 +139,7 @@ class CodexTuiProxyTests(unittest.TestCase):
         self.upstream = _FakeUpstreamServer(root / "upstream.sock")
         self.upstream.start()
         self.requests: Queue = Queue()
-        self.resolved: Queue[str] = Queue()
+        self.resolved: Queue[tuple[str, ResolvedBy]] = Queue()
         self.resumed: Queue[str | None] = Queue()
         self.proxy = CodexTuiProxy(
             frontend_socket_path=root / "frontend.sock",
@@ -144,7 +148,7 @@ class CodexTuiProxyTests(unittest.TestCase):
         )
         self.proxy.start(
             self.requests.put,
-            self.resolved.put,
+            self._resolved,
             self.resumed.put,
         )
         self.tui = UnixWebSocketTransport(
@@ -153,6 +157,9 @@ class CodexTuiProxyTests(unittest.TestCase):
         )
         self.tui.connect()
         self.assertTrue(self.upstream.connected.wait(timeout=1))
+
+    def _resolved(self, token: str, by: ResolvedBy) -> None:
+        self.resolved.put((token, by))
 
     def tearDown(self) -> None:
         self.tui.close()
@@ -256,6 +263,19 @@ class CodexTuiProxyTests(unittest.TestCase):
             else:
                 self.assertTrue(self.resumed.empty())
 
+    def test_legacy_managed_resume_keeps_native_sandbox_and_checks_the_selected_policy(self) -> None:
+        self.proxy.launch_permissions = CodexLaunchPermissions(Path("/workspace"), "read-only", legacy_sandbox=True)
+        start = {"method": "thread/start", "id": 1, "params": {"permissions": ":danger-full-access"}}
+        self.tui.send_message(start)
+        self.assertEqual(self.upstream.receive(), {**start, "params": {
+            "sandbox": "read-only", "approvalPolicy": "on-request", "approvalsReviewer": "user",
+        }})
+        response = {"id": 1, "result": {"thread": {"id": "other"}, "cwd": "/workspace",
+                                        "sandbox": {"type": "dangerFullAccess"}, "approvalPolicy": "never"}}
+        self.upstream.send(response)
+        self.tui.receive_message(1)
+        self.assertTrue(self.resumed.empty())
+
     def test_managed_start_applies_permissions_and_resume_preserves_compatible_permissions(self) -> None:
         self.proxy.launch_permissions = CodexLaunchPermissions(Path("/workspace"), "read-only")
         start = {"method": "thread/start", "id": 1, "params": {"model": "fixture", "sandbox": "danger-full-access"}}
@@ -277,6 +297,56 @@ class CodexTuiProxyTests(unittest.TestCase):
         self.upstream.send(response)
         self.assertEqual(self.tui.receive_message(1), response)
         self.assertEqual(self.resumed.get(timeout=1), "thread-b")
+
+    def test_paired_launch_names_only_the_first_verified_empty_start(self) -> None:
+        self.proxy.launch_permissions = CodexLaunchPermissions(Path("/workspace"), "read-only")
+        self.proxy.launch_thread_name = "DeskHelm · work"
+        compatible = {"cwd": "/workspace", "runtimeWorkspaceRoots": ["/workspace"],
+                      "sandbox": {"type": "readOnly", "networkAccess": False}, "approvalPolicy": "on-request",
+                      "approvalsReviewer": "user", "activePermissionProfile": None}
+        for request_id, (thread, overrides, should_name) in enumerate((
+            ({"id": "wrong-workspace", "ephemeral": False, "turns": []}, {"cwd": "/other"}, False),
+            ({"id": "internal", "ephemeral": True, "turns": []}, {}, False),
+            ({"id": "fresh", "ephemeral": False, "turns": []}, {}, True),
+            ({"id": "later", "ephemeral": False, "turns": []}, {}, False),
+        ), 1):
+            self.tui.send_message({"id": request_id, "method": "thread/start", "params": {}})
+            self.assertEqual(self.upstream.receive()["method"], "thread/start")
+            response = {"id": request_id, "result": {**compatible, **overrides, "thread": thread}}
+            self.upstream.send(response)
+            seen = self.tui.receive_message(1)
+            if overrides:
+                self.assertIn("error", seen)
+            else:
+                self.assertEqual(seen, response)
+            if should_name:
+                write = self.upstream.receive()
+                self.assertEqual((write["method"], write["params"]), ("thread/name/set", {
+                    "threadId": "fresh", "name": "DeskHelm · work",
+                }))
+                self.upstream.send({"id": write["id"], "result": {}})
+                self.assertIsNone(self.tui.receive_message(0.1))
+            else:
+                self.assertIsNone(self.upstream.receive(0.1))
+
+    def test_existing_first_selection_does_not_get_a_paired_launch_name(self) -> None:
+        self.proxy.launch_permissions = CodexLaunchPermissions(Path("/workspace"), "read-only")
+        self.proxy.launch_thread_name = "DeskHelm · work"
+        compatible = {"cwd": "/workspace", "runtimeWorkspaceRoots": ["/workspace"],
+                      "sandbox": {"type": "readOnly", "networkAccess": False}, "approvalPolicy": "on-request",
+                      "approvalsReviewer": "user", "activePermissionProfile": None}
+        for request_id, method, params, thread_id in (
+            (1, "thread/resume", {"threadId": "existing"}, "existing"),
+            (2, "thread/start", {}, "later"),
+        ):
+            self.tui.send_message({"id": request_id, "method": method, "params": params})
+            self.assertEqual(self.upstream.receive()["method"], method)
+            thread = {"id": thread_id, "ephemeral": False, "turns": []}
+            response = {"id": request_id, "result": {**compatible, "thread": thread}}
+            self.upstream.send(response)
+            self.assertEqual(self.tui.receive_message(1), response)
+            self.assertEqual(self.resumed.get(timeout=1), thread_id)
+            self.assertIsNone(self.upstream.receive(0.1))
 
     def test_managed_resume_refuses_a_different_policy_without_confirming_selection(self) -> None:
         self.proxy.launch_permissions = CodexLaunchPermissions(Path("/workspace"), "workspace-write")
@@ -341,7 +411,7 @@ class CodexTuiProxyTests(unittest.TestCase):
         keyboard = {"id": "old-approval", "result": {"decision": "decline"}}
         self.tui.send_message(keyboard)
         self.assertEqual(self.upstream.receive(), keyboard)
-        self.assertEqual(self.resolved.get(timeout=1), request.token)
+        self.assertEqual(self.resolved.get(timeout=1), (request.token, ResolvedBy.NATIVE))
 
     def test_permissions_approval_grants_exact_subset_for_one_turn(self) -> None:
         permissions = {
@@ -404,7 +474,7 @@ class CodexTuiProxyTests(unittest.TestCase):
         self.tui.send_message(response)
 
         self.assertEqual(self.upstream.receive(), response)
-        self.assertEqual(self.resolved.get(timeout=1), request.token)
+        self.assertEqual(self.resolved.get(timeout=1), (request.token, ResolvedBy.NATIVE))
         with self.assertRaisesRegex(RuntimeError, "no longer pending"):
             self.proxy.resolve_approval(request.token, "accept")
 
@@ -446,7 +516,7 @@ class CodexTuiProxyTests(unittest.TestCase):
         }
         self.upstream.send(resolved)
         self.assertEqual(self.tui.receive_message(1), resolved)
-        self.assertEqual(self.resolved.get(timeout=1), first_request.token)
+        self.assertEqual(self.resolved.get(timeout=1), (first_request.token, ResolvedBy.DESKHELM))
 
         self.tui.send_message(
             {"id": "approval-reused", "result": {"decision": "decline"}}
@@ -473,9 +543,40 @@ class CodexTuiProxyTests(unittest.TestCase):
 
         self.tui.close()
 
-        self.assertEqual(self.resolved.get(timeout=1), request.token)
+        self.assertEqual(self.resolved.get(timeout=1), (request.token, ResolvedBy.CANCELLED))
         with self.assertRaisesRegex(RuntimeError, "no longer pending"):
             self.proxy.resolve_approval(request.token, "accept")
+
+    def test_vendor_resolution_without_an_observed_answer_does_not_claim_a_keyboard_decision(self) -> None:
+        approval = _approval("approval-withdrawn")
+        self.upstream.send(approval)
+        self.assertEqual(self.tui.receive_message(1), approval)
+        request = self.requests.get(timeout=1)
+        resolved = {
+            "method": "serverRequest/resolved",
+            "params": {"threadId": "thread-manual", "requestId": "approval-withdrawn"},
+        }
+        self.upstream.send(resolved)
+        self.assertEqual(self.tui.receive_message(1), resolved)
+        self.assertEqual(self.resolved.get(timeout=1), (request.token, ResolvedBy.CANCELLED))
+
+    def test_mobile_expiry_sends_no_answer_and_leaves_keyboard_actionable(self) -> None:
+        self.proxy.approval_timeout_ms = 30
+        approval = _approval("approval-expires")
+        self.upstream.send(approval)
+        self.assertEqual(self.tui.receive_message(1), approval)
+        request = self.requests.get(timeout=1)
+
+        self.assertEqual(self.resolved.get(timeout=1), (request.token, ResolvedBy.EXPIRED))
+        with self.assertRaisesRegex(RuntimeError, "no longer pending"):
+            self.proxy.resolve_approval(request.token, "accept")
+        self.assertIsNone(self.upstream.receive(0.05))
+
+        keyboard = {"id": "approval-expires", "result": {"decision": "decline"}}
+        self.tui.send_message(keyboard)
+        self.assertEqual(self.upstream.receive(), keyboard)
+        with self.assertRaises(Empty):
+            self.resolved.get(timeout=0.05)
 
     def test_capacity_keeps_additional_approval_keyboard_actionable(self) -> None:
         self.tui.close()
@@ -494,7 +595,7 @@ class CodexTuiProxyTests(unittest.TestCase):
         )
         self.proxy.start(
             self.requests.put,
-            self.resolved.put,
+            self._resolved,
             self.resumed.put,
         )
         self.tui = UnixWebSocketTransport(
@@ -538,7 +639,7 @@ class CodexTuiProxyTests(unittest.TestCase):
         )
         self.proxy.start(
             self.requests.put,
-            self.resolved.put,
+            self._resolved,
             self.resumed.put,
         )
         self.tui = UnixWebSocketTransport(
@@ -590,6 +691,437 @@ class CodexTuiProxyTests(unittest.TestCase):
         ping = {"method": "thread/list", "id": 91, "params": {}}
         self.tui.send_message(ping)
         self.assertEqual(self.upstream.receive(), ping)
+
+
+class _NativeProxyFixture(unittest.TestCase):
+    workspace: Path | None = None
+    timeout = 1.0
+    permissions: CodexLaunchPermissions | None = None
+
+    def setUp(self) -> None:
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        root = Path(temporary_directory.name)
+        self.upstream = _FakeUpstreamServer(root / "upstream.sock")
+        self.upstream.start()
+        self.addCleanup(self.upstream.close)
+        self.selections: Queue[dict | None] = Queue()
+        self.received: Queue[dict] = Queue()
+        self.outbound: Queue[dict] = Queue()
+        self.undelivered: Queue[dict] = Queue()
+        self.approvals: Queue = Queue()
+        self.resolved: Queue = Queue()
+        self.proxy = CodexTuiProxy(
+            root / "frontend.sock", self.upstream.socket_path,
+            launch_permissions=self.permissions,
+            native_callbacks=NativeTuiCallbacks(self._on_selection, self.received.put, self._flush),
+            native_workspace=self.workspace, connect_timeout_seconds=self.timeout,
+        )
+        self.proxy.start(self.approvals.put, lambda *resolution: self.resolved.put(resolution), self._unexpected_selection)
+        self.addCleanup(self.proxy.close)
+        self.tui = self._connect_tui()
+
+    def _connect_tui(self) -> UnixWebSocketTransport:
+        tui = UnixWebSocketTransport(self.proxy.frontend_socket_path, connect_timeout_seconds=1)
+        tui.connect()
+        self.addCleanup(tui.close)
+        return tui
+
+    def _unexpected_selection(self, thread_id: str | None) -> None:
+        self.received.put({"unexpected selection": thread_id})
+
+    def _on_selection(self, result: dict | None) -> bool:
+        self.selections.put(result)
+        return result is not None
+
+    def _flush(self, sender: NativeTuiSender) -> None:
+        try:
+            message = self.outbound.get_nowait()
+        except Empty:
+            return
+        try:
+            sender.send_message(message)
+        except ControlUndelivered:
+            self.undelivered.put(message)
+
+    def _select(self, request_id: int, thread_id: str, connection_index: int = 0) -> None:
+        request = {"id": request_id, "method": "thread/start", "params": {"cwd": "/workspace", "permissions": ":read-only"}}
+        self.tui.send_message(request)
+        self.assertEqual(self.upstream.receive(connection_index=connection_index), request)
+        result = {"cwd": "/workspace", "thread": {"id": thread_id, "ephemeral": False, "threadSource": "user"}}
+        response = {"id": request_id, "result": result}
+        self.upstream.send(response, connection_index=connection_index)
+        self.assertEqual(self.tui.receive_message(1), response)
+        self.assertEqual(self.selections.get(timeout=1), result)
+
+    def _read_metadata(self, thread_id: str, connection_index: int = 0) -> str:
+        read = self.upstream.receive(connection_index=connection_index)
+        self.assertIsInstance(read["id"], str)
+        self.assertEqual(read["method"], "thread/read")
+        self.assertEqual(read["params"], {"threadId": thread_id, "includeTurns": False})
+        return read["id"]
+
+
+class NativeCodexTuiProxyTests(_NativeProxyFixture):
+    def test_shares_native_connection_and_routes_colliding_rpc_ids(self) -> None:
+        initialize = {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "codex-tui"}}}
+        self.tui.send_message(initialize)
+        self.assertEqual(self.upstream.receive(), initialize)
+        initialize_response = {"id": 1, "result": {"userAgent": "codex-tui"}}
+        self.upstream.send(initialize_response)
+        self.assertEqual(self.tui.receive_message(1), initialize_response)
+        self._select(2, "thread-a")
+        self.assertIsNone(self.upstream.receive(timeout_seconds=0.05))
+
+        operator_turn = {"id": 3, "method": "turn/start", "params": {"threadId": "thread-a", "input": []}}
+        self.outbound.put(operator_turn)
+        sent = self.upstream.receive()
+        self.assertIsInstance(sent["id"], str)
+        self.assertEqual({**sent, "id": 3}, operator_turn)
+
+        native_request = {"id": sent["id"], "method": "model/list", "params": {}}
+        self.tui.send_message(native_request)
+        native_wire = self.upstream.receive()
+        self.assertNotEqual(native_wire["id"], sent["id"])
+        self.assertEqual({**native_wire, "id": sent["id"]}, native_request)
+        self.upstream.send({"id": sent["id"], "result": {"turn": "operator"}})
+        self.upstream.send({"id": native_wire["id"], "result": {"models": []}})
+        self.assertEqual(self.tui.receive_message(1), {"id": sent["id"], "result": {"models": []}})
+        self.assertEqual(self.received.get(timeout=1), {"id": 3, "result": {"turn": "operator"}})
+
+        for thread_id in ("another-thread", "thread-a"):
+            event = {"method": "turn/started", "params": {"threadId": thread_id, "turn": {"id": "turn"}}}
+            self.upstream.send(event)
+            self.assertEqual(self.tui.receive_message(1), event)
+        self.assertEqual(self.received.get(timeout=1), event)
+        self.assertTrue(self.received.empty())
+
+        for thread_id in ("another-thread", "thread-a"):
+            event = {"method": "thread/settings/updated", "params": {
+                "threadId": thread_id, "threadSettings": {"model": "gpt-6-luna", "effort": "low"},
+            }}
+            self.upstream.send(event)
+            self.assertEqual(self.tui.receive_message(1), event)
+        self.assertEqual(self.received.get(timeout=1), event)
+        self.assertTrue(self.received.empty())
+
+        unloaded = {"method": "thread/status/changed", "params": {"threadId": "thread-a", "status": {"type": "notLoaded"}}}
+        self.upstream.send(unloaded)
+        self.assertEqual(self.tui.receive_message(1), unloaded)
+        self.assertIsNone(self.selections.get(timeout=1))
+
+        self._select(4, "thread-a")
+        native_turn = {"id": 5, "method": "turn/start", "params": {"threadId": "thread-a", "cwd": "/workspace", "input": []}}
+        self.tui.send_message(native_turn)
+        self.assertEqual(self.upstream.receive(), native_turn)
+        self.assertTrue(self.selections.empty())
+        changed_workspace = {**native_turn, "id": 6, "params": {**native_turn["params"], "cwd": "/different"}}
+        self.tui.send_message(changed_workspace)
+        self.assertEqual(self.upstream.receive(), changed_workspace)
+        self.assertIsNone(self.selections.get(timeout=1))
+
+    def test_cutover_blocks_stale_effects_and_leaves_keyboard_approval_available(self) -> None:
+        self._select(1, "thread-a")
+        old_read = {"id": 2, "method": "thread/read", "params": {"threadId": "thread-a", "includeTurns": False}}
+        self.outbound.put(old_read)
+        sent = self.upstream.receive()
+        approval = _approval("thread-a-approval")
+        approval["params"]["threadId"] = "thread-a"
+        self.upstream.send(approval)
+        self.assertEqual(self.tui.receive_message(1), approval)
+        pending = self.approvals.get(timeout=1)
+
+        resume = {"id": 4, "method": "thread/resume", "params": {"threadId": "thread-b"}}
+        self.tui.send_message(resume)
+        self.assertEqual(self.upstream.receive(), resume)
+        self.assertIsNone(self.selections.get(timeout=1))
+        self.assertEqual(self.resolved.get(timeout=1), (pending.token, ResolvedBy.CANCELLED))
+        with self.assertRaises(ControlUndelivered):
+            self.proxy.resolve_approval(pending.token, "accept")
+        native_answer = {"id": approval["id"], "result": {"decision": "decline"}}
+        self.tui.send_message(native_answer)
+        self.assertEqual(self.upstream.receive(), native_answer)
+
+        self.upstream.send({"id": sent["id"], "result": {"thread": {"id": "thread-a"}}})
+        resumed = {"id": 4, "result": {"thread": {"id": "thread-b", "ephemeral": False}}}
+        self.upstream.send(resumed)
+        self.assertEqual(self.tui.receive_message(1), resumed)
+        self.assertEqual(self.selections.get(timeout=1), resumed["result"])
+        self.assertTrue(self.received.empty())
+        self.outbound.put(old_read)
+        self.assertEqual(self.undelivered.get(timeout=1), old_read)
+        overridden_permissions = {"id": 5, "method": "turn/start", "params": {"threadId": "thread-b", "input": [], "approvalPolicy": "never"}}
+        self.outbound.put(overridden_permissions)
+        self.assertEqual(self.undelivered.get(timeout=1), overridden_permissions)
+        self.assertIsNone(self.upstream.receive(timeout_seconds=0.05))
+
+    def test_picker_background_and_overlapping_selections_never_take_control(self) -> None:
+        self._select(1, "thread-a")
+        picker = self._connect_tui()
+        for tui, connection_index, request_id in ((picker, 1, 1), (self.tui, 0, "tui-dynamic-task")):
+            request = {"id": request_id, "method": "thread/resume", "params": {"threadId": "background"}}
+            response = {"id": request_id, "result": {"thread": {"id": "background", "ephemeral": False}}}
+            tui.send_message(request)
+            self.assertEqual(self.upstream.receive(connection_index=connection_index), request)
+            self.upstream.send(response, connection_index=connection_index)
+            self.assertEqual(tui.receive_message(1), response)
+        self.assertTrue(self.selections.empty())
+
+        for request_id, thread_id in ((2, "thread-b"), (3, "thread-c")):
+            request = {"id": request_id, "method": "thread/resume", "params": {"threadId": thread_id}}
+            self.tui.send_message(request)
+            self.assertEqual(self.upstream.receive(), request)
+        self.assertIsNone(self.selections.get(timeout=1))
+        for request_id, thread_id in ((3, "thread-c"), (2, "thread-b")):
+            response = {"id": request_id, "result": {"thread": {"id": thread_id, "ephemeral": False}}}
+            self.upstream.send(response)
+            self.assertEqual(self.tui.receive_message(1), response)
+        self.assertTrue(self.selections.empty())
+        self._select(4, "thread-d")
+        self.tui.close()
+        self.assertIsNone(self.selections.get(timeout=1))
+
+
+class NativeCodexWorkspaceTests(_NativeProxyFixture):
+    workspace = Path("/workspace")
+    timeout = 0.35
+
+    def test_same_workspace_passes_the_original_resume_and_fences_old_writes(self) -> None:
+        self._select(1, "thread-a")
+        request = {"id": 2, "method": "thread/resume", "params": {
+            "threadId": "thread-b", "cwd": "/workspace", "excludeTurns": True, "permissions": ":read-only",
+        }}
+        self.tui.send_message(request)
+        read_id = self._read_metadata("thread-b")
+        self.assertTrue(self.selections.empty())
+        old_turn = {"id": 8, "method": "turn/start", "params": {"threadId": "thread-a", "input": []}}
+        self.outbound.put(old_turn)
+        self.assertIsNone(self.upstream.receive(timeout_seconds=0.05))
+        self.upstream.send({"id": read_id, "result": {"thread": {"id": "thread-b", "cwd": "/workspace"}}})
+        self.assertEqual(self.upstream.receive(), request)
+        self.assertIsNone(self.selections.get(timeout=1))
+        response = {"id": 2, "result": {"thread": {"id": "thread-b", "cwd": "/workspace"}}}
+        self.upstream.send(response)
+        self.assertEqual(self.tui.receive_message(1), response)
+        self.assertEqual(self.selections.get(timeout=1), response["result"])
+        self.assertEqual(self.undelivered.get(timeout=1), old_turn)
+        self.assertIsNone(self.upstream.receive(timeout_seconds=0.05))
+
+    def test_cross_workspace_refusal_keeps_native_and_operator_on_the_original_thread(self) -> None:
+        self._select(1, "thread-a")
+        request = {"id": 2, "method": "thread/resume", "params": {"threadId": "outside", "cwd": "/workspace"}}
+        self.tui.send_message(request)
+        read_id = self._read_metadata("outside")
+        old_turn = {"id": 8, "method": "turn/start", "params": {"threadId": "thread-a", "input": []}}
+        self.outbound.put(old_turn)
+        self.assertIsNone(self.upstream.receive(timeout_seconds=0.05))
+        self.upstream.send({"id": read_id, "result": {"thread": {"id": "outside", "cwd": "/other"}}})
+        reply = self.tui.receive_message(1)
+        self.assertEqual(reply["id"], 2)
+        self.assertIn("native codex resume", reply["error"]["message"])
+        forwarded = self.upstream.receive()
+        self.assertEqual({**forwarded, "id": 8}, old_turn)
+        self.assertTrue(self.selections.empty())
+
+    def test_auxiliary_picker_reads_work_and_its_fork_is_verified_before_forwarding(self) -> None:
+        self._select(1, "thread-a")
+        picker = self._connect_tui()
+        picker_read = {"id": 1, "method": "thread/list", "params": {}}
+        picker.send_message(picker_read)
+        self.assertEqual(self.upstream.receive(connection_index=1), picker_read)
+        listed = {"id": 1, "result": {"data": []}}
+        self.upstream.send(listed, connection_index=1)
+        self.assertEqual(picker.receive_message(1), listed)
+
+        fork = {"id": 2, "method": "thread/fork", "params": {"threadId": "thread-b"}}
+        picker.send_message(fork)
+        read_id = self._read_metadata("thread-b", connection_index=1)
+        self.upstream.send({"id": read_id, "result": {"thread": {"id": "thread-b", "cwd": "/workspace"}}}, connection_index=1)
+        self.assertEqual(self.upstream.receive(connection_index=1), fork)
+        self.assertTrue(self.selections.empty())
+
+    def test_metadata_timeout_duplicate_and_alternate_history_cannot_release_a_request(self) -> None:
+        self._select(1, "thread-a")
+        for request_id, overrides in ((2, {"history": []}), (3, {"path": "/other/rollout.jsonl"})):
+            request = {"id": request_id, "method": "thread/resume", "params": {"threadId": "thread-b", **overrides}}
+            self.tui.send_message(request)
+            self.assertEqual(self.tui.receive_message(1)["id"], request_id)
+            self.assertIsNone(self.upstream.receive(timeout_seconds=0.03))
+
+        request = {"id": 4, "method": "thread/resume", "params": {"threadId": "thread-b"}}
+        self.tui.send_message(request)
+        read_id = self._read_metadata("thread-b")
+        self.tui.send_message(request)
+        self.tui.send_message({**request, "id": 5})
+        busy = self.tui.receive_message(1)
+        self.assertEqual(busy["id"], 5)
+        self.assertIn("error", busy)
+        timeout = self.tui.receive_message(1)
+        self.assertEqual(timeout["id"], 4)
+        self.assertIn("error", timeout)
+        self.upstream.send({"id": read_id, "result": {"thread": {"id": "thread-b", "cwd": "/workspace"}}})
+        self.assertIsNone(self.upstream.receive(timeout_seconds=0.05))
+        self.assertIsNone(self.tui.receive_message(0.05))
+        self.assertTrue(self.selections.empty())
+
+
+class NativeCodexStartupResumeTests(_NativeProxyFixture):
+    workspace = Path("/workspace")
+    target = UUID("018f0000-0000-7000-8000-000000000001")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.fallbacks: Queue[UUID] = Queue()
+        self.proxy.fallback_startup_resume = self.fallbacks.put
+
+    def _resume(self, request_id: int, cwd: str) -> dict:
+        thread_id = str(self.target)
+        request = {"id": request_id, "method": "thread/resume", "params": {
+            "threadId": thread_id, "cwd": "/workspace", "model": "fixture", "excludeTurns": True,
+        }}
+        self.tui.send_message(request)
+        read_id = self._read_metadata(thread_id)
+        self.upstream.send({"id": read_id, "result": {"thread": {"id": thread_id, "cwd": cwd}}})
+        return request
+
+    def test_startup_cross_workspace_hands_the_selected_uuid_back_before_resume(self) -> None:
+        self._resume(1, "/other/workspace")
+        self.assertEqual(self.fallbacks.get(timeout=1), self.target)
+        turn = {"id": 2, "method": "turn/start", "params": {"threadId": str(self.target), "input": []}}
+        self.tui.send_message(turn)
+        self.assertIsNone(self.upstream.receive(timeout_seconds=0.05))
+        self.assertTrue(self.selections.empty())
+        self.assertIsNone(self.tui.receive_message(0.05))
+
+    def test_startup_same_workspace_forwards_the_original_resume_and_disarms_fallback(self) -> None:
+        request = self._resume(1, "/workspace")
+        self.assertEqual(self.upstream.receive(), request)
+        result = {"cwd": "/workspace", "thread": {"id": str(self.target), "ephemeral": False}}
+        response = {"id": 1, "result": result}
+        self.upstream.send(response)
+        self.assertEqual(self.tui.receive_message(1), response)
+        self.assertEqual(self.selections.get(timeout=1), result)
+
+        self._resume(2, "/other/workspace")
+        self.assertIn("error", self.tui.receive_message(1))
+        self.assertTrue(self.fallbacks.empty())
+        self.assertIsNone(self.upstream.receive(timeout_seconds=0.05))
+
+    def test_startup_picker_releases_the_primary_channel_to_an_overlapping_connection(self) -> None:
+        picker = self.tui
+        listing = {"id": 1, "method": "thread/list", "params": {}}
+        picker.send_message(listing)
+        self.assertEqual(self.upstream.receive(), listing)
+        conversation = self._connect_tui()
+        request = {"id": 2, "method": "thread/resume", "params": {"threadId": str(self.target)}}
+        conversation.send_message(request)
+        picker.close()
+        read_id = self._read_metadata(str(self.target), connection_index=1)
+        thread = {"id": str(self.target), "cwd": "/workspace", "ephemeral": False}
+        self.upstream.send({"id": read_id, "result": {"thread": thread}}, connection_index=1)
+        self.assertEqual(self.upstream.receive(connection_index=1), request)
+        result = {"thread": thread, "cwd": "/workspace"}
+        response = {"id": 2, "result": result}
+        self.upstream.send(response, connection_index=1)
+        self.assertEqual(conversation.receive_message(1), response)
+        self.assertEqual(self.selections.get(timeout=1), result)
+
+    def test_startup_with_an_already_forwarded_turn_refuses_cross_workspace_handoff(self) -> None:
+        turn = {"id": 1, "method": "turn/start", "params": {"threadId": str(self.target), "input": []}}
+        self.tui.send_message(turn)
+        self.assertEqual(self.upstream.receive(), turn)
+        self._resume(2, "/other/workspace")
+        self.assertIn("error", self.tui.receive_message(1))
+        self.assertTrue(self.fallbacks.empty())
+        self.assertIsNone(self.upstream.receive(timeout_seconds=0.05))
+
+
+class NativeCodexYoloTests(_NativeProxyFixture):
+    workspace = Path("/workspace")
+    permissions = CodexLaunchPermissions(workspace, "danger-full-access", native_defaults=True)
+
+    def _start_yolo(self) -> dict:
+        params = {"cwd": "/workspace", "model": "fixture", "sandbox": "read-only", "approvalsReviewer": "autoReview"}
+        request = {"id": 1, "method": "thread/start", "params": params}
+        self.tui.send_message(request)
+        expected = {**params, "permissions": ":danger-full-access", "approvalPolicy": "never"}
+        del expected["sandbox"]
+        self.assertEqual(self.upstream.receive(), {**request, "params": expected})
+        return {
+            "cwd": "/workspace", "runtimeWorkspaceRoots": ["/workspace"],
+            "thread": {"id": "thread-a", "cwd": "/workspace", "ephemeral": False},
+            "sandbox": {"type": "dangerFullAccess"}, "approvalPolicy": "never",
+            "approvalsReviewer": "autoReview",
+            "activePermissionProfile": {"id": ":danger-full-access", "extends": None},
+        }
+
+    def test_yolo_start_checks_effective_policy_before_binding(self) -> None:
+        result = self._start_yolo()
+        mismatched = {**result, "approvalPolicy": "on-request"}
+        self.upstream.send({"id": 1, "result": mismatched})
+        response = self.tui.receive_message(1)
+        self.assertEqual(response["id"], 1)
+        self.assertIn("do not match this --yolo launch", response["error"]["message"])
+        self.assertTrue(self.selections.empty())
+
+    def test_yolo_fences_policy_changes_from_a_native_turn(self) -> None:
+        result = self._start_yolo()
+        self.upstream.send({"id": 1, "result": result})
+        self.assertEqual(self.tui.receive_message(1)["result"], result)
+        self.assertEqual(self.selections.get(timeout=1), result)
+        native = {"id": 2, "method": "turn/start", "params": {
+            "threadId": "thread-a", "input": [], "approvalPolicy": "on-request", "permissions": ":workspace",
+        }}
+        self.tui.send_message(native)
+        self.assertEqual(self.upstream.receive(), native)
+        self.assertIsNone(self.selections.get(timeout=1))
+
+    def test_yolo_fences_a_native_permission_selection_but_keeps_the_same_policy(self) -> None:
+        result = self._start_yolo()
+        self.upstream.send({"id": 1, "result": result})
+        self.assertEqual(self.tui.receive_message(1)["result"], result)
+        self.assertEqual(self.selections.get(timeout=1), result)
+        params = {"threadId": "thread-a", "approvalPolicy": "never", "permissions": ":danger-full-access"}
+        native = {"id": 2, "method": "thread/settings/update", "params": params}
+        self.tui.send_message(native)
+        self.assertEqual(self.upstream.receive(), native)
+        self.assertTrue(self.selections.empty())
+        changed = {**native, "id": 3, "params": {**params, "permissions": ":workspace"}}
+        self.tui.send_message(changed)
+        self.assertEqual(self.upstream.receive(), changed)
+        self.assertIsNone(self.selections.get(timeout=1))
+
+    def test_yolo_resume_and_fork_use_saved_permissions(self) -> None:
+        result = self._start_yolo()
+        self.upstream.send({"id": 1, "result": result})
+        self.assertEqual(self.tui.receive_message(1)["result"], result)
+        self.assertEqual(self.selections.get(timeout=1), result)
+        for request_id, method in ((2, "thread/resume"), (3, "thread/fork")):
+            with self.subTest(method=method):
+                request = {"id": request_id, "method": method, "params": {"threadId": "thread-b"}}
+                self.tui.send_message(request)
+                read_id = self._read_metadata("thread-b")
+                source = {"id": "thread-b", "cwd": "/workspace", "ephemeral": False}
+                self.upstream.send({"id": read_id, "result": {"thread": source}})
+                self.assertEqual(self.upstream.receive(), request)
+                selected = {**result, "thread": source}
+                if method == "thread/fork":
+                    selected = {
+                        **selected, "thread": {**source, "id": "thread-c"},
+                        "sandbox": {"type": "readOnly", "networkAccess": False},
+                        "activePermissionProfile": None,
+                    }
+                response = {"id": request_id, "result": selected}
+                self.upstream.send(response)
+                self.assertIsNone(self.selections.get(timeout=1))
+                reply = self.tui.receive_message(1)
+                if method == "thread/resume":
+                    self.assertEqual(reply, response)
+                    self.assertEqual(self.selections.get(timeout=1), selected)
+                else:
+                    self.assertEqual(reply["id"], request_id)
+                    self.assertIn("do not match this --yolo launch", reply["error"]["message"])
+                    self.assertTrue(self.selections.empty())
 
 
 def _approval(request_id: str) -> dict:

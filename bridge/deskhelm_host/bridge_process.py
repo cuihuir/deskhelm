@@ -26,7 +26,7 @@ def bridge_running(socket_path: Path) -> bool:
     return True
 
 
-def bridge_protocol(socket_path: Path, *, timeout: float = 2.0) -> str:
+def bridge_protocol(socket_path: Path, *, timeout: float = 2.0, require_presence: bool = False) -> str:
     """``v2``, ``none`` when nothing listens, or ``other`` (such as a v1 Bridge)."""
     probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     probe.settimeout(timeout)
@@ -51,7 +51,11 @@ def bridge_protocol(socket_path: Path, *, timeout: float = 2.0) -> str:
                 return "other"
             frames = decoder.feed(data)
             if frames:
-                return "v2" if frames[0].get("type") == "hello_ok" else "other"
+                if frames[0].get("type") != "hello_ok":
+                    return "other"
+                if require_presence and frames[0].get("presence_only") is not True:
+                    return "missing_presence"
+                return "v2"
     except (OSError, WireError):
         # A v1 Bridge answers a v2 hello with a frame that has no type.
         return "other"

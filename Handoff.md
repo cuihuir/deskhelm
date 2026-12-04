@@ -1,6 +1,6 @@
 # Handoff
 
-Date: 2026-12-02
+Date: 2026-12-04
 
 Project: DeskHelm
 
@@ -8,16 +8,204 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
 
-On `next`, the terminal / shared mobile operator milestone is implemented
-through T08. The published release is still v0.3.0. The native Android operator passed T09a on a USB-connected
+DeskHelm v0.4.0 is the first release packaged with the Linux installer and
+the signed native Android app (`io.deskhelm.android`, version code 2). The
+release contains native Codex and Claude terminal integration, Android/Web
+session control, LAN pairing and a self-hosted public relay. The installer
+is pinned to the tagged commit. The signing identity is stored outside Git
+and its passwords are held in the project keyring. Public downloads and the
+one-command setup are listed in the [README](README.md#install-on-linux).
+
+Bare `deskhelm agent claude` from a foreground Linux terminal now opens Claude's
+native TUI and can start the Bridge without shell integration. Noninteractive
+launches and the explicit stream-json handoff retain their existing entry
+points. The earlier interactive command started a stream-json writer. Resuming
+its UUID in another terminal opened a second live writer with a separate
+conversation view. The integrated launcher checks named UUID reservations,
+and remote prompt and approval dispatch checks for a confirmed competing
+process. A conflict pauses the affected binding and leaves both processes under
+the user's control. [ADR 0057](docs/decisions/0057-claude-native-terminal-bridge.md)
+
+The reported split session was recovered in its original project. Both target
+writers exited, native resume opened the original UUID once, and its original
+event IDs were preserved. Through the existing public relay, the Xiaomi and
+the native TUI each displayed the user text and assistant reply for three
+alternating turns in that same process. Each test prompt appeared once in
+Claude's native history. The repaired conversation is open on both devices.
+Independent cold-start Chrome tests with an isolated Messages fixture also
+verified competing raw and managed resumes, rejection before another model
+request, and recovery after the writers exit. A fresh integrated shell refused
+a duplicate explicit resume even when only the Bridge was running. All 495
+no-hardware regression tests passed with the documented voice/runtime command.
+
+Start `deskhelm`, open an integrated Bash or Zsh terminal and run
+`claude` in the project. The paired Android app and Web can send idle text to
+that foreground Claude Code process and answer supported one-time permissions.
+`deskhelm shell-init --install zsh` or `bash` enables new terminals. The
+launcher loads a mod only for that invocation. The foreground adapter lives
+in `adapters/claude/deskhelm_claude_adapter/live_{launch,host,transport}.py`
+and `live_mod/`. It issues a fresh Bridge key for each confirmed native
+selection and waits for work on a private socket. Slash commands, interrupt,
+attachments and model selection use the original TUI. Independently started
+terminals stay in the read-only group. [ADR 0057](docs/decisions/0057-claude-native-terminal-bridge.md)
+
+The installed Xiaomi app used its existing public VPS pairing and the real
+Claude provider with Claude Code 2.1.312. A keyboard prompt, an Android
+prompt and a keyboard follow-up recalled random markers in both directions.
+The foreground PID and native UUID stayed the same, and the native history
+recorded the phone submission once. A second run after native `claude --resume`
+repeated the round trip with fresh markers on the final packaged mod code.
+The provider reported `claude/claude-opus-5-5`. USB drove the phone controls
+and the ADB reverse list was empty. A separate run used a local Messages
+fixture and the same public pairing to verify Android approval. The phone
+showed the exact Bash command. One approval appended one line to the test
+file and both the terminal and phone showed the reply.
+
+Independent Chrome acceptance used a real native terminal and an isolated
+Messages fixture. It covered two same-directory sessions, Web and keyboard
+Bash approval races, `/clear`, native resume, and Bridge restart. Each approved
+command ran once. Opening and reloading Web, using the resume picker, or
+reconnecting the Bridge caused zero model calls. The wheel contains the mod
+manifest and hook sources. All 486 Python tests passed, including the Claude
+launch and live-host regressions.
+
+For an independently started terminal, the optional manual handoff remains
+available. Copy `deskhelm agent claude resume <UUID>` from its presence row,
+exit native Claude and run the command in the original project. After that
+host exits, native `claude --resume <UUID>` can continue. The earlier Xiaomi
+and Web trials verified that sequence with the same native history.
+[ADR 0056](docs/decisions/0056-claude-native-session-handoff.md)
+
+The [product direction](docs/product/README.md) and [core architecture](docs/architecture/native-session-control.md)
+follow a native session from terminal launch through one remote approval to native resume.
+The architecture separates vendor history, live host bindings, Bridge state and client drafts.
+Web, LAN and relay listeners share the fold but have independent connections and revisions.
+Presence, live control and native history continuity require separate evidence per vendor.
+The English [project README](README.md) introduces the terminal → Android → native
+resume workflow, links the Chinese product brief, and distinguishes the released
+operator features from the proposed plugin interface. Codex
+and Claude Code are the first-party targets. Pi, a read-only inbox, an addressed
+group bot and workstation controls illustrate the extension design. The founder's
+Paseo and herdr trial notes are scoped to the workflows tested, with Ovis linked
+for current mobile support. The repeated file checks in Paseo have no confirmed
+cause. Passive observation must create zero model turns.
+
+The README quick start passed with `uv sync --locked` in a fresh public v0.3.0
+clone. Chrome signed into the isolated scripted session, approved its
+`echo demo` request and received the completed reply. The Markdown tables and
+Mermaid graph rendered. The documentation links, both incoming README heading
+links, upstream links and development CLI help were checked. That release
+carried source only.
+The architecture figure uses the selected gray/orange diagram-design palette.
+Its offline/accessibility and connector-geometry checks pass. Chrome rendered
+it at 1280px and 392px with horizontal scrolling confined to the figure.
+The skill was installed in the user Codex skills directory from upstream
+revision `8a6398c954b61fd98e0a7cfbd4f384ec10e1b7d6`.
+[ADR 0055](docs/decisions/0055-shared-operator-actions.md) proposes an additive
+HTTP operator action projection. It is not implemented. The next engineering
+step is to capture the Codex round trip as one acceptance case, then exercise
+the proposed projection with Web and native Android using identical fixtures.
+
+The native Android build includes a compact conversation header, composer
+activity indicator, bottom-pinned code folding, a model picker with segmented
+effort controls and an add/send slot that also sends file-only drafts.
+Settings contains Appearance (system, light, dark) and About. The device-local
+appearance choice applies to the operator and scanner. The Xiaomi device
+exposed competing add/send buttons, an oversized Settings divider, and a
+docked landscape keyboard that left only two pixels for messages. The revised
+native layout has a shared editor surface, grouped assistant replies, and a
+side-by-side conversation and editor in very shallow landscape windows.
+Final landscape-IME verification and installation of this build in the daily
+app remain pending. QA was paused to preserve an unconfirmed device draft.
+The focused
+Codex model-reporting changes passed all 89 adapter, host and proxy tests.
+
+Codex terminal integration (ADR 0054) is implemented on `next`. Use
+`deskhelm shell-init --install zsh` or `bash`, open a new terminal and run
+`deskhelm`. Interactive `codex`, `-m/--model`, explicit `--yolo` and
+startup `resume` use the native TUI's RPC connection. Admission uses the
+installed CLI's remote options and actual session evidence. An unavailable
+version label is recorded as unknown. An early shell launch failure hands
+the original arguments back after private host cleanup.
+All 454 no-hardware tests passed, including unlisted and missing version
+labels, native fallback with the original arguments, and a TUI exit without
+relaunch. Real CLI builds 0.151.0 and 0.173.0 accepted the remote TUI options
+and completed an isolated Unix app-server `initialize` handshake. These
+checks opened no threads and requested no model turns. For 0.151.0 the live
+evidence ends at that handshake.
+Real Codex 0.173.0 and Zsh with a local Responses provider verified model
+selection and same-project resume by picker, UUID and `--last`. Web input
+continued the original UUID and context on `gpt-6-luna`, overriding the
+fixture's different model default. Opening or cancelling the picker made no
+provider request. A bounded handoff lets the conversation take over when its
+connection overlaps the closing startup picker. Selecting a different worktree
+via `--all` restored the original UUID and saved cwd in native Codex; its
+private host closed. All 446 Python tests passed. Android was not attached.
+Initial prompts and other unsupported combinations go to the vendor binary.
+Each launch has its own private sockets and inherits the actual terminal.
+Independently launched Codex main TUIs are now discovered from Linux foreground
+terminal and process metadata, including parameterized launches before a first
+turn. A read-only row has a stable terminal-scoped ID. Under native passthrough,
+independent Zsh PTYs with `-m` and `--no-daemon --sandbox read-only` appeared together in
+the Web projection; exiting one removed only its row. A concurrent routed
+`--yolo` appeared once as interactive. Plain and full-access launches were
+verified separately in real Codex 0.173.0. An explicit Web submit reached the
+yolo test TUI and the recorded turn used full access, approval policy never
+and `gpt-6-luna` against a local fixture provider. The live workstation
+discovery process was refreshed and the authenticated Web snapshot contained
+one read-only `klipper_screens` row at that time. In a separate check of explicit `deskhelm codex --yolo`,
+the native TUI showed full access but a Web binding was not observed within
+20 seconds. The successful bidirectional test above used shell-routed
+`codex --yolo`.
+
+Isolated Bash and Zsh PTYs running Codex 0.173.0 exposed distinct writable
+targets for two ordinary terminals in the same directory, with zero turns
+from startup or observation. Web-to-TUI and TUI-to-Web replies appeared in
+one native thread and two recorded `gpt-6-luna` turns. The other terminal
+stayed untouched. Web accepted a one-time approval and cleared the ticket;
+the command exit code was not captured. With Codex's own `/resume` picker,
+both `current` and `session` cwd preferences restored the selected native UUID
+and project under a fresh Web key. Both the turn count and the loopback test
+provider's request count stayed unchanged during the switch. An attempt to
+resume a different project's UUID preserved its saved directory and opened
+no new target. An untrusted test project required Codex's trust confirmation
+before Web had an actionable target. Normal quit returned to the shell;
+`deskhelm stop` returned new launches to the vendor daemon. The authenticated Web operator was used;
+this run did not repeat physical Android or VPS checks. The complete Python
+suite passed all 431 tests with the workspace checks enabled.
+
+The Android conversation now displays live activity, disconnection and the
+last outcome, and reads the host's pushed catalog for model/effort choices.
+Web and Android can submit one file or photo up to 8 MiB (ADR 0053).
+The source, debug APK and local launcher include the change. Running old
+Bridge, host and HTTP processes must be relaunched to advertise it.
+An isolated real Codex 0.173.0 session identified an uploaded PNG and read
+the unpredictable contents of a text attachment through the Web HTTP API.
+The native rollout recorded exactly two turns, both `gpt-6-luna`, low effort.
+Claude/Grok upload paths have driver fixture coverage. All 415 Python tests
+passed together, and the Chrome fixture passed 106 checks. On the Xiaomi,
+an isolated QA app and scripted session verified idle, working, failure
+details, offline, model/effort changes and restoration of the agent defaults.
+The check caught a missing `configure_session` in the Android command list;
+the fix was verified on the phone. A test picker supplied content URIs for
+text and PNG fixtures, and the host received their exact bytes. The system
+document picker and VPS upload were not exercised in this run. The fixed
+debug APK is installed and hash-matched on the Xiaomi (SHA-256 prefix
+`472b891fe193`), with zero lint errors and eight warnings. The QA package,
+its data and the USB reverse mapping were removed.
+
+The terminal / shared mobile operator milestone was implemented through
+T08 during development for v0.4.0. The native Android operator passed T09a on a USB-connected
 Pixel XL. T09c passed on the same phone over actual Wi-Fi with a terminal
 QR and a dedicated simulated Bridge session. The earlier wireless ADB
-check covered mobile Chrome. T09b (Tailscale Wi-Fi to cellular) is deferred.
+check covered mobile Chrome. The Pixel XL has since used the persistent VPS
+relay to continue a real Codex thread, approve a command and create a second
+session. T09b (Tailscale Wi-Fi to cellular) is deferred.
 
 | Component | Where | State |
 |---|---|---|
 | Bridge | `bridge/deskhelm_core` | Single-threaded actor at `bridge.sock`; hosts start it on demand |
-| Codex host | `adapters/codex`, `deskhelm codex` | Managed TUI, approval proxy, PTY relay, answerable questions; live-checked with 0.166.0 and 0.172.0 |
+| Codex host | `adapters/codex`, `deskhelm codex` | Managed TUI and approval proxy. Direct native-ID startup resume verified on 0.172.0 and 0.173.0 |
 | Claude and Grok hosts | `adapters/claude`, `adapters/acp`, `deskhelm agent` | Live-checked with Claude Code 2.1.312 and Grok 1.0.60 |
 | Surfaces | `deskhelm_client`, `deskhelm_web`, `deskhelm_dashboard` | Responsive web page, terminal dashboard and settings, default port 8766 |
 | Voice host | `bridge/deskhelm_voice_host`, `deskhelm voice` | Paraformer ASR, Piper, Kokoro, or IndexTTS notices, right-Alt PTT; user-verified in 0.1.0 |
@@ -51,6 +239,32 @@ so model dependencies never enter the root package.
 
 ## Android operator
 
+The native Android app opens on the conversation. Drag horizontally or tap
+the menu for the session drawer. Its footer selects the paired computer;
+New opens a project and vendor offered by that computer (ADR 0051).
+The Keystore-protected store migrates the previous single pairing. Choices,
+drafts and pending commands are scoped to the local pairing and connection.
+The Pixel XL retained its paired connection over an APK upgrade. A public
+Codex host and a separate LAN fixture on the same workstation advertised
+identical Bridge keys; each retained its own draft across two switches.
+
+An independent worktree on `ui/android-motion` delivered the UI change in
+`f38f4f1`. Its Android source changes were integrated into the main working
+tree. On Pixel XL, the drawer followed a slow drag, settled on release,
+cancelled a short drag, closed on Android Back and opened the host selector.
+The 5.6-second screen recording covers the initial drawer. The follow-up
+in `8c1a45d` and the integrated `DrawerLayout.java` also support
+rightward drag-back on secondary screens. On the Android 10 Pixel XL, an
+intermediate frame showed the original drawer behind Settings. Short and
+opposite drags stayed in Settings. Long and left-edge drags, the toolbar
+arrow and Android Back returned to the open drawer. Pair returned to
+Computers, and New returned to its actual conversation or drawer entry.
+All four corners of the drawer matched its fill across the full app height.
+The integrated debug APK was built and installed; lint reported zero errors
+and seven warnings. Android 14 predictive Back and TalkBack remain untested.
+See the [design](docs/product/android-operator-ux.md) and
+[Android guide](android/README.md).
+
 ADR 0048 delivers the mobile operator as an installed native app in
 `android/`. Its platform views consume the Web host's authenticated
 session events. Android accepts system-trusted HTTPS and explicit loopback
@@ -74,10 +288,141 @@ pending approval, and tapping Approve completed that turn. Revoking the
 live device disconnected the app. An incorrect pin failed the handshake
 with zero HTTP bytes received at the test peer. Forgetting cleared the
 local record. The isolated test pairing was retired. For normal use keep
-`deskhelm pair` and the desired session host running. Public relay and
-Tailscale/cellular acceptance remain pending.
+`deskhelm pair` and the desired session host running.
 Build/install steps are in [android/README.md](android/README.md).
 A native event or retained projection is limited to 16 MiB.
+
+## Public relay
+
+ADR 0050, `deskhelm link`, the native v2 invitation and
+[gateway deployment](deploy/relay/README.md) implement T10–T13. One
+explicitly provisioned workstation key can publish one allocated TCP port.
+The workstation verifies the gateway key. The phone verifies the workstation
+TLS 1.3 certificate and uses a per-device credential inside the tunnel.
+The same gateway can be project-operated or self-hosted.
+
+The debug APK on an Android 10 Pixel XL used the v2 **paste** entry on Wi-Fi
+to reach a temporary Debian VPS, with no ADB reverse mapping. It sent a
+prompt to a private simulator, recovered its pending approval across an app
+force-stop, approved it and received a reply. Revoking the live phone
+returned it to pairing. The separate API probe verified rejection, duplicate
+enrollment refusal, anonymous denial, tunnel recovery after a gateway restart,
+and live stream revocation. Android's actual pairing classes on a desktop JVM
+also refused the wrong pin before the original code was used successfully;
+the USB device disconnected during that negative check. The public field run
+did not include optical scanning, cellular handoff or a live vendor turn.
+
+The temporary unit, keys, listeners and local enrollments from this first
+simulation run were retired. The subsequent real-device and interrupted
+receipt checks are recorded below.
+
+## Current field acceptance
+
+The user approved keeping the gateway on the VPS. Its independent
+`deskhelm-relay.service` is active and enabled at boot. The existing SSH,
+frps and sing-box services remained active. For regular use the workstation
+operator runs `deskhelm relay` in a terminal to start the saved
+`~/.config/deskhelm/relay/connect` launcher and show the QR. Local
+keys and deployment addresses are outside Git. A primary-workstation
+pairing is separate from the temporary acceptance Bridge. A permanently
+running workstation link was not requested.
+
+The replacement Android handset (24129PN74C) paired through the regular
+VPS route and the operator confirmed the session list appeared. The
+workstation had a live link connection and the phone had no ADB reverse
+mapping. This check covered pairing and reading sessions.
+
+P0: the Pixel XL scanned a refreshed v2 invitation, sent a prompt to a real
+Codex thread over public Wi-Fi, and approved a single harmless command that
+exited 0. A first unanswered ticket exposed an incorrect native-resolution
+label; expiry now carries its own reason and the original native request
+remains answerable. A gated simulator cut the actual SSH tunnel after prompt
+and approval delivery but before the HTTP receipt on two separate runs of
+the operation. Each effect reached the driver once. The CLI reconnected and
+served a fresh snapshot. The native terminal resumed the same vendor ID,
+recalling both the desktop and phone markers.
+
+P1: the Pixel selected a host-offered project, created a real Codex 0.173.0
+session with no prompt and sent its first message after the actual ready key
+arrived. Web API and Android test turns used `gpt-6-luna`, verified from
+their native turn records. Earlier 0.172.0 acceptance turns used the prior
+model. CLI 0.173.0 was kept at the user's request. No cellular handoff was
+attempted. The temporary local and remote fixtures and the phone's two
+acceptance pairings were retired.
+
+T18/T19: `deskhelm codex resume <native-thread-uuid>` delegates the selection
+to the native TUI. On 0.172.0 and 0.173.0, a real Kitty session restored the
+specified UUID with matching directory and permissions and zero model turns.
+A missing UUID, wrong directory or incompatible policy opened no operator
+session. The subsequent Claude Code 2.1.312 round trip and scoped hook
+validation are recorded in T15. The Grok ACP round trip remains open in
+[the roadmap](docs/architecture/mobile-native-sessions.md).
+
+Bare `deskhelm` now starts or reuses the local Bridge and one detached
+discovery service; `deskhelm stop` stops discovery. ADR 0052 covers the
+presence-only handshake and leases. Vendor discovery modules live under the
+three adapters. Web, Android and the TUI show observed identities with their
+own read-only state. Remote input uses a managed host. The regular workstation
+now runs the upgraded Bridge and discovery service. The existing managed host
+re-registered after the upgrade. The Pixel XL received the matching debug APK
+over authorized USB; the installed APK checksum matched the local build.
+On 2026-12-03 the USB-connected Xiaomi 24129PN74C also received the rich-reply
+debug APK via an in-place install. Its installed APK SHA-256 matched the build.
+
+Web and Android now keep discovered native sessions in a counted, initially
+collapsed group below managed sessions. Activating a presence row displays
+the DeskHelm launch requirement in the list and preserves the current
+selection and draft. A host with only observed sessions opens with no
+conversation selected. All 82 desktop/mobile Chrome checks passed. The
+debug APK built, lint reported 0 errors and 7 warnings, and the installed
+APK checksum matched on the Pixel XL. On that phone, temporary instrumentation
+fed synthetic session snapshots to the installed activity and exercised
+expansion, the tap explanation, draft retention, a live list refresh, the
+observed-only empty state and collapse on host switch. The test package was
+removed. A running desktop Web process caches assets until restarted;
+refresh the browser after restarting `deskhelm web`.
+
+Both operators can preview linked Markdown images in completed agent replies.
+A tap fetches a bounded HTTPS PNG, JPEG or WebP directly on the client.
+Web requires CORS. The Bridge and relay still exchange the text projection.
+Android formats completed replies with native spans and views, including
+compact tables, and streams plain text until completion. Settings now holds
+only About and the installed version, and appearance follows Android.
+All 96 Chrome checks and 45 targeted host/projection regression tests passed.
+The debug APK built and passed lint with eight warnings. On the USB Pixel XL
+the installed APK checksum matched. Native instrumentation using a synthetic
+reply and a controlled image response verified stream-to-rich formatting,
+zero automatic image fetches, one tap producing a decoded PNG and the About
+page. The temporary instrumentation package was removed.
+
+The regular VPS endpoint showed five Claude presence leases and the Bridge
+restart notice. An already subscribed client then saw a newly started simulator,
+received its dispatch receipt and streamed the full reply on the same connection.
+The test pairing was revoked and the simulator stopped. The operator separately
+confirmed that a DeskHelm-launched session works from their phone. Phone-side
+session creation is disabled on this public link; launch on the workstation.
+
+The working tree includes the Linux installer and tag-pinned release asset
+generator. `bash install.sh` succeeded on this workstation. Isolated installs
+covered first install, repeat install, recovery from a failed upgrade, and a
+Bridge with a simulated session. The Android QR reader decoded the Segno
+fallback for LAN and relay invitations. v0.3.0 preceded the installer and
+APK assets. See [release steps](docs/software/releases.md).
+
+Claude Code 2.1.312 and Grok 1.0.60 each passed 2 → 1 → 0 with ordinary
+same-project terminals and no prompts. Claude's managed stream was excluded;
+Grok rejected a stale native registry row after a crash. The discovery Android
+debug APK and lint passed (zero errors, seven warnings). Browser and dashboard
+checks covered read-only rows beside managed sessions.
+
+With discovery running first, two real Codex 0.173.0 terminals (shared
+daemon and embedded) in one project appeared under the same two native
+UUIDs in authenticated Web, an independent BridgeClient and the CLI.
+Closing one removed only its row. Stopping discovery preserved the other
+terminal, and restarting rediscovered its original UUID. Discovery checks
+vendor TUI writer evidence before initializing the daemon connection;
+Codex retained its own originator. No prompts or interaction events were
+produced. Final no-hardware regression: 407 tests passed.
 
 ## Mobile milestone
 
@@ -124,6 +469,10 @@ A native event or retained projection is limited to 16 MiB.
   user's shell configuration at their request.
 
 ## Validation
+
+- Final P0/P1 and Codex resume working tree: all 385 no-hardware tests passed.
+  Android pairing contract checks, the debug APK build and `git diff --check`
+  passed. Pixel XL motion recording: `~/.local/state/deskhelm/qa/android-drawer-motion.mp4`.
 
 - LAN pairing: the 368 existing no-hardware tests and three additional LAN
   checks passed. Android debug assembly and lint passed (three warnings,
@@ -179,16 +528,8 @@ A native event or retained projection is limited to 16 MiB.
 
 - Choose a repository license. The repository is public and has no license
   file.
-- Phase 5: public transport and hardware ADRs. Relay access was researched on
-  2026-11-25 (`docs/research/2026-11-25-mobile-operator-relay.md`) and is not
-  accepted. The recommended shape is a local `deskhelm link` operator client
-  plus a VPS splice that never terminates TLS. The existing VPS proxy and
-  frps were inspected read-only and must stay untouched. The native Android project lives in `android/`.
-  [Paseo](https://paseo.sh/docs/why) is a reference for this phase: its
-  mobile clients already use QR pairing and an optional end-to-end encrypted
-  relay. Its daemon also manages agents and workspaces, while the DeskHelm
-  mobile proposal controls sessions opened by local hosts. This comparison
-  is based on public documentation.
+- Phase 5 hardware transport remains open. The first gateway is deployed.
+  Extra workstations require explicit key and port allocations.
 - Codex `requestUserInput` questions (used in Plan mode) and secret
   questions were not seen live; only fixtures and unit tests cover them.
   Claude Code's `AskUserQuestion` is still declined, so Claude never asks.

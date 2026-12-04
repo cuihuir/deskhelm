@@ -194,6 +194,10 @@ class LanCredentials:
             self._code = code, time.monotonic() + PAIR_CODE_LIFETIME_SECONDS
             return code
 
+    def clear_pairing(self) -> None:
+        with self._lock:
+            self._code = None
+
     def enroll(self, value: object) -> tuple[str, str] | None:
         if not isinstance(value, str) or not _CODE.fullmatch(value):
             return None
@@ -213,8 +217,11 @@ class LanCredentials:
             return token, device_id
 
     def authorized(self, token: str) -> bool:
+        return self.device_id(token) is not None
+
+    def device_id(self, token: str) -> str | None:
         with self._lock:
-            return self._lookup(token) is not None
+            return self._lookup(token)
 
     def watch_request(self, token: str, cancel: Callable[[], None]) -> str | None:
         with self._lock:

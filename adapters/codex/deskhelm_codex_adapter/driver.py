@@ -129,7 +129,7 @@ class _ItemAwareAdapter(CodexAppServerAdapter):
 class _Router:
     """The adapter registers v1 handlers here; the driver calls it directly."""
 
-    def __init__(self, resolved: Callable[[str], None]) -> None:
+    def __init__(self, resolved: Callable[[str, ResolvedBy], None]) -> None:
         self._resolved = resolved
 
     def register_handler(self, kind: ControlKind, handler: Callable[[ControlCommand], None]) -> Callable[[], None]:
@@ -138,8 +138,8 @@ class _Router:
     def register_catalog_provider(self, provider: Callable[..., dict[str, Any]]) -> Callable[[], None]:
         return _noop
 
-    def resolve_approval(self, request_id: str) -> None:
-        self._resolved(request_id)
+    def resolve_approval(self, request_id: str, by: ResolvedBy) -> None:
+        self._resolved(request_id, by)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,9 +155,10 @@ class CodexSession:
         *,
         socket_path: Path,
         runtime_version: str,
-        adapter_version: str = "0.3.0",
+        adapter_version: str = "0.4.0",
         tui_proxy_socket_path: Path | None = None,
         approvals: ApprovalSupport = ApprovalSupport.ANSWERABLE,
+        user_input: InputSupport = InputSupport.ANSWERABLE,
         refresh_catalog: bool = True,
         clock: Callable[[], int] = lambda: int(time.time() * 1000),
         bind: Callable[[SessionKey | None], None] | None = None,
@@ -168,11 +169,12 @@ class CodexSession:
         self.capabilities = CapabilityMatrix(
             version=1,
             prompt_while_busy=PromptWhileBusy.STEER,
+            prompt_attachment=True,
             interrupt=True,
             approvals=approvals,
             # Approvals past the adapter's bound stay answerable in the TUI.
             approval_overflow=ApprovalOverflow.NATIVE_UI,
-            user_input=InputSupport.ANSWERABLE,
+            user_input=user_input,
             resume=True,
             configure=frozenset({"model", "effort"}),
             catalog=frozenset({"models", "mcp", "skills"}),
@@ -185,6 +187,7 @@ class CodexSession:
             client_version=adapter_version,
             tui_proxy_socket_path=tui_proxy_socket_path,
             on_binding=self._on_binding if bind is not None else None,
+            on_model_settings_changed=lambda: self._refresh_catalog(retry_if_busy=True),
             **adapter_options,
         )
         self._refresh_enabled = refresh_catalog
@@ -208,6 +211,7 @@ class CodexSession:
         self._catalog: dict[str, Any] | None = None
         self._catalog_at = 0.0
         self._refreshing = False
+        self._catalog_refresh_pending = False
         self._watcher: Thread | None = None
 
     # DriverSession -----------------------------------------------------
@@ -225,12 +229,14 @@ class CodexSession:
 
     def _perform(self, kind: EffectKind, payload: dict[str, Any]) -> EffectOutcome:
         if kind is EffectKind.SUBMIT:
-            return self._submit(payload["command_id"], payload["text"])
+            return self._submit(payload["command_id"], payload["text"], payload.get("attachment"))
         if kind is EffectKind.INTERRUPT:
             return self._call(self._adapter.interrupt, ControlKind.INTERRUPT, InterruptPayload(), payload["command_id"])
         if kind is EffectKind.RESPOND:
             return self._respond(payload["command_id"], payload["provider_ref"], payload["decision"] == "approve")
         if kind is EffectKind.ANSWER:
+            if self.capabilities.user_input is not InputSupport.ANSWERABLE:
+                return EffectOutcome.UNSUPPORTED
             return self._answer(payload["command_id"], payload["provider_ref"], payload["answers"])
         if kind is EffectKind.CONFIGURE:
             return self._configure(payload)
@@ -283,7 +289,7 @@ class CodexSession:
 
     # Effects -----------------------------------------------------------
 
-    def _submit(self, command_id: str, text: str) -> EffectOutcome:
+    def _submit(self, command_id: str, text: str, attachment: str | None) -> EffectOutcome:
         with self._lock:
             if self._turn is None and self._pending_turn is None:
                 self._pending_turn = command_id
@@ -292,7 +298,7 @@ class CodexSession:
         outcome = EffectOutcome.UNSUPPORTED
         answered = False
         try:
-            payload = SubmitPromptPayload(text)
+            payload = SubmitPromptPayload(text, attachment)
             # The adapter answers a single pending Codex question with the
             # prompt instead of steering.
             before = self._adapter.pending_user_input_count() if inputs else 0
@@ -473,10 +479,10 @@ class CodexSession:
         if refresh:
             self._refresh_catalog()
 
-    def _on_resolved(self, request_id: str) -> None:
+    def _on_resolved(self, request_id: str, by: ResolvedBy) -> None:
         with self._lock:
             if not self._closed.is_set():
-                self._settle_locked(request_id, ResolvedBy.NATIVE)
+                self._settle_locked(request_id, by)
 
     def _message_locked(self, event: InteractionEvent) -> None:
         payload = event.payload
@@ -522,7 +528,8 @@ class CodexSession:
             RequestKind.INPUT,
             payload.prompt,
             self._clock() + window,
-            bool(questions) and not any(question["secret"] for question in questions),
+            self.capabilities.user_input is InputSupport.ANSWERABLE
+            and bool(questions) and not any(question["secret"] for question in questions),
             "\n".join(question["title"] for question in questions),
             questions=questions,
             blocking=payload.blocking,
@@ -662,9 +669,12 @@ class CodexSession:
             if became_ready:
                 self._refresh_catalog()
 
-    def _refresh_catalog(self, *, force: bool = False) -> None:
+    def _refresh_catalog(self, *, force: bool = False, retry_if_busy: bool = False) -> None:
         with self._lock:
-            if self._refreshing or self._closed.is_set() or not (self._refresh_enabled or force):
+            if self._closed.is_set() or not (self._refresh_enabled or force):
+                return
+            if self._refreshing:
+                self._catalog_refresh_pending |= retry_if_busy
                 return
             self._refreshing = True
             selection_epoch = self._selection_epoch
@@ -680,7 +690,8 @@ class CodexSession:
             if self._closed.is_set():
                 return
             changed = selection_epoch != self._selection_epoch
-            retry = changed and self._ready
+            retry = self._ready and (changed or self._catalog_refresh_pending)
+            self._catalog_refresh_pending = False
             if (
                 not changed and isinstance(catalog, dict) and catalog.get("available")
                 and len(json.dumps(catalog)) <= MAX_CATALOG_BYTES

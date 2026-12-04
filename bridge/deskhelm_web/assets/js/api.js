@@ -85,7 +85,7 @@ export async function control(body) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(body.attachment ? 65000 : 15000),
     });
     const payload = await response.json();
     if (payload && (response.ok ? payload.command_id === body.command_id && typeof payload.code === "string"

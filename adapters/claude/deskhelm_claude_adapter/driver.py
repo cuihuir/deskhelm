@@ -7,16 +7,19 @@ never leave this module; tool names are reduced to bare labels.
 
 from __future__ import annotations
 
+from base64 import b64encode
 from collections import deque
+import json
 from pathlib import Path
 import re
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 import time
 from typing import Any, Callable
 import uuid
 
+from deskhelm_host.attachments import resolve_attachment
 from deskhelm_host.driver import FactSink, SessionState
-from deskhelm_host.vendor import VendorClosed, VendorProcess
+from deskhelm_host.vendor import MAX_LINE_BYTES, VendorClosed, VendorProcess
 from deskhelm_protocol.model import MAX_DETAIL_CHARS
 from deskhelm_protocol.model import MAX_TEXT_CHARS as MAX_REPLY_CHARS
 from deskhelm_protocol import (
@@ -35,8 +38,11 @@ from deskhelm_protocol import (
 )
 
 from .command import claude_argv
+from .discovery import WriterConflict
 
 MAX_TEXT_CHARS = 8192
+# Leave room for base64 expansion and the escaped prompt in one vendor line.
+MAX_INLINE_IMAGE_BYTES = MAX_LINE_BYTES * 3 // 8
 MAX_TITLE_CHARS = 2048
 MAX_PENDING_APPROVALS = 8
 MAX_DECLINED_TOOLS = 64
@@ -84,6 +90,7 @@ class ClaudeSession:
     capabilities = CapabilityMatrix(
         version=1,
         prompt_while_busy=PromptWhileBusy.QUEUE,
+        prompt_attachment=True,
         interrupt=True,
         approvals=ApprovalSupport.ANSWERABLE,
         approval_overflow=ApprovalOverflow.DECLINE,
@@ -97,12 +104,24 @@ class ClaudeSession:
         cwd: Path,
         *,
         runtime_version: str = "claude-code",
-        adapter_version: str = "0.3.0",
+        adapter_version: str = "0.4.0",
+        native_id: uuid.UUID | None = None,
+        resume: bool = False,
+        executable: str = "claude",
+        on_native_confirmed: Callable[[uuid.UUID], None] | None = None,
         vendor: VendorProcess | None = None,
         clock: Callable[[], int] = lambda: int(time.time() * 1000),
     ) -> None:
         self.runtime = RuntimeIdentity("deskhelm-claude", adapter_version, "claude-code", runtime_version)
-        self._vendor = vendor or VendorProcess(claude_argv(), cwd)
+        self._vendor = vendor or VendorProcess(claude_argv(native_id, resume=resume, executable=executable), cwd)
+        self._native_id = native_id
+        self._writer_conflict = WriterConflict(executable)
+        self._resume = resume
+        self._on_native_confirmed = on_native_confirmed
+        self._native_confirmed = False
+        self._initialized = False
+        self._startup_done = Event()
+        self._startup_rejected = False
         self._clock = clock
         self._lock = Lock()
         self._emit: FactSink = lambda kind, meta=None, content=None: None
@@ -133,9 +152,9 @@ class ClaudeSession:
         self._vendor.start()
         self._reader = Thread(target=self._read, name="deskhelm-claude-read", daemon=True)
         self._reader.start()
-        # Claude Code 2.1.312 sends system/init only with the first prompt but
-        # answers the SDK's initialize request at once, so a new session is
-        # ready before anyone writes to it.
+        # Claude Code 2.1.312 can answer SDK initialize before it sends
+        # system/init with the first prompt. Fresh sessions accept that
+        # prompt even if a vendor does not support SDK initialize.
         try:
             self._vendor.write_line(
                 {"type": "control_request", "request_id": self._initialize_ref, "request": {"subtype": "initialize"}}
@@ -143,10 +162,29 @@ class ClaudeSession:
         except VendorClosed:
             pass
 
+    def wait_ready(self, timeout: float) -> bool:
+        if not self._startup_done.wait(timeout):
+            return False
+        with self._lock:
+            return self._ready and self._vendor.alive()
+
     def perform(self, kind: EffectKind, payload: dict[str, Any]) -> EffectOutcome:
+        if self._resume and not self._ready:
+            return EffectOutcome.UNDELIVERED
+        if kind in {EffectKind.SUBMIT, EffectKind.RESPOND}:
+            previously_detected = self._writer_conflict.detected
+            if self._writer_conflict.check(self._native_id, getattr(self._vendor, "pid", None)):
+                if not previously_detected:
+                    self._emit(
+                        FactKind.MESSAGE,
+                        {"message_ref": uuid.uuid4().hex, "role": "system", "phase": "complete"},
+                        {"text": "Another Claude process has this session open. DeskHelm paused prompts and "
+                                 "approval decisions. Stop this DeskHelm host to continue in Claude Code."},
+                    )
+                return EffectOutcome.UNDELIVERED
         try:
             if kind is EffectKind.SUBMIT:
-                return self._submit(payload["command_id"], payload["text"])
+                return self._submit(payload["command_id"], payload["text"], payload.get("attachment"))
             if kind is EffectKind.INTERRUPT:
                 self._vendor.write_line(
                     {"type": "control_request", "request_id": uuid.uuid4().hex, "request": {"subtype": "interrupt"}}
@@ -160,8 +198,10 @@ class ClaudeSession:
         except VendorClosed:
             return EffectOutcome.UNDELIVERED
 
-    def state(self) -> SessionState:
+    def state(self, on_capture: Callable[[], None] | None = None) -> SessionState:
         with self._lock:
+            if on_capture is not None:
+                on_capture()
             return SessionState(
                 ready=self._ready,
                 turn_ref=self._turn_ref,
@@ -180,13 +220,38 @@ class ClaudeSession:
 
     # Effects -----------------------------------------------------------
 
-    def _submit(self, command_id: str, text: str) -> EffectOutcome:
+    def _submit(self, command_id: str, text: str, ref: str | None) -> EffectOutcome:
+        vendor_text = text
+        display = _clip(text)
+        image = None
+        if ref is not None:
+            try:
+                attachment = resolve_attachment(ref, command_id)
+                if attachment.media_type.startswith("image/"):
+                    with attachment.path.open("rb") as file:
+                        data = file.read(MAX_INLINE_IMAGE_BYTES + 1)
+                    if len(data) <= MAX_INLINE_IMAGE_BYTES:
+                        image = {"type": "image", "source": {
+                            "type": "base64", "media_type": attachment.media_type,
+                            "data": b64encode(data).decode("ascii"),
+                        }}
+            except (OSError, ValueError):
+                return EffectOutcome.UNDELIVERED
+            label = f"📎 {attachment.name}"
+            display = "\n\n".join(filter(None, (_clip(text, MAX_TEXT_CHARS - len(label) - 2), label)))
+            if image is None:
+                note = f"Attached file: {json.dumps(str(attachment.path), ensure_ascii=False)}"
+                vendor_text = "\n\n".join(filter(None, (text, note)))
+        content = [{"type": "text", "text": vendor_text}] if vendor_text else []
+        if image is not None:
+            content.append(image)
+
         # Record the turn before writing, so a fast reply finds it. The write
         # happens without the lock because a stalled vendor would block it.
         with self._lock:
             if not self._vendor.alive():
                 return EffectOutcome.UNDELIVERED
-            self._echoes.append(text)
+            self._echoes.append(vendor_text)
             starts_turn = self._turn_ref is None
             if starts_turn:
                 self._turn_ref = command_id
@@ -194,13 +259,13 @@ class ClaudeSession:
             self._emit(
                 FactKind.MESSAGE,
                 {"message_ref": command_id, "role": "user", "phase": "complete", "command_id": command_id},
-                {"text": _clip(text)},
+                {"text": display},
             )
             if starts_turn:
                 self._emit(FactKind.TURN_STARTED, {"turn_ref": command_id, "command_id": command_id})
         try:
             self._vendor.write_line(
-                {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
+                {"type": "user", "message": {"role": "user", "content": content}}
             )
         except VendorClosed:
             with self._lock:
@@ -254,8 +319,24 @@ class ClaudeSession:
 
     def _feed(self, value: dict[str, Any]) -> None:
         kind = value.get("type")
-        if kind == "system" and value.get("subtype") == "init":
-            self._init(value)
+        if kind == "control_response":
+            # The SDK initialize response carries the account and settings.
+            # Use only its correlation and outcome.
+            response = value.get("response")
+            if isinstance(response, dict) and response.get("request_id") == self._initialize_ref:
+                if response.get("subtype") == "success":
+                    self._initialized = True
+                    self._complete_startup()
+                elif self._resume:
+                    self._reject_startup()
+        elif kind == "system" and value.get("subtype") == "hook_response":
+            self._check_session_start(value)
+        elif kind == "system" and value.get("subtype") == "init":
+            if self._check_session_id(value) and (not self._resume or self._ready):
+                self._init(value)
+        elif self._resume and not self._ready:
+            if kind == "result" and value.get("is_error") is True:
+                self._reject_startup()
         elif kind == "stream_event":
             event = value.get("event")
             delta = event.get("delta") if isinstance(event, dict) else None
@@ -272,17 +353,47 @@ class ClaudeSession:
             self._result(value)
         elif kind == "control_request":
             self._control_request(value)
-        elif kind == "control_response":
-            # The answer to initialize names the account, commands, and
-            # agents; only its arrival is used.
-            response = value.get("response")
-            if isinstance(response, dict) and response.get("request_id") == self._initialize_ref:
-                self._become_ready()
+
+    def _check_session_start(self, value: dict[str, Any]) -> None:
+        if (not self._resume or self._native_id is None or value.get("hook_event") != "SessionStart"
+                or value.get("outcome") != "success" or not self._check_session_id(value)):
+            return
+        hook_name = value.get("hook_name")
+        if hook_name == "SessionStart:resume" and value.get("session_id") == str(self._native_id):
+            self._native_confirmed = True
+            self._complete_startup()
+        elif not self._ready and hook_name == "SessionStart:startup":
+            self._reject_startup()
+
+    def _check_session_id(self, value: dict[str, Any]) -> bool:
+        if self._startup_rejected or value.get("parent_tool_use_id") is not None:
+            return False
+        session = value.get("session_id")
+        if isinstance(session, str) and self._native_id is not None and session != str(self._native_id):
+            self._reject_startup()
+            self._vendor.terminate()
+            return False
+        return True
+
+    def _complete_startup(self) -> None:
+        if self._initialized and (not self._resume or self._native_confirmed):
+            self._become_ready()
+
+    def _reject_startup(self) -> None:
+        self._startup_rejected = True
+        self._ready = False
+        self._startup_done.set()
 
     def _become_ready(self) -> None:
+        if self._startup_rejected:
+            return
+        if self._native_confirmed and self._native_id is not None and self._on_native_confirmed is not None:
+            self._on_native_confirmed(self._native_id)
+            self._on_native_confirmed = None
         if not self._ready:
             self._ready = True
             self._emit(FactKind.READY)
+            self._startup_done.set()
 
     def _init(self, value: dict[str, Any]) -> None:
         model = value.get("model") if isinstance(value.get("model"), str) else ""
@@ -310,6 +421,14 @@ class ClaudeSession:
             "skills": skills[:64],
         }
         self._emit(FactKind.CATALOG, content={"catalog": self._catalog})
+        session = value.get("session_id")
+        if not self._resume and isinstance(session, str) and self._on_native_confirmed is not None:
+            try:
+                self._native_id = uuid.UUID(session)
+            except ValueError:
+                pass
+            else:
+                self._native_confirmed = True
         self._become_ready()
 
     def _assistant(self, value: dict[str, Any]) -> None:
@@ -483,6 +602,8 @@ class ClaudeSession:
                 self._declined.pop(next(iter(self._declined)))
 
     def _ended(self) -> None:
+        self._ready = False
+        self._startup_done.set()
         self._flush_delta()
         if self._turn_ref is not None:
             self._finish_turn({"status": "failed", "failure": Failure.PROCESS_EXIT.value, "reusable": False})
