@@ -16,6 +16,15 @@ is pinned to the tagged commit. The signing identity is stored outside Git
 and its passwords are held in the project keyring. Public downloads and the
 one-command setup are listed in the [README](README.md#install-on-linux).
 
+[v0.4.0 is published as Latest](https://github.com/cuihuir/deskhelm/releases/tag/v0.4.0)
+at `b22e48a`. The three public assets matched the staged SHA-256 hashes.
+From an empty Linux home, the public one-line installer bootstrapped uv,
+installed 0.4.0, ran a second time, and exposed a simulated session through
+the installed Bridge. All 495 regression tests passed. Android release lint
+reported no errors and 11 warnings. The signed APK passed alignment and
+v2/v3 signature verification. The paired development phone stayed on its
+existing installation.
+
 Bare `deskhelm agent claude` from a foreground Linux terminal now opens Claude's
 native TUI and can start the Bridge without shell integration. Noninteractive
 launches and the explicit stream-json handoff retain their existing entry
