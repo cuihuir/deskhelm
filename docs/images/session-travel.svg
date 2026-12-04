@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="440" viewBox="0 0 432 264"
+           role="img" aria-labelledby="session-travel-title session-travel-desc" id="session-travel-root">
+        <title id="session-travel-title" data-zh="一次工具批准如何在同一个原生会话中往返">One tool approval in the same native session</title>
+        <desc id="session-travel-desc" data-zh="原生 Agent 通过 DeskHelm 向 Android 和 Web 请求运行测试。用户在手机上批准一次，原来的 Agent 收到决定，运行测试并同步结果。会话历史由厂商保存。">The native agent asks to run tests. DeskHelm carries the request to Android and Web. The operator allows it once, the same agent runs the tests, and the result reaches both screens. The vendor keeps the session history.</desc>
+        <defs>
+      <style>#session-travel-root { --paper: #f5f5f5;
+      --ink: #2d3142;
+      --muted: #4f5d75;
+      --rule: #bfc0c0;
+      --accent: #bf4520; }
+      @media (prefers-color-scheme: dark) {
+#session-travel-root { --paper: #2d3142;
+        --ink: #f5f5f5;
+        --muted: #bfc0c0;
+        --rule: #676e80;
+        --accent: #f08a59; }
+}
+      #session-travel-root { color: var(--ink); font-family: Geist, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+      #session-travel-root .diagram-container { width: 100%; overflow-x: auto; }
+      #session-travel-root .actor { font-size: 17px; font-weight: 600; fill: var(--ink); }
+      #session-travel-root .detail { font-size: 14px; fill: var(--muted); }
+      #session-travel-root .message { font-size: 16px; font-weight: 550; fill: var(--ink); }
+      #session-travel-root .decision { fill: var(--accent); }
+      @media print {
+#session-travel-root .diagram-container { overflow-x: visible; }
+}</style>
+          <marker id="session-travel-request" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+            <path d="M0 0 L8 4 L0 8 Z" fill="var(--muted)"/>
+          </marker>
+          <marker id="session-travel-decision" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+            <path d="M0 0 L8 4 L0 8 Z" fill="var(--accent)"/>
+          </marker>
+          <marker id="session-travel-event" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+            <path d="M1 1 L8 4.5 L1 8" fill="none" stroke="var(--muted)" stroke-width="1.5"/>
+          </marker>
+        </defs>
+
+        <rect width="432" height="264" rx="6" fill="var(--paper)"/>
+        <g fill="none" stroke="var(--ink)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <!-- Native terminal, DeskHelm's helm mark, desktop and phone. -->
+          <rect x="65" y="17" width="22" height="16" rx="2.4"/>
+          <path d="m69 22 3 3-3 3 m6 0h5"/>
+          <path d="m206 27 10-12 10 12v2c0 3-5 5-10 5s-10-2-10-5z M211 28q5 3 10 0"/>
+          <path d="M360 22v-5h-18v13h8m-6 3h6"/>
+          <rect x="353" y="22" width="10" height="14" rx="1.8"/>
+          <path d="M357 33h2"/>
+        </g>
+        <g text-anchor="middle">
+          <text class="actor" x="76" y="56" data-zh="原生 Agent">Native agent</text>
+          <text class="detail" x="76" y="76" data-zh="厂商保存历史">Vendor history</text>
+          <text class="actor" x="216" y="56">DeskHelm</text>
+          <text class="detail" x="216" y="76" data-zh="会话宿主与 Bridge">Host + local Bridge</text>
+          <text class="actor" x="356" y="56">Android / Web</text>
+          <text class="detail" x="356" y="76" data-zh="查看与操作">Read and reply</text>
+        </g>
+        <path d="M16 88h400" fill="none" stroke="var(--rule)" stroke-width=".8"/>
+        <path d="M76 88v160 M216 88v160 M356 88v160" fill="none" stroke="var(--rule)" stroke-dasharray="2 4"/>
+
+        <!-- The operator holds the request until a decision. The agent then runs the tool. -->
+        <g fill="var(--paper)" stroke="var(--muted)">
+          <rect x="353" y="130" width="6" height="52" rx="2"/>
+          <rect x="73" y="182" width="6" height="52" rx="2"/>
+        </g>
+        <g fill="none" stroke-width="1.8">
+          <line x1="76" y1="130" x2="352" y2="130" stroke="var(--muted)" marker-end="url(#session-travel-request)"/>
+          <line x1="353" y1="182" x2="80" y2="182" stroke="var(--accent)" marker-end="url(#session-travel-decision)"/>
+          <line x1="79" y1="234" x2="355" y2="234" stroke="var(--muted)" stroke-dasharray="4 4" marker-end="url(#session-travel-event)"/>
+        </g>
+        <g fill="var(--paper)" stroke-width="1.6">
+          <circle cx="76" cy="130" r="3" stroke="var(--muted)"/>
+          <circle cx="216" cy="130" r="3.6" stroke="var(--muted)"/>
+          <circle cx="216" cy="182" r="3.6" stroke="var(--accent)"/>
+          <circle cx="216" cy="234" r="3.6" stroke="var(--muted)"/>
+        </g>
+        <g text-anchor="middle">
+          <text class="message" x="146" y="119" data-zh="运行测试？">Run tests?</text>
+          <text class="message decision" x="286" y="171" data-zh="仅批准一次">Allow once</text>
+          <text class="message" x="146" y="223" data-zh="测试通过">Tests passed</text>
+        </g>
+      </svg>

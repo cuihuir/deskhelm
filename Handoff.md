@@ -16,6 +16,13 @@ is pinned to the tagged commit. The signing identity is stored outside Git
 and its passwords are held in the project keyring. Public downloads and the
 one-command setup are listed in the [README](README.md#install-on-linux).
 
+The [English](README.md) and [Chinese](README.zh-CN.md) project pages show the
+same scripted conversation in a release Web build and on an Android handset.
+The localized “How a session travels” figures follow one tool permission from
+request to decision to result. Both SVGs share the [editable diagram](docs/architecture/session-travel.html).
+GitHub-rendered Markdown was checked at desktop and phone widths in light and
+dark themes, including image selection, text fit and internal link targets.
+
 [v0.4.0 is published as Latest](https://github.com/cuihuir/deskhelm/releases/tag/v0.4.0)
 at `b22e48a`. The three public assets matched the staged SHA-256 hashes.
 From an empty Linux home, the public one-line installer bootstrapped uv,
@@ -90,10 +97,7 @@ follow a native session from terminal launch through one remote approval to nati
 The architecture separates vendor history, live host bindings, Bridge state and client drafts.
 Web, LAN and relay listeners share the fold but have independent connections and revisions.
 Presence, live control and native history continuity require separate evidence per vendor.
-The English [project README](README.md) introduces the terminal → Android → native
-resume workflow, links the Chinese product brief, and distinguishes the released
-operator features from the proposed plugin interface. Codex
-and Claude Code are the first-party targets. Pi, a read-only inbox, an addressed
+Codex and Claude Code are the first-party targets. Pi, a read-only inbox, an addressed
 group bot and workstation controls illustrate the extension design. The founder's
 Paseo and herdr trial notes are scoped to the workflows tested, with Ovis linked
 for current mobile support. The repeated file checks in Paseo have no confirmed
