@@ -60,6 +60,20 @@ with Claude Code.
 [Mod API](https://code.claude.com/docs/en/plugins/mods/api) ·
 [One message per prompt](0042-one-user-message-per-prompt.md)
 
+Publish a running turn as Claude Code stores it. In Claude Code 2.1.312,
+`session.append` reports each completed response block from the model, a
+text block or a tool use, as its own row, and each tool result through the
+`tool-result` door. Publish each main-loop text block as an assistant
+message and each tool use and result as a tool, with the command or path as
+content. Skip thinking, subagent rows and engine stand-ins such as an API
+error, which carry no request role. The `turn.complete` answer repeats the
+last text block, so publish it only when that block did not arrive. Claude
+reports a terminal refusal and a failed tool alike as an error result, so
+only a refusal that DeskHelm delivered is declined. `MessageDisplay` line
+deltas name turn and message ids that match neither `turn.start` nor the
+stored row, so a long text block appears when it completes. Display events
+yield to the events that keep the binding when the private link backs up.
+
 Use the native `PermissionRequest` decision path when the installed CLI supports
 sharing a request with its original terminal dialog. Offer one-time allow and
 deny for a matching supported tool request from the current main turn. Claude
@@ -113,3 +127,15 @@ request. A separate stream-json host reproduced the collision and stopped
 remote submissions. On the paired Xiaomi, reopening an affected conversation
 with one foreground process restored visibility of both user prompts and
 assistant replies across three alternating terminal and phone turns.
+
+An isolated Claude Code 2.1.312 TUI with a scripted Messages fixture
+recorded these rows for Bash, Read, parallel and failed reads, a terminal
+refusal, thinking, an API error and an interrupted reply. Through
+`deskhelm agent claude` and a private Bridge, an operator client then saw
+each reply block and each tool start, output and result in order, and the
+final answer once. A remote approval ran its command once, and a remote
+rejection was declined. Neither thinking nor the API error text appeared,
+and an interrupted reply kept its partial text. On the paired Xiaomi
+through the public relay, a fixture turn showed two reply blocks and
+completed Read and Bash tools while the session was still working.
+Observation added no model requests.

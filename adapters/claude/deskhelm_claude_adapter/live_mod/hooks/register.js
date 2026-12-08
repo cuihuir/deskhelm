@@ -1,5 +1,9 @@
 const maxText = 64 * 1024;
 const maxDetail = 8 * 1024;
+const maxTitle = 2 * 1024;
+const maxOutput = 8 * 1024;
+// The stream-json driver titles a tool from the same fields in this order.
+const titleFields = ["command", "file_path", "notebook_path", "pattern", "path", "url", "query", "description"];
 const staleScope = {};
 
 let connection;
@@ -40,6 +44,12 @@ function event($, scope, type, data = {}) {
   const submitted = eventTail.then(() => post($, "/event", scope, { type, ...data }));
   eventTail = submitted.then(() => { eventCount -= 1; });
   return submitted;
+}
+
+function show($, scope, type, data) {
+  // Replies and tool progress only inform the operator. A slow link drops them
+  // while there is still room for the events that keep the binding.
+  if (eventCount < 48) void event($, scope, type, data);
 }
 
 function retire($, scope) {
@@ -135,6 +145,21 @@ function approvalDetail(tool, input) {
   return undefined;
 }
 
+function toolTitle(input) {
+  for (const field of titleFields) {
+    const value = input?.[field];
+    if (typeof value === "string" && value.trim()) return value.trim().slice(0, maxTitle);
+  }
+  return "";
+}
+
+function resultText(content) {
+  if (typeof content === "string") return content.slice(0, maxOutput);
+  if (!Array.isArray(content)) return "";
+  return content.filter(item => item?.type === "text" && typeof item.text === "string")
+    .map(item => item.text).join("").slice(0, maxOutput);
+}
+
 function permissionEnded($, scope, tool, why) {
   const ticket = tool.ticket;
   if (!ticket) return;
@@ -212,6 +237,43 @@ export function register(on) {
       }
     }
     return next(e);
+  }).catch(($, e, next) => next(e));
+
+  // Claude Code keeps each block of a response as its own row, once the block
+  // is complete. Rows are read as stored, after any rewrite by another hook.
+  on("session.append", { door: "response" }, async ($, e, next) => {
+    const stored = await next(e);
+    const scope = current;
+    const message = stored?.message;
+    // A stand-in such as an API error is the engine's and has no request role.
+    if (scope?.ready && scope.turn && !e.agentId && e.origin?.kind === "model"
+        && message?.role === "assistant" && Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
+          show($, scope, "reply", { text: block.text.slice(0, maxText) });
+        } else if (block?.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
+          show($, scope, "tool_start", { id: block.id, tool: block.name, title: toolTitle(block.input) });
+        }
+      }
+    }
+    return stored;
+  }).catch(($, e, next) => next(e));
+
+  on("session.append", { door: "tool-result" }, async ($, e, next) => {
+    const stored = await next(e);
+    const scope = current;
+    const content = stored?.message?.content;
+    if (scope?.ready && scope.turn && !e.agentId && Array.isArray(content)) {
+      for (const block of content) {
+        if (block?.type === "tool_result" && typeof block.tool_use_id === "string") {
+          // A refused tool is an error result like any failure.
+          show($, scope, "tool_end", {
+            id: block.tool_use_id, failed: block.is_error === true, output: resultText(block.content),
+          });
+        }
+      }
+    }
+    return stored;
   }).catch(($, e, next) => next(e));
 
   on("turn.start", ($, e, next) => {

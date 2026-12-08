@@ -1,12 +1,21 @@
 # Handoff
 
-Date: 2026-12-04
+Date: 2026-12-08
 
 Project: DeskHelm
 
 Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
+
+On `next` after v0.4.0, Android and Web follow a running turn of the
+foreground Claude route. The session mod forwards each stored main-loop
+text block, tool use and tool result, and the host publishes them as
+messages and tools. The `turn.complete` answer is published only when its
+block did not arrive. A refusal that DeskHelm delivered is declined; a
+terminal refusal shows as failed, because Claude reports both alike. Each
+`claude` launch stages the mod again, so terminals started earlier change
+only after they restart. [ADR 0057](docs/decisions/0057-claude-native-terminal-bridge.md)
 
 DeskHelm v0.4.0 is the first release packaged with the Linux installer and
 the signed native Android app (`io.deskhelm.android`, version code 2). The
@@ -483,6 +492,15 @@ produced. Final no-hardware regression: 407 tests passed.
 
 ## Validation
 
+- 2026-12-08 foreground Claude turn progress: all 499 no-hardware tests
+  passed in the voice-runtime environment, including four new live-host
+  tests. `deskhelm agent claude` with Claude Code 2.1.312, a private Bridge
+  and a scripted Messages fixture published reply blocks and tool phases
+  for Bash, Read, a failed read, remote approval and rejection, thinking,
+  an API error and an interrupt. The paired Xiaomi, through the public
+  relay, showed replies and completed tools while a fixture turn was still
+  working. Observation added no model requests.
+
 - Final P0/P1 and Codex resume working tree: all 385 no-hardware tests passed.
   Android pairing contract checks, the debug APK build and `git diff --check`
   passed. Pixel XL motion recording: `~/.local/state/deskhelm/qa/android-drawer-motion.mp4`.
@@ -553,6 +571,10 @@ produced. Final no-hardware regression: 407 tests passed.
   turn wrote its file through a shell command).
 - Codex approval summaries are English while Claude and Grok summaries are
   Chinese.
+- The foreground Claude route shows a reply block once it completes. A long
+  text block does not stream line by line: Claude Code 2.1.312
+  `MessageDisplay` deltas carry ids that match neither the turn nor the
+  stored row.
 - Left from the review: a streamed reply still redraws its whole message,
   throttled by its length; the 5 s SSE send timeout may cut a large snapshot
   to a slow remote browser; `tests.test_host_link` leaves a ResourceWarning;

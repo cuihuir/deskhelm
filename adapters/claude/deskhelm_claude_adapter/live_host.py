@@ -30,7 +30,7 @@ from deskhelm_protocol.paths import runtime_directory
 
 from .command import NativeSessionUnavailable, native_session_lease
 from .discovery import WriterConflict
-from .driver import _clip, _label
+from .driver import MAX_TEXT_CHARS as MAX_OUTPUT_CHARS, MAX_TITLE_CHARS, _clip, _label
 from .live_transport import LiveTransport, live_marker_address, process_start_time
 
 _HEARTBEAT_SECONDS = 12
@@ -40,6 +40,7 @@ _ACK_SECONDS = 4
 _APPROVAL_SECONDS = 25  # The mod's HTTP API gives one call 30 seconds.
 _MAX_APPROVALS = 8
 _MAX_PER_TURN_APPROVALS = 64
+_MAX_RUNNING_TOOLS = 64
 _MAX_STARTUP_FACTS = 32
 _NATIVE_COMMAND = re.compile(r"^[\s\ufeff]*/")
 
@@ -133,6 +134,11 @@ class LiveClaude:
         self._poll_waiter: socket.socket | None = None
         self._permissions: dict[str, _Permission] = {}
         self._seen_permissions: set[str] = set()
+        # Within the current turn: its last published reply, the labels of
+        # tools still running, and the tools DeskHelm refused.
+        self._reply: str | None = None
+        self._tools: dict[str, str] = {}
+        self._declined: set[str] = set()
         self._first_facts: list[tuple[FactKind, dict[str, Any], dict[str, Any]]] | None = None
         self.link = BridgeLink(
             bridge, None, self, client_id=f"claude-live-{uuid4().hex}",
@@ -182,6 +188,9 @@ class LiveClaude:
                 _settle(permit.result, "unknown" if permit.offered else "undelivered")
         self._permissions.clear()
         self._seen_permissions.clear()
+        self._reply = None
+        self._tools.clear()
+        self._declined.clear()
         self._changed.notify_all()
         self._close_marker()
         if self._reservation is not None:
@@ -366,6 +375,15 @@ class LiveClaude:
                 self._emit(FactKind.TURN_STARTED, meta)
         elif event == "turn_complete":
             self._turn_complete(message)
+        elif event == "reply":
+            text = _text(message["text"])
+            if self._turn is not None and text.strip():
+                self._reply = text
+                self._message("assistant", text)
+        elif event == "tool_start":
+            self._tool_start(message)
+        elif event == "tool_end":
+            self._tool_end(message)
         elif event == "permission_end":
             reason = message["reason"]
             if reason not in {"native", "cancelled"}:
@@ -385,12 +403,19 @@ class LiveClaude:
         for provider_ref in tuple(self._permissions):
             self._end_permission(provider_ref, "cancelled")
         self._seen_permissions.clear()
+        self._tools.clear()
+        self._declined.clear()
+        reply, self._reply = self._reply, None
         if reason == "aborted":
             meta["status"] = "interrupted"
         elif reason == "error":
             meta.update(status="failed", failure=Failure.PROVIDER.value)
         else:
-            self._message("assistant", _text(message.get("answer", "")))
+            # The answer repeats the last reply block, unless the mod dropped
+            # that block or no block arrived.
+            answer = _text(message.get("answer", ""))
+            if answer.strip() != (reply or "").strip():
+                self._message("assistant", answer)
         self._emit(FactKind.TURN_TERMINAL, meta)
 
     def _message(self, role: str, text: str, command_id: str | None = None) -> None:
@@ -399,6 +424,35 @@ class LiveClaude:
             if command_id is not None:
                 meta["command_id"] = command_id
             self._emit(FactKind.MESSAGE, meta, {"text": text})
+
+    def _tool_start(self, message: dict[str, Any]) -> None:
+        tool_ref = identity_field(message.get("id"), "tool id")
+        label = _label(message.get("tool"))
+        title = _text(message.get("title", ""), MAX_TITLE_CHARS).strip()
+        if self._turn is None or tool_ref in self._tools:
+            return
+        if len(self._tools) >= _MAX_RUNNING_TOOLS:
+            self._tools.pop(next(iter(self._tools)))
+        self._tools[tool_ref] = label
+        # The command or path is content, which only the operator sees.
+        self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "start"},
+                   {"text": title} if title else None)
+
+    def _tool_end(self, message: dict[str, Any]) -> None:
+        tool_ref = identity_field(message.get("id"), "tool id")
+        output = _text(message.get("output", ""), MAX_OUTPUT_CHARS)
+        failed = message.get("failed") is True
+        if self._turn is None:
+            return
+        label = self._tools.pop(tool_ref, "tool")
+        if output:
+            self._emit(FactKind.TOOL, {
+                "tool_ref": tool_ref, "label": label, "phase": "output", "stream": "stderr" if failed else "stdout",
+            }, {"text": output})
+        # Claude reports a refused tool as an error result. Only a refusal
+        # DeskHelm delivered is known to be one.
+        status = "declined" if failed and tool_ref in self._declined else "failed" if failed else "completed"
+        self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "complete", "status": status})
 
     def _poll(self, busy: bool, wait: bool, connection: socket.socket) -> tuple[int, dict[str, Any]]:
         if busy or self._turn or self._permissions or self._poll_waiter is not None:
@@ -494,6 +548,9 @@ class LiveClaude:
         if status not in {"accepted", "undelivered", "unknown"}:
             raise ValueError("unknown permission result")
         reason = "deskhelm" if status == "accepted" else "native" if status == "undelivered" else "cancelled"
+        if status == "accepted" and permit.decision == "reject":
+            # The permission id is the tool's own id.
+            self._declined.add(provider_ref)
         self._end_permission(provider_ref, reason, status)
 
     def _end_permission(self, provider_ref: str, by: str, status: str | None = None) -> None:

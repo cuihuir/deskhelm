@@ -18,6 +18,7 @@ from deskhelm_claude_adapter.live_host import LiveClaude
 from deskhelm_claude_adapter import discovery, live_host, live_transport
 from deskhelm_claude_adapter.live_transport import LiveTransport, process_start_time
 from deskhelm_client.connection import BridgeClient
+from deskhelm_client.transcript import Transcript
 from deskhelm_core.server import BridgeServer
 from deskhelm_protocol import EffectKind, EffectOutcome
 
@@ -102,6 +103,10 @@ class ClaudeLiveHostTests(unittest.TestCase):
     def _messages(self):
         return [event["payload"]["text"] for event in self.interactions if event["kind"] == "message"]
 
+    def _tools(self):
+        return [tuple(event["payload"][field] for field in ("tool_call_id", "name", "phase", "text", "status", "stream"))
+                for event in self.interactions if event["kind"] == "tool"]
+
     def _wait_for_completed_turn(self, key):
         def idle_after_completion():
             session = self.client.console().session(key)
@@ -131,6 +136,82 @@ class ClaudeLiveHostTests(unittest.TestCase):
         self._until(lambda: len(self._messages()) == 4)
         self.assertEqual(self._messages(), ["Native first", "Native reply", "Remote", "Remote reply"])
         self.assertEqual(tuple(self.client.console().sessions), (key,))
+
+    def test_reply_blocks_and_tools_reach_the_operator_while_the_turn_runs(self):
+        key = self._select()
+        self._event("user", text="Check it")
+        self._event("turn_start", turn_id="tool-turn")
+        self._event("reply", text="Checking.")
+        self._event("tool_start", id="toolu-1", tool="Bash", title="echo hi")
+        self._event("tool_end", id="toolu-1", failed=False, output="hi\n")
+        self._until(lambda: len(self._tools()) == 3)
+        self.assertEqual(self._messages(), ["Check it", "Checking."])
+        self.assertEqual(self._tools(), [
+            ("toolu-1", "Bash", "start", "echo hi", None, None),
+            ("toolu-1", "Bash", "output", "hi\n", None, "stdout"),
+            ("toolu-1", "Bash", "complete", "", "completed", None),
+        ])
+        self._until(lambda: self.client.console().session(key)["activity"] == "working")
+        self._event("reply", text="Done.")
+        self._event("turn_complete", turn_id="tool-turn", reason="answer", answer="Done.")
+        self._until(lambda: len(self._messages()) == 3)
+        self._wait_for_completed_turn(key)
+        self.assertEqual(self._messages(), ["Check it", "Checking.", "Done."])
+        transcript = Transcript()
+        for event in self.interactions:
+            transcript.apply(event)
+        shown = [(item["type"], item.get("text", item.get("title"))) for item in transcript.items()]
+        self.assertEqual(shown[:4], [("message", "Check it"), ("message", "Checking."), ("tool", "echo hi"),
+                                     ("message", "Done.")])
+        tool = transcript.item("t:toolu-1")
+        self.assertEqual((tool["kind"], tool["output"], tool["status"]), ("Bash", "hi\n", "done"))
+
+    def test_answer_is_published_when_its_reply_block_did_not_arrive(self):
+        key = self._select()
+        self._event("turn_start", turn_id="turn")
+        self._event("reply", text="Working on it.")
+        self._event("turn_complete", turn_id="turn", reason="answer", answer="Final answer.")
+        self._until(lambda: len(self._messages()) == 2)
+        self._wait_for_completed_turn(key)
+        self.assertEqual(self._messages(), ["Working on it.", "Final answer."])
+
+    def test_remote_rejection_declines_its_tool_and_any_other_error_fails(self):
+        key = self._select(approvals=True)
+        self._event("turn_start", turn_id="tool-turn")
+        self._event("tool_start", id="remote-request", tool="Bash", title="touch marker")
+        remote = self.work.submit(self._post, "/permission", id="remote-request", tool="Bash", detail="touch marker")
+        ticket = self._until(lambda: self.client.console().approvals(key))[0]
+        decision = self.work.submit(self.client.command, "reject", key, {"approval_id": ticket["approval_id"]})
+        self.assertEqual(remote.result(timeout=1), (200, {"decision": "reject"}))
+        self.assertEqual(self._post("/permission-result", id="remote-request", status="accepted"), (200, {}))
+        self.assertEqual(decision.result(timeout=2).code, "dispatched")
+        self._event("tool_end", id="remote-request", failed=True, output="Rejected in DeskHelm.")
+        # A keyboard refusal reaches the mod as an error result like any failure.
+        self._event("tool_start", id="keyboard-request", tool="Bash", title="touch other")
+        self._event("tool_end", id="keyboard-request", failed=True, output="The user doesn't want to proceed.")
+        self._until(lambda: sum(tool[2] == "complete" for tool in self._tools()) == 2)
+        self.assertEqual([tool for tool in self._tools() if tool[2] != "start"], [
+            ("remote-request", "Bash", "output", "Rejected in DeskHelm.", None, "stderr"),
+            ("remote-request", "Bash", "complete", "", "declined", None),
+            ("keyboard-request", "Bash", "output", "The user doesn't want to proceed.", None, "stderr"),
+            ("keyboard-request", "Bash", "complete", "", "failed", None),
+        ])
+
+    def test_display_events_need_well_formed_fields_and_a_running_turn(self):
+        key = self._select()
+        for fields in ({"type": "reply", "text": 3}, {"type": "tool_start", "tool": "Bash"},
+                       {"type": "tool_start", "id": "toolu-1", "tool": "Bash", "title": ["echo"]},
+                       {"type": "tool_end", "id": " toolu-1", "failed": True}):
+            self.assertEqual(self._post("/event", **fields), (400, {}))
+        self._event("reply", text="Before the turn")
+        self._event("tool_start", id="early", tool="Bash", title="echo early")
+        self._event("tool_end", id="early", failed=True, output="early")
+        self._event("turn_start", turn_id="turn")
+        self._event("turn_complete", turn_id="turn", reason="answer", answer="Reply")
+        self._until(self._messages)
+        self._wait_for_completed_turn(key)
+        self.assertEqual(self._messages(), ["Reply"])
+        self.assertEqual(self._tools(), [])
 
     def test_retry_and_wrong_scope_cannot_deliver_a_command(self):
         key = self._select()

@@ -352,8 +352,11 @@ Hardware transport decisions remain open.
   selection, preserve a surviving key across a Bridge-only restart, and
   leave unbound verified terminals discoverable. Send idle-session text
   once with `$.prompt.submit({ text, asUser: true })` and correlate its vendor
-  echo by origin. Keep slash commands, interactive questions, attachments,
-  model configuration and interrupt in the native terminal for this route.
+  echo by origin. Publish each stored main-loop text block, tool use and tool
+  result while the turn runs. Skip thinking, subagent rows and engine
+  stand-ins, and mark a tool declined only after a DeskHelm refusal. Keep
+  slash commands, interactive questions, attachments, model configuration
+  and interrupt in the native terminal for this route.
   Offer one-time decisions only for a matching native `PermissionRequest`
   from the current main turn. Claude arbitrates with the terminal. Close the
   Bridge card on native resolution and keep uncertain delivery explicit.
