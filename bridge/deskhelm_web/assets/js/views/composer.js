@@ -352,8 +352,12 @@ export function mountComposer(store, root, actions) {
         }));
       }
     }
-    // The choice lasts until it is changed or the host restarts.
-    content.push(h("p", { class: "menu-note", text: "用于之后从这里和语音发出的指令，不改 Agent 的全局配置。" }));
+    // A host either keeps the choice for its own turns or hands it to the
+    // agent's native setting; the catalog says which.
+    const native = entry && entry.status === "ready" && entry.data.settings_scope === "vendor_default";
+    content.push(h("p", { class: "menu-note", text: native
+      ? "与终端里的 /model、/effort 相同：作用于整个会话，并由 Agent 保存为新会话的默认设置。只能在空闲时切换，换模型后下一次回复会重新读取整段对话。"
+      : "用于之后从这里和语音发出的指令，不改 Agent 的全局配置。" }));
     menu.replaceChildren(...content);
   }
 

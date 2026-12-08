@@ -42,7 +42,12 @@ _MAX_APPROVALS = 8
 _MAX_PER_TURN_APPROVALS = 64
 _MAX_RUNNING_TOOLS = 64
 _MAX_STARTUP_FACTS = 32
+_MAX_CATALOG_MODELS = 40
 _NATIVE_COMMAND = re.compile(r"^[\s\ufeff]*/")
+_CONTROLS = frozenset({"model", "effort", "interrupt"})
+# The levels Claude Code 2.1.312 takes from /effort; `auto` returns to the model's own.
+_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_CLAUDE_MODEL = re.compile(r"claude-([a-z]+)-(\d+)-(\d+)")
 
 
 @dataclass(slots=True)
@@ -56,6 +61,17 @@ class _Submit:
 
 
 @dataclass(slots=True)
+class _Control:
+    """A settings change or an interrupt that the mod applies to the native session."""
+
+    command_id: str
+    command: dict[str, Any]
+    result: Future[EffectOutcome]
+    deadline: float
+    offered: bool = False
+
+
+@dataclass(slots=True)
 class _Permission:
     request: OpenRequest
     deadline: float
@@ -65,12 +81,36 @@ class _Permission:
     offered: bool = False
 
 
-def _capabilities(approvals: bool = False) -> CapabilityMatrix:
+def _capabilities(approvals: bool = False, controls: frozenset[str] = frozenset()) -> CapabilityMatrix:
+    configure = controls & {"model", "effort"}
     return CapabilityMatrix(
-        version=1, prompt_while_busy=PromptWhileBusy.REJECT, interrupt=False,
+        version=1, prompt_while_busy=PromptWhileBusy.REJECT, interrupt="interrupt" in controls,
         approvals=ApprovalSupport.ANSWERABLE if approvals else ApprovalSupport.NONE,
         approval_overflow=ApprovalOverflow.NATIVE_UI, user_input=InputSupport.NATIVE_UI, resume=False,
+        configure=configure, catalog=frozenset({"models"}) if configure else frozenset(),
     )
+
+
+def _token(value: object, limit: int = 128) -> str:
+    if isinstance(value, str) and 0 < len(value) <= limit and not any(
+            character.isspace() or ord(character) < 32 for character in value):
+        return value
+    return ""
+
+
+def _model_label(model: str) -> str:
+    match = _CLAUDE_MODEL.search(model)
+    return f"{match[1].capitalize()} {match[2]}.{match[3]}" if match else model
+
+
+def _alias_label(alias: str) -> str:
+    if alias == "default":
+        return "默认（推荐）"
+    if _CLAUDE_MODEL.search(alias):
+        return _model_label(alias)
+    base, bracket, rest = alias.partition("[")
+    name = base[:1].upper() + base[1:]
+    return f"{name} ({rest.rstrip(']').upper()})" if bracket and rest.rstrip("]") else name
 
 
 def _text(value: object, limit: int = MAX_TEXT_CHARS) -> str:
@@ -131,6 +171,10 @@ class LiveClaude:
         self._marker: socket.socket | None = None
         self._turn: str | None = None
         self._submit: _Submit | None = None
+        self._control: _Control | None = None
+        # The last catalog published for this selection and the model ids it offers.
+        self._catalog: dict[str, Any] | None = None
+        self._model_ids: frozenset[str] = frozenset()
         self._poll_waiter: socket.socket | None = None
         self._permissions: dict[str, _Permission] = {}
         self._seen_permissions: set[str] = set()
@@ -168,7 +212,10 @@ class LiveClaude:
             project = identity_field(self._project.name, "project id")
         self._key = SessionKey("claude", f"claude-live-{uuid4().hex}", project)
         self._last_seen = time.monotonic()
-        self.capabilities = _capabilities(message.get("approvals") is True)
+        controls = message.get("controls")
+        self.capabilities = _capabilities(message.get("approvals") is True, frozenset(
+            name for name in controls if isinstance(name, str) and name in _CONTROLS
+        ) if isinstance(controls, list) else frozenset())
         self._first_facts = []
         self.link.bind(self._key)
         return True
@@ -183,11 +230,16 @@ class LiveClaude:
         if self._submit is not None:
             _settle(self._submit.result, "unknown" if self._submit.offered else "undelivered")
             self._submit = None
+        if self._control is not None:
+            _settle(self._control.result, "unknown" if self._control.offered else "undelivered")
+            self._control = None
         for permit in self._permissions.values():
             if permit.result is not None:
                 _settle(permit.result, "unknown" if permit.offered else "undelivered")
         self._permissions.clear()
         self._seen_permissions.clear()
+        self._catalog = None
+        self._model_ids = frozenset()
         self._reply = None
         self._tools.clear()
         self._declined.clear()
@@ -216,6 +268,10 @@ class LiveClaude:
             if self._submit is not None and now >= self._submit.deadline:
                 _settle(self._submit.result, "unknown" if self._submit.offered else "undelivered")
                 self._submit = None
+            if self._control is not None and now >= self._control.deadline:
+                _settle(self._control.result, "unknown" if self._control.offered else "undelivered")
+                self._control = None
+                self._changed.notify_all()
             for provider_ref, permit in tuple(self._permissions.items()):
                 if permit.offered and now >= permit.ack_deadline:
                     self._end_permission(provider_ref, "cancelled", "unknown")
@@ -248,7 +304,7 @@ class LiveClaude:
                 return SessionState(ready=self._key is not None)
             return SessionState(ready=self._key is not None, turn_ref=self._turn, open_requests=tuple(
                 permit.request for permit in self._permissions.values() if not permit.offered
-            ))
+            ), catalog=self._catalog)
 
     def _flush_first_facts(self) -> None:
         if self._first_facts is not None:
@@ -274,7 +330,7 @@ class LiveClaude:
         with self._changed:
             if session != self._key or self._writer_conflict.detected:
                 return EffectOutcome.UNDELIVERED
-            if kind not in {EffectKind.SUBMIT, EffectKind.RESPOND}:
+            if kind not in {EffectKind.SUBMIT, EffectKind.RESPOND, EffectKind.CONFIGURE, EffectKind.INTERRUPT}:
                 return EffectOutcome.UNSUPPORTED
             conflict, native_id = self._writer_conflict, self._native_id
         # Inventory has a bounded subprocess lookup. Keep native events and
@@ -285,12 +341,15 @@ class LiveClaude:
             if session != self._key or not self._foreground() or now - self._last_seen >= _HEARTBEAT_SECONDS:
                 return EffectOutcome.UNDELIVERED
             if detected:
-                self._message("system", "Another Claude process has this session open. DeskHelm paused prompts "
-                              "and approval decisions. Close the duplicate and restart this managed Claude "
-                              "terminal to restore DeskHelm control.")
+                self._message("system", "Another Claude process has this session open. DeskHelm paused prompts, "
+                              "settings, interrupts and approval decisions. Close the duplicate and restart this "
+                              "managed Claude terminal to restore DeskHelm control.")
                 if self._submit is not None and not self._submit.offered:
                     _settle(self._submit.result, "undelivered")
                     self._submit = None
+                if self._control is not None and not self._control.offered:
+                    _settle(self._control.result, "undelivered")
+                    self._control = None
                 for provider_ref, permit in tuple(self._permissions.items()):
                     if not permit.offered:
                         self._end_permission(provider_ref, "cancelled")
@@ -308,6 +367,25 @@ class LiveClaude:
                 self._submit = _Submit(payload["command_id"], text, result, now + _OFFER_SECONDS)
                 self._changed.notify_all()
                 return result
+            if kind is EffectKind.CONFIGURE:
+                # Claude Code defers /effort while a turn runs; a remote change
+                # is applied only to an idle session.
+                if self._turn or self._submit or self._control or self._permissions:
+                    return EffectOutcome.UNDELIVERED
+                command: dict[str, Any] = {"kind": "configure"}
+                if "model" in payload:
+                    if payload["model"] is not None and payload["model"] not in self._model_ids:
+                        return EffectOutcome.UNDELIVERED
+                    command["model"] = payload["model"]
+                if "effort" in payload:
+                    if payload["effort"] is not None and payload["effort"] not in _EFFORTS:
+                        return EffectOutcome.UNSUPPORTED
+                    command["effort"] = payload["effort"]
+                return self._queue_control(payload["command_id"], command, now)
+            if kind is EffectKind.INTERRUPT:
+                if self._turn is None or self._control is not None:
+                    return EffectOutcome.UNDELIVERED
+                return self._queue_control(payload["command_id"], {"kind": "interrupt", "turn_id": self._turn}, now)
             permit = self._permissions.get(payload["provider_ref"])
             if permit is None or permit.result is not None or now >= permit.deadline:
                 return EffectOutcome.UNDELIVERED
@@ -341,7 +419,7 @@ class LiveClaude:
                 elif path == "/poll":
                     return self._poll(message.get("busy") is True, message.get("wait") is True, connection)
                 elif path == "/result":
-                    self._submit_result(message)
+                    self._command_result(message)
                 elif path == "/permission":
                     return 200, self._open_permission(message, connection)
                 elif path == "/permission-result":
@@ -384,6 +462,8 @@ class LiveClaude:
             self._tool_start(message)
         elif event == "tool_end":
             self._tool_end(message)
+        elif event == "catalog":
+            self._set_catalog(message)
         elif event == "permission_end":
             reason = message["reason"]
             if reason not in {"native", "cancelled"}:
@@ -425,6 +505,65 @@ class LiveClaude:
                 meta["command_id"] = command_id
             self._emit(FactKind.MESSAGE, meta, {"text": text})
 
+    def _set_catalog(self, message: dict[str, Any]) -> None:
+        options = message.get("options")
+        if not isinstance(options, list) or len(options) > _MAX_CATALOG_MODELS:
+            raise ValueError("expected model options")
+        if not self.capabilities.configure:
+            return
+        ids = list(dict.fromkeys(option for option in options if _token(option)))
+        value = message.get("model")
+        current = value if value in ids else ""
+        if not current and isinstance(value, str) and value.startswith("Default") and "default" in ids:
+            # The /config row names the default by its label.
+            current = "default"
+        elif not current and _token(value) and len(ids) < _MAX_CATALOG_MODELS:
+            # A full model id from settings or --model is not one of the aliases.
+            ids.insert(0, value)
+            current = value
+        resolved = _model_label(_token(message.get("resolved")))
+        effort = message.get("effort") if message.get("effort") in _EFFORTS else ""
+        efforts = [{"id": level, "description": ""} for level in _EFFORTS] if "effort" in self.capabilities.configure else []
+        models = []
+        for alias in ids:
+            name = _alias_label(alias)
+            # The choice in use also names the model it resolves to.
+            if alias == current and resolved and resolved.split()[0].lower() == name.lower():
+                name = resolved
+            elif alias == current and resolved and resolved != name:
+                name = f"{name} · {resolved}"
+            models.append({"id": alias, "name": name[:128], "default_effort": "", "efforts": efforts})
+        catalog = {
+            "model": current, "reasoning_effort": effort, "models": models, "models_notice": "",
+            # Claude Code applies a choice to the whole session and keeps it for new sessions.
+            "settings_scope": "vendor_default", "truncated": False,
+        }
+        if catalog != self._catalog:
+            self._catalog, self._model_ids = catalog, frozenset(ids)
+            self._emit(FactKind.CATALOG, {}, {"catalog": catalog})
+
+    def _queue_control(self, command_id: str, command: dict[str, Any], now: float) -> Future[EffectOutcome]:
+        result: Future[EffectOutcome] = Future()
+        self._control = _Control(command_id, command, result, now + _OFFER_SECONDS)
+        self._changed.notify_all()
+        return result
+
+    def _offer_control(self, busy: bool, connection: socket.socket) -> tuple[int, dict[str, Any]] | None:
+        control = self._control
+        now = time.monotonic()
+        if control is None or control.offered or now >= control.deadline or self._writer_conflict.detected:
+            return None
+        if control.command["kind"] == "interrupt":
+            if self._turn != control.command["turn_id"]:
+                return None
+        elif busy or self._turn or self._permissions:
+            return None
+        if self.link.connected_session() != self._key or _peer_left(connection):
+            return None
+        control.offered = True
+        control.deadline = now + _ACK_SECONDS
+        return 200, {"command": {"id": control.command_id, **control.command}}
+
     def _tool_start(self, message: dict[str, Any]) -> None:
         tool_ref = identity_field(message.get("id"), "tool id")
         label = _label(message.get("tool"))
@@ -455,14 +594,18 @@ class LiveClaude:
         self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "complete", "status": status})
 
     def _poll(self, busy: bool, wait: bool, connection: socket.socket) -> tuple[int, dict[str, Any]]:
-        if busy or self._turn or self._permissions or self._poll_waiter is not None:
+        # An interrupt reaches a running turn, so a busy poll may carry it.
+        offer = self._offer_control(busy, connection)
+        if offer is not None:
+            return offer
+        if busy or self._turn or self._permissions or self._poll_waiter is not None or self._control is not None:
             return 200, {}
         key = self._key
         if wait and self._submit is None:
             self._poll_waiter = connection
             try:
                 deadline = time.monotonic() + _POLL_WAIT_SECONDS
-                while self._key == key and self._submit is None and self._turn is None:
+                while self._key == key and self._submit is None and self._control is None and self._turn is None:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
@@ -475,23 +618,33 @@ class LiveClaude:
         if not self._foreground():
             self._retire()
             return 409, {}
+        # A settings change chosen before a prompt applies to that prompt's turn.
+        offer = self._offer_control(busy, connection)
+        if offer is not None:
+            return offer
         pending = self._submit
         now = time.monotonic()
-        if (pending is None or pending.offered or self._turn or self._permissions or self._writer_conflict.detected
-                or now >= pending.deadline
+        if (pending is None or pending.offered or self._control is not None or self._turn or self._permissions
+                or self._writer_conflict.detected or now >= pending.deadline
                 or self.link.connected_session() != key or _peer_left(connection)):
             return 200, {}
         pending.offered = True
         pending.deadline = now + _ACK_SECONDS
-        return 200, {"command": {"id": pending.command_id, "text": pending.text}}
+        return 200, {"command": {"id": pending.command_id, "kind": "prompt", "text": pending.text}}
 
-    def _submit_result(self, message: dict[str, Any]) -> None:
+    def _command_result(self, message: dict[str, Any]) -> None:
+        status = message["status"]
+        if status not in {"accepted", "undelivered", "unknown"}:
+            raise ValueError("unknown command result")
+        control = self._control
+        if control is not None and control.offered and control.command_id == message.get("id"):
+            self._control = None
+            self._changed.notify_all()
+            _settle(control.result, status)
+            return
         pending = self._submit
         if pending is None or pending.command_id != message.get("id") or not pending.offered:
             return
-        status = message["status"]
-        if status not in {"accepted", "undelivered", "unknown"}:
-            raise ValueError("unknown submit result")
         self._submit = None
         if status == "accepted" and not pending.published:
             self._message("user", pending.text, pending.command_id)

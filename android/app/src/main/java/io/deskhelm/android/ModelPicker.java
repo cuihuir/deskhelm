@@ -174,7 +174,9 @@ final class ModelPicker {
         LinearLayout.LayoutParams button = new LinearLayout.LayoutParams(WRAP, WRAP);
         button.setMarginStart(ui.dp(8));
         actions.addView(confirm, button);
-        TextView scope = ui.label("用于 DeskHelm 和语音的后续指令", 12, ui.secondary);
+        TextView scope = ui.label(data.savedByAgent
+                ? "与终端里的 /model、/effort 相同：作用于整个会话，并由 Agent 保存为新会话的默认设置。只能在空闲时切换。"
+                : "用于 DeskHelm 和语音的后续指令", 12, ui.secondary);
         ui.pad(scope, 8, 0, 8, 0);
         ui.add(content, scope, 2);
         ui.divider(content, 8);

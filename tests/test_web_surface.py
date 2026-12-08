@@ -340,7 +340,8 @@ class WebSurfaceTests(unittest.TestCase):
 
     def test_the_catalog_comes_from_the_bridge_cache(self) -> None:
         self.driver.emit(FactKind.CATALOG, content={"catalog": {"model": "example-model", "models": [], "skills": [],
-                                                                 "agent_capabilities": ["fs.read"]}})
+                                                                 "agent_capabilities": ["fs.read"],
+                                                                 "settings_scope": "vendor_default"}})
         web = self._web()
         found = self._get(web, "/api/catalog?agent_id=fake&session_id=session-1&project_id=demo")
         unknown = self._get(web, "/api/catalog?agent_id=fake&session_id=other&project_id=demo")
@@ -348,6 +349,7 @@ class WebSurfaceTests(unittest.TestCase):
 
         self.assertEqual((found[1]["available"], found[1]["model"]), (True, "example-model"))
         self.assertEqual(found[1]["agent_capabilities"], ["fs.read"])
+        self.assertEqual(found[1]["settings_scope"], "vendor_default")
         self.assertEqual(self._session(web)["catalog_rev"], 1)
         self.assertEqual((unknown[1]["available"], unknown[1]["notice"]), (False, "catalog_unavailable"))
         self.assertEqual(malformed, (400, {"error": "invalid_catalog_request"}))

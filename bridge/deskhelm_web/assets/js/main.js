@@ -68,14 +68,18 @@ const actions = {
     if (!entry || entry.status !== "ready" || entry.applying) return;
     const applying = { ...entry, applying: true };
     store.setCatalog(session.key, applying);
-    const result = await run("configure_session", session, { model, effort: effort || null });
+    // Name only the settings the session can change, so a model choice is
+    // never refused for an effort the agent keeps elsewhere.
+    const settable = Array.isArray(session.capabilities.configure) ? session.capabilities.configure : [];
+    const payload = settable.includes("effort") ? { model, effort: effort || null } : { model };
+    const result = await run("configure_session", session, payload);
     if (store.state.catalogs.get(session.key) !== applying) return;
     const data = { ...entry.data };
     // A choice shows at once and the host's next catalog confirms it; a reset
     // waits for that catalog to name the agent's own model.
     if (result.ok && result.payload.code === "dispatched" && model) {
       data.model = model;
-      data.reasoning_effort = effort;
+      if ("effort" in payload) data.reasoning_effort = effort;
     }
     store.setCatalog(session.key, { ...entry, status: "ready", data, applying: false });
   },

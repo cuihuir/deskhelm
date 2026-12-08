@@ -100,7 +100,7 @@ encrypted between the phone and the workstation. [Relay trust model](deploy/rela
 | Agent | What you can do from Android or Web |
 | --- | --- |
 | **Codex** · alpha | Send prompts, review diffs, and answer supported approvals and questions. When the session supports them, you can also attach files or photos and change the model or reasoning effort. |
-| **Claude Code** | Send text when the foreground session is idle and answer supported one-time permissions. Use the native terminal for slash commands, attachments, model selection, questions and interrupts. |
+| **Claude Code** | Send text when the foreground session is idle, answer supported one-time permissions, and interrupt a running turn. While it is idle you can switch the model and reasoning effort; like `/model` and `/effort` in the terminal, Claude also keeps the choice for new sessions. Use the native terminal for slash commands, attachments and questions. |
 | **Grok CLI** · experimental | Use the ACP adapter through `deskhelm agent grok`. Native same-session resume is still being verified. |
 
 A terminal launched independently may appear under **仅查看的会话** (read-only sessions).

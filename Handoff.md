@@ -17,6 +17,18 @@ terminal refusal shows as failed, because Claude reports both alike. Each
 `claude` launch stages the mod again, so terminals started earlier change
 only after they restart. [ADR 0057](docs/decisions/0057-claude-native-terminal-bridge.md)
 
+Android and Web can also switch a foreground Claude session's model and
+reasoning effort while it is idle and interrupt a running turn. The mod
+declares these controls and publishes a catalog of the `/config` model
+choices. A change goes through the `/config` model row and `/effort`, so
+Claude also saves it for new sessions, as the terminal commands do. Both
+surfaces say so from the catalog's `settings_scope`. A session started with
+`CLAUDE_CODE_EFFORT_LEVEL` offers model choices only. Web now names only the
+settings a session declares. The Android picker shows the new note after the
+debug APK is installed and `deskhelm link` restarts with this checkout; the
+phone was disconnected, so neither step was done or checked on the device.
+[ADR 0058](docs/decisions/0058-claude-operator-settings-and-interrupt.md)
+
 DeskHelm v0.4.0 is the first release packaged with the Linux installer and
 the signed native Android app (`io.deskhelm.android`, version code 2). The
 release contains native Codex and Claude terminal integration, Android/Web
@@ -70,9 +82,10 @@ that foreground Claude Code process and answer supported one-time permissions.
 launcher loads a mod only for that invocation. The foreground adapter lives
 in `adapters/claude/deskhelm_claude_adapter/live_{launch,host,transport}.py`
 and `live_mod/`. It issues a fresh Bridge key for each confirmed native
-selection and waits for work on a private socket. Slash commands, interrupt,
-attachments and model selection use the original TUI. Independently started
-terminals stay in the read-only group. [ADR 0057](docs/decisions/0057-claude-native-terminal-bridge.md)
+selection and waits for work on a private socket. Slash commands, interactive
+questions and attachments use the original TUI; model, effort and interrupt
+also work from Android and Web. Independently started terminals stay in the
+read-only group. [ADR 0057](docs/decisions/0057-claude-native-terminal-bridge.md)
 
 The installed Xiaomi app used its existing public VPS pairing and the real
 Claude provider with Claude Code 2.1.312. A keyboard prompt, an Android
@@ -492,6 +505,19 @@ produced. Final no-hardware regression: 407 tests passed.
 
 ## Validation
 
+- 2026-12-08 Claude operator settings and interrupt: all 504 no-hardware
+  tests passed in the voice-runtime environment, including five new live-host
+  tests. The Chrome page check passed, and every page and mod module passed
+  the Node module syntax check. The esprima check already fails at HEAD on
+  four modules that use syntax newer than ES2017. `deskhelm agent claude` with
+  Claude Code 2.1.312, a private Bridge and a scripted Messages fixture
+  switched model and effort from the operator, restored the default, followed
+  terminal `/model` and `/effort`, interrupted a turn and refused a change
+  during a turn. A `CLAUDE_CODE_EFFORT_LEVEL=high` session offered only
+  models. Chrome drove the Web menu against both. The debug APK built with a
+  temporary Temurin 21; it was not installed because the phone was
+  disconnected.
+
 - 2026-12-08 foreground Claude turn progress: all 499 no-hardware tests
   passed in the voice-runtime environment, including four new live-host
   tests. `deskhelm agent claude` with Claude Code 2.1.312, a private Bridge
@@ -575,6 +601,12 @@ produced. Final no-hardware regression: 407 tests passed.
   text block does not stream line by line: Claude Code 2.1.312
   `MessageDisplay` deltas carry ids that match neither the turn nor the
   stored row.
+- Claude model, effort and interrupt on Android: install the debug APK with
+  `adb -d install -r android/app/build/outputs/apk/debug/app-debug.apk` (its
+  certificate matches the installed app's) and restart `deskhelm link`, whose
+  running process predates `settings_scope`. Then check a switch and an
+  interrupt on the phone. Building needs JDK 17 or 21; this machine has only
+  a JDK 25 runtime, and each build so far used a temporary download.
 - Left from the review: a streamed reply still redraws its whole message,
   throttled by its length; the 5 s SSE send timeout may cut a large snapshot
   to a slow remote browser; `tests.test_host_link` leaves a ResourceWarning;

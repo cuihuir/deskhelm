@@ -16,6 +16,8 @@ final class SessionSettings {
 
     final boolean available;
     final boolean modelsUnavailable;
+    /** The agent applies a choice to the whole session and keeps it for new sessions. */
+    final boolean savedByAgent;
     final String currentModel;
     final String currentEffort;
     final List<Model> models;
@@ -38,10 +40,11 @@ final class SessionSettings {
         }
     }
 
-    private SessionSettings(boolean available, boolean modelsUnavailable, String currentModel,
+    private SessionSettings(boolean available, boolean modelsUnavailable, boolean savedByAgent, String currentModel,
                             String currentEffort, List<Model> models) {
         this.available = available;
         this.modelsUnavailable = modelsUnavailable;
+        this.savedByAgent = savedByAgent;
         this.currentModel = currentModel;
         this.currentEffort = currentEffort;
         this.models = Collections.unmodifiableList(models);
@@ -52,7 +55,7 @@ final class SessionSettings {
             throw invalid();
         }
         if (!value.getBoolean("available")) {
-            return new SessionSettings(false, false, "", "", Collections.emptyList());
+            return new SessionSettings(false, false, false, "", "", Collections.emptyList());
         }
         String currentModel = token(value, "model", 128, true);
         String currentEffort = token(value, "reasoning_effort", 64, true);
@@ -78,7 +81,7 @@ final class SessionSettings {
             }
         }
         return new SessionSettings(true, "unavailable".equals(value.opt("models_notice")),
-                currentModel, currentEffort, models);
+                "vendor_default".equals(value.opt("settings_scope")), currentModel, currentEffort, models);
     }
 
     private static String token(JSONObject value, String field, int limit, boolean empty) throws JSONException {

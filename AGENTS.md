@@ -354,9 +354,13 @@ Hardware transport decisions remain open.
   once with `$.prompt.submit({ text, asUser: true })` and correlate its vendor
   echo by origin. Publish each stored main-loop text block, tool use and tool
   result while the turn runs. Skip thinking, subagent rows and engine
-  stand-ins, and mark a tool declined only after a DeskHelm refusal. Keep
-  slash commands, interactive questions, attachments, model configuration
-  and interrupt in the native terminal for this route.
+  stand-ins, and mark a tool declined only after a DeskHelm refusal. Offer
+  model, effort and interrupt as the mod declares them. Apply a model or
+  effort change only to an idle session, through the `/config` model row and
+  `/effort`, which Claude also saves for new sessions; surfaces say so from
+  the catalog's `settings_scope`. `CLAUDE_CODE_EFFORT_LEVEL` removes the
+  effort control. Keep slash commands, interactive questions and attachments
+  in the native terminal for this route. [ADR 0058](docs/decisions/0058-claude-operator-settings-and-interrupt.md)
   Offer one-time decisions only for a matching native `PermissionRequest`
   from the current main turn. Claude arbitrates with the terminal. Close the
   Bridge card on native resolution and keep uncertain delivery explicit.

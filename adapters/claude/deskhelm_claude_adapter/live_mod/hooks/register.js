@@ -4,6 +4,8 @@ const maxTitle = 2 * 1024;
 const maxOutput = 8 * 1024;
 // The stream-json driver titles a tool from the same fields in this order.
 const titleFields = ["command", "file_path", "notebook_path", "pattern", "path", "url", "query", "description"];
+const effortLevels = ["low", "medium", "high", "xhigh", "max"];
+const maxModels = 40;
 const staleScope = {};
 
 let connection;
@@ -59,13 +61,65 @@ function retire($, scope) {
   void event($, scope, "end");
 }
 
+async function modelRow($) {
+  const rows = await $.config.list();
+  return rows.find(row => row?.key === "model" && row.kind === "choice" && Array.isArray(row.options));
+}
+
+async function pinnedEffort($) {
+  try {
+    return (await $.env.get("CLAUDE_CODE_EFFORT_LEVEL")) || "";
+  } catch {
+    return "";
+  }
+}
+
+// The effort a session runs at before a turn reports it: the level the
+// environment pins, or unknown.
+function knownEffort(scope) {
+  return effortLevels.includes(scope.pinned) ? scope.pinned : "";
+}
+
+async function controls($, pinned) {
+  const names = ["interrupt"];
+  try {
+    const [row, commands] = await Promise.all([modelRow($), $.command.list()]);
+    if (row && !row.isLocked) names.push("model");
+    // With CLAUDE_CODE_EFFORT_LEVEL set, /effort changes only the saved
+    // default and the session keeps the pinned level.
+    if (!pinned && commands.some(command => command.name === "effort" && command.source === "builtin")) {
+      names.push("effort");
+    }
+  } catch {
+    // Settings the mod cannot read stay with the terminal.
+  }
+  return names;
+}
+
+async function publishCatalog($, scope) {
+  try {
+    const [row, resolved] = await Promise.all([modelRow($), $.session.model()]);
+    if (!row || current !== scope || !scope.ready) return;
+    const catalog = { model: row.value, options: row.options.slice(0, maxModels), resolved, effort: scope.effort };
+    const text = JSON.stringify(catalog);
+    if (text === scope.catalog) return;
+    scope.catalog = text;
+    void event($, scope, "catalog", catalog);
+  } catch {
+    // Android and Web keep the last catalog they read.
+  }
+}
+
 async function select($, id) {
   const [cwd, surfaces] = await Promise.all([$.session.cwd(), $.session.surfaces()]);
   if (surfaces[0] !== "terminal" || await $.session.id() !== id) return;
-  const scope = { id, number: ++sequence, ready: false, tools: new Map() };
+  const pinned = await pinnedEffort($);
+  const scope = { id, number: ++sequence, ready: false, tools: new Map(), pinned };
+  scope.effort = knownEffort(scope);
   current = scope;
-  const response = await event($, scope, "select", { cwd, approvals: true });
+  const response = await event($, scope, "select", { cwd, approvals: true, controls: await controls($, pinned) });
   scope.ready = response !== null && response !== staleScope;
+  if (scope.ready) await publishCatalog($, scope);
 }
 
 async function poll($) {
@@ -79,7 +133,7 @@ async function poll($) {
     const scope = current;
     if (!scope?.ready) return;
     const response = await post($, "/poll", scope, {
-      busy: Boolean(pickingSession || scope.turn || scope.submitting || scope.tools.size),
+      busy: Boolean(pickingSession || scope.turn || scope.submitting || scope.configuring || scope.tools.size),
       wait: true,
     });
     if (response === staleScope && current === scope) {
@@ -92,7 +146,9 @@ async function poll($) {
       }
       return;
     }
-    if (response?.command) void submit($, scope, response.command);
+    if (response?.command?.kind === "prompt") void submit($, scope, response.command);
+    else if (response?.command?.kind === "configure") void configure($, scope, response.command);
+    else if (response?.command?.kind === "interrupt") void interrupt($, scope, response.command);
   } catch {
     // The native terminal remains available when the mod API is unavailable.
   } finally {
@@ -120,8 +176,8 @@ async function submit($, scope, command) {
   if (typeof id !== "string") return;
   let status = "undelivered";
   try {
-    if (current === scope && scope.ready && !pickingSession && !scope.turn && !scope.submitting && !scope.tools.size
-        && typeof text === "string" && text.trim() && !text.trimStart().startsWith("/")
+    if (current === scope && scope.ready && !pickingSession && !scope.turn && !scope.submitting && !scope.configuring
+        && !scope.tools.size && typeof text === "string" && text.trim() && !text.trimStart().startsWith("/")
         && await $.session.id() === scope.id && current === scope && !pickingSession && !scope.turn) {
       scope.submitting = { id };
       status = "unknown";
@@ -135,6 +191,62 @@ async function submit($, scope, command) {
     await eventTail;
     await post($, "/result", scope, { id, status });
     if (scope.submitting?.id === id) scope.submitting = undefined;
+  }
+}
+
+async function configure($, scope, command) {
+  const { id } = command;
+  if (typeof id !== "string") return;
+  let status = "undelivered";
+  try {
+    if (current === scope && scope.ready && !pickingSession && !scope.turn && !scope.submitting && !scope.configuring
+        && !scope.tools.size && await $.session.id() === scope.id) {
+      scope.configuring = { id };
+      status = "unknown";
+      if ("model" in command) {
+        // The /config row switches without the terminal's cache prompt, which
+        // nobody could answer from here. Claude keeps it for new sessions too.
+        const changed = await $.config.set({ key: "model", value: command.model ?? "default" });
+        if (changed?.deny) {
+          status = "undelivered";
+          return;
+        }
+        // Claude keeps an effort level per model; the next turn reports it.
+        scope.effort = knownEffort(scope);
+      }
+      if ("effort" in command) {
+        await $.command.run({ command: "effort", args: command.effort ?? "auto" });
+        scope.effort = command.effort ?? "";
+      }
+      status = "accepted";
+    }
+  } catch {
+    // There is no safe retry after handing a change to the vendor.
+  } finally {
+    if (scope.configuring?.id === id) {
+      await publishCatalog($, scope);
+      scope.configuring = undefined;
+    }
+    await eventTail;
+    await post($, "/result", scope, { id, status });
+  }
+}
+
+async function interrupt($, scope, command) {
+  const { id } = command;
+  if (typeof id !== "string") return;
+  let status = "undelivered";
+  try {
+    if (current === scope && scope.ready && scope.turn && scope.turn === command.turn_id) {
+      status = "unknown";
+      await $.turn.abort({ turnId: scope.turn });
+      status = "accepted";
+    }
+  } catch {
+    // Esc still interrupts in the terminal.
+  } finally {
+    await eventTail;
+    await post($, "/result", scope, { id, status });
   }
 }
 
@@ -213,6 +325,16 @@ export function register(on) {
   });
 
   on("command.run", async ($, e, next) => {
+    if (e.command === "effort") {
+      const result = await next(e);
+      const scope = current;
+      const level = e.args.trim();
+      if (scope?.ready && !scope.pinned && (effortLevels.includes(level) || level === "auto")) {
+        scope.effort = level === "auto" ? "" : level;
+        void publishCatalog($, scope);
+      }
+      return result;
+    }
     if (e.command !== "resume" && e.command !== "clear") return next(e);
     pickingSession = true;
     try {
@@ -274,6 +396,30 @@ export function register(on) {
       }
     }
     return stored;
+  }).catch(($, e, next) => next(e));
+
+  // A switch from the terminal, the /config menu, a fallback or a resume.
+  on("classic.PostModelSwitch", ($, e, next) => {
+    const scope = current;
+    if (scope?.ready && !scope.configuring) {
+      // Claude keeps an effort level per model; the next turn reports it.
+      scope.effort = knownEffort(scope);
+      void publishCatalog($, scope);
+    }
+    return next(e);
+  }).catch(($, e, next) => next(e));
+
+  // The level a main turn ran at, after the environment and any downgrade
+  // for the model.
+  on("classic.Stop", ($, e, next) => {
+    const scope = current;
+    const level = e.effort?.level;
+    if (scope?.ready && !e.agent_id && e.session_id === scope.id && effortLevels.includes(level)
+        && level !== scope.effort) {
+      scope.effort = level;
+      void publishCatalog($, scope);
+    }
+    return next(e);
   }).catch(($, e, next) => next(e));
 
   on("turn.start", ($, e, next) => {

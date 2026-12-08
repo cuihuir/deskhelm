@@ -22,6 +22,9 @@ from deskhelm_client.transcript import Transcript
 from deskhelm_core.server import BridgeServer
 from deskhelm_protocol import EffectKind, EffectOutcome
 
+# The /config model choices Claude Code 2.1.312 offered in the field probe, abridged.
+CLAUDE_MODELS = ["default", "sonnet", "opus", "haiku", "sonnet[1m]", "opusplan"]
+
 
 class _UnixHTTP(HTTPConnection):
     def __init__(self, path):
@@ -96,9 +99,17 @@ class ClaudeLiveHostTests(unittest.TestCase):
     def _event(self, name, **fields):
         self.assertEqual(self._post("/event", type=name, **fields), (200, {}))
 
-    def _select(self, approvals=False):
-        self._event("select", cwd=str(self.project), approvals=approvals)
+    def _select(self, approvals=False, controls=None):
+        fields = {} if controls is None else {"controls": controls}
+        self._event("select", cwd=str(self.project), approvals=approvals, **fields)
         return self._until(lambda: next(iter(self.client.console().sessions), None))
+
+    def _publish_catalog(self, key, revision, **fields):
+        self._event("catalog", **{"options": CLAUDE_MODELS, "resolved": "claude-opus-5-5", "effort": "", **fields})
+        self._until(lambda: self.client.console().session(key)["catalog_rev"] == revision)
+        status, catalog = self.client.catalog(key)
+        self.assertEqual(status, "ok")
+        return catalog
 
     def _messages(self):
         return [event["payload"]["text"] for event in self.interactions if event["kind"] == "message"]
@@ -126,7 +137,7 @@ class ClaudeLiveHostTests(unittest.TestCase):
         self._wait_for_completed_turn(key)
         result = self.work.submit(self.client.command, "submit_prompt", key, {"text": "Remote"}, command_id="remote")
         offered = self._until(lambda: self._post("/poll")[1].get("command"))
-        self.assertEqual(offered, {"id": "remote", "text": "Remote"})
+        self.assertEqual(offered, {"id": "remote", "kind": "prompt", "text": "Remote"})
         self.assertEqual(self._post("/poll"), (200, {}))
         self._event("user", text="Remote", command_id="remote")
         self._event("turn_start", turn_id="remote-turn", command_id="remote")
@@ -239,7 +250,7 @@ class ClaudeLiveHostTests(unittest.TestCase):
         self._until(lambda: self.host._poll_waiter is not None)
         self.assertEqual(self._post("/poll", wait=True), (200, {}))
         result = self.work.submit(self.client.command, "submit_prompt", key, {"text": "Wake"}, command_id="wake")
-        self.assertEqual(waiter.result(timeout=1), (200, {"command": {"id": "wake", "text": "Wake"}}))
+        self.assertEqual(waiter.result(timeout=1), (200, {"command": {"id": "wake", "kind": "prompt", "text": "Wake"}}))
         self.assertEqual(self._post("/poll", wait=True), (200, {}))
         self.assertEqual(self._post("/result", id="wake", status="accepted"), (200, {}))
         self.assertEqual(result.result(timeout=2).code, "dispatched")
@@ -338,8 +349,112 @@ with socket.socket(socket.AF_UNIX) as sock:
             self.assertEqual(sum("Another Claude process" in text for text in self._messages()), 1)
             self.assertEqual(writer.call_count, 1)
 
+    def test_a_mod_without_controls_leaves_model_and_interrupt_to_the_terminal(self):
+        key = self._select()
+        capabilities = self.client.console().session(key)["capabilities"]
+        self.assertEqual((capabilities["configure"], capabilities["catalog"], capabilities["interrupt"]),
+                         ([], [], False))
+        self._event("catalog", model="opus", options=CLAUDE_MODELS, resolved="claude-opus-5-5", effort="")
+        self.assertEqual(self.client.catalog(key)[0], "unavailable")
+        self.assertEqual(self.client.command("configure_session", key, {"model": "sonnet"}).code, "unsupported")
+        self.assertEqual(self.client.command("interrupt", key).code, "unsupported")
+
+    def test_catalog_offers_the_native_model_choices_with_the_model_in_use(self):
+        key = self._select(controls=["model", "effort", "interrupt", "unknown"])
+        capabilities = self.client.console().session(key)["capabilities"]
+        self.assertEqual((capabilities["configure"], capabilities["catalog"], capabilities["interrupt"]),
+                         (["effort", "model"], ["models"], True))
+        for fields in ({"options": "opus"}, {"options": ["opus"] * 41}):
+            self.assertEqual(self._post("/event", type="catalog", model="opus", **fields), (400, {}))
+        catalog = self._publish_catalog(key, 1, model="Default (recommended)",
+                                        options=[*CLAUDE_MODELS, "two words", 7, "opus"])
+        self.assertEqual((catalog["model"], catalog["reasoning_effort"], catalog["settings_scope"]),
+                         ("default", "", "vendor_default"))
+        self.assertEqual([(model["id"], model["name"]) for model in catalog["models"]], [
+            ("default", "默认（推荐） · Opus 5.5"), ("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku"),
+            ("sonnet[1m]", "Sonnet (1M)"), ("opusplan", "Opusplan"),
+        ])
+        self.assertEqual([level["id"] for level in catalog["models"][2]["efforts"]],
+                         ["low", "medium", "high", "xhigh", "max"])
+        # An unchanged catalog is not published again.
+        self._event("catalog", model="Default (recommended)", options=CLAUDE_MODELS,
+                    resolved="claude-opus-5-5", effort="")
+        # A full model id from settings or --model is offered beside the aliases.
+        catalog = self._publish_catalog(key, 2, model="claude-sonnet-5-5", resolved="claude-sonnet-5-5",
+                                        effort="high")
+        self.assertEqual((catalog["model"], catalog["reasoning_effort"]), ("claude-sonnet-5-5", "high"))
+        self.assertEqual(catalog["models"][0]["name"], "Sonnet 5.5")
+        self.assertEqual(len(catalog["models"]), len(CLAUDE_MODELS) + 1)
+
+    def test_settings_change_waits_for_an_idle_session_and_goes_before_a_prompt(self):
+        key = self._select(controls=["model", "effort"])
+        self._publish_catalog(key, 1, model="opus")
+        self.assertEqual(self.client.command("interrupt", key).code, "unsupported")
+        for payload, code in (({"model": "gpt-9"}, "undelivered"), ({"effort": "extreme"}, "unsupported")):
+            self.assertEqual(self.client.command("configure_session", key, payload).code, code)
+        change = self.work.submit(self.client.command, "configure_session", key,
+                                  {"model": "sonnet", "effort": "low"}, command_id="change-1")
+        self._until(lambda: self.host._control is not None)
+        prompt = self.work.submit(self.client.command, "submit_prompt", key, {"text": "After"}, command_id="prompt-1")
+        self._until(lambda: self.host._submit is not None)
+        self.assertEqual(self._post("/poll", busy=True), (200, {}))
+        self.assertEqual(self._post("/poll"), (200, {"command": {
+            "id": "change-1", "kind": "configure", "model": "sonnet", "effort": "low",
+        }}))
+        self.assertEqual(self._post("/poll"), (200, {}))
+        catalog = self._publish_catalog(key, 2, model="sonnet", resolved="claude-sonnet-5-5", effort="low")
+        self.assertEqual((catalog["model"], catalog["reasoning_effort"]), ("sonnet", "low"))
+        self.assertEqual(catalog["models"][1]["name"], "Sonnet 5.5")
+        self.assertEqual(self._post("/result", id="change-1", status="accepted"), (200, {}))
+        self.assertEqual(change.result(timeout=2).code, "dispatched")
+        self.assertEqual(self._post("/poll")[1]["command"], {"id": "prompt-1", "kind": "prompt", "text": "After"})
+        self.assertEqual(self._post("/result", id="prompt-1", status="accepted"), (200, {}))
+        self.assertEqual(prompt.result(timeout=2).code, "dispatched")
+        reset = self.work.submit(self.client.command, "configure_session", key,
+                                 {"model": None, "effort": None}, command_id="reset-1")
+        offered = self._until(lambda: self._post("/poll")[1].get("command"))
+        self.assertEqual(offered, {"id": "reset-1", "kind": "configure", "model": None, "effort": None})
+        self.assertEqual(self._post("/result", id="reset-1", status="undelivered"), (200, {}))
+        self.assertEqual(reset.result(timeout=2).code, "undelivered")
+        self._event("turn_start", turn_id="busy-turn")
+        self.assertEqual(self.client.command("configure_session", key, {"effort": "high"}).code, "undelivered")
+
+    def test_interrupt_reaches_only_the_turn_that_is_running(self):
+        key = self._select(controls=["interrupt"])
+        self.assertEqual(self.client.console().session(key)["capabilities"]["configure"], [])
+        self.assertEqual(self.client.command("interrupt", key).code, "undelivered")
+        self._event("turn_start", turn_id="long-turn")
+        self._until(lambda: self.client.console().session(key)["activity"] == "working")
+        stop = self.work.submit(self.client.command, "interrupt", key, command_id="stop-1")
+        offered = self._until(lambda: self._post("/poll", busy=True)[1].get("command"))
+        self.assertEqual(offered, {"id": "stop-1", "kind": "interrupt", "turn_id": "long-turn"})
+        self.assertEqual(self._post("/poll", busy=True), (200, {}))
+        self.assertEqual(self._post("/result", id="stop-1", status="accepted"), (200, {}))
+        self.assertEqual(stop.result(timeout=2).code, "dispatched")
+        self._event("turn_complete", turn_id="long-turn", reason="aborted", answer="")
+        self._until(lambda: (self.client.console().session(key)["last_outcome"] or {}).get("status") == "interrupted")
+        self.assertEqual(self.client.command("interrupt", key).code, "undelivered")
+
+    def test_an_effort_pinned_by_the_environment_leaves_only_the_model_to_switch(self):
+        # The mod offers no effort when CLAUDE_CODE_EFFORT_LEVEL overrides /effort.
+        key = self._select(controls=["model", "interrupt"])
+        capabilities = self.client.console().session(key)["capabilities"]
+        self.assertEqual((capabilities["configure"], capabilities["catalog"]), (["model"], ["models"]))
+        catalog = self._publish_catalog(key, 1, model="opus", effort="high")
+        self.assertEqual(catalog["reasoning_effort"], "high")
+        self.assertEqual({len(model["efforts"]) for model in catalog["models"]}, {0})
+        for payload in ({"effort": "low"}, {"model": "sonnet", "effort": None}):
+            self.assertEqual(self.client.command("configure_session", key, payload).code, "unsupported")
+        change = self.work.submit(self.client.command, "configure_session", key, {"model": "sonnet"},
+                                  command_id="model-only")
+        offered = self._until(lambda: self._post("/poll")[1].get("command"))
+        self.assertEqual(offered, {"id": "model-only", "kind": "configure", "model": "sonnet"})
+        self.assertEqual(self._post("/result", id="model-only", status="accepted"), (200, {}))
+        self.assertEqual(change.result(timeout=2).code, "dispatched")
+
     def test_bridge_restart_reopens_the_same_key_with_native_turn_and_pending_approval(self):
-        key = self._select(approvals=True)
+        key = self._select(approvals=True, controls=["model", "effort", "interrupt"])
+        self._publish_catalog(key, 1, model="opus")
         self._event("turn_start", turn_id="tool-turn")
         native = self.work.submit(self._post, "/permission", id="native-request", tool="Bash", detail="native")
         self._until(lambda: self.client.console().approvals(key))
@@ -350,6 +465,8 @@ with socket.socket(socket.AF_UNIX) as sock:
         self.addCleanup(replacement.close)
         self._until(lambda: self.client.console().instance_id != original and self.client.console().approvals(key))
         self.assertEqual(tuple(self.client.console().sessions), (key,))
+        status, catalog = self.client.catalog(key)
+        self.assertEqual((status, catalog.get("model")), ("ok", "opus"))
         self._event("permission_end", id="native-request", reason="native")
         self.assertEqual(native.result(timeout=1), (200, {}))
         self._event("turn_complete", turn_id="tool-turn", reason="answer", answer="Continued")

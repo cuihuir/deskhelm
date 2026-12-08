@@ -259,6 +259,9 @@ an approval counts as decided. Approvals are never retried automatically.
 `{"type": "query", "query_id": "…", "query": "catalog", "session": key}`
 returns `query_result` with `status` (`ok`, `unavailable`, `not_permitted`)
 and the session's cached `catalog`. Only the operator tier reads catalogs.
+A catalog with `settings_scope: "vendor_default"` comes from an agent that
+applies `configure_session` to the whole session and keeps it for new
+sessions; without it, a choice applies to the session's later turns only.
 
 ## Lifecycle and bounds
 

@@ -187,3 +187,7 @@ Claude stream.
 [0057 · Foreground Claude Code integration](0057-claude-native-terminal-bridge.md)
 binds Web and Android controls to a live Claude Code terminal through a
 session-scoped mod.
+
+[0058 · Claude operator settings and interrupt](0058-claude-operator-settings-and-interrupt.md)
+lets Web and Android switch that terminal's model and effort and interrupt its
+turn, with the choice saved as Claude saves its own.

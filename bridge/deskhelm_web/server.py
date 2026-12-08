@@ -63,6 +63,7 @@ _CATALOG_FIELDS = (
     "mcp_notice",
     "skills",
     "skills_notice",
+    "settings_scope",
     "truncated",
 )
 
