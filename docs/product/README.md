@@ -2,7 +2,7 @@
 
 DeskHelm 让习惯在终端使用编码 Agent 的开发者，离开电脑后仍能在 Android 或 Web 上接着处理同一段工作。电脑运行 Agent，厂商保存原生会话。DeskHelm 把当前回复、工具结果和等待用户决定的事项送到手边，再把用户的明确操作送回原会话。
 
-v0.4.0 提供 Linux 一键安装和已签名的 Android 安装包。手机与工作站在同一局域网时可扫码连接，外网访问需先配置中继。[Linux 安装](../../README.md#install-on-linux) · [下载 Android APK](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk) · [Android 安装与配对](../../android/README.md#install-the-release)
+v0.5.0 提供 Linux 一键安装和已签名的 Android 安装包。手机与工作站在同一局域网时可扫码连接，外网访问需先配置中继。[Linux 安装](../../README.md#install-on-linux) · [下载 Android APK](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk) · [Android 安装与配对](../../android/README.md#install-the-release)
 
 ## 为什么还需要 DeskHelm
 

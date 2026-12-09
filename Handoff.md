@@ -1,6 +1,6 @@
 # Handoff
 
-Date: 2026-12-08
+Date: 2026-12-09
 
 Project: DeskHelm
 
@@ -8,7 +8,10 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
 
-On `next` after v0.4.0, Android and Web follow a running turn of the
+DeskHelm v0.5.0 (Android version code 3) releases the two Claude changes
+below with the v0.4.0 installer layout and Android signing identity.
+
+Android and Web follow a running turn of the
 foreground Claude route. The session mod forwards each stored main-loop
 text block, tool use and tool result, and the host publishes them as
 messages and tools. The `turn.complete` answer is published only when its

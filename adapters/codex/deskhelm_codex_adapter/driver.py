@@ -155,7 +155,7 @@ class CodexSession:
         *,
         socket_path: Path,
         runtime_version: str,
-        adapter_version: str = "0.4.0",
+        adapter_version: str = "0.5.0",
         tui_proxy_socket_path: Path | None = None,
         approvals: ApprovalSupport = ApprovalSupport.ANSWERABLE,
         user_input: InputSupport = InputSupport.ANSWERABLE,

@@ -155,7 +155,7 @@ class LiveClaude:
         self, project: Path, bridge: Path, version: str, pid: int, start_time: int,
         executable: str | None = None,
     ) -> None:
-        self.runtime = RuntimeIdentity("deskhelm-claude-live", "0.4.0", "claude-code", version[:128] or "claude-code")
+        self.runtime = RuntimeIdentity("deskhelm-claude-live", "0.5.0", "claude-code", version[:128] or "claude-code")
         self.capabilities = _capabilities()
         self._project = project.resolve()
         self._pid = pid
