@@ -24,9 +24,11 @@ choices. A change goes through the `/config` model row and `/effort`, so
 Claude also saves it for new sessions, as the terminal commands do. Both
 surfaces say so from the catalog's `settings_scope`. A session started with
 `CLAUDE_CODE_EFFORT_LEVEL` offers model choices only. Web now names only the
-settings a session declares. The Android picker shows the new note after the
-debug APK is installed and `deskhelm link` restarts with this checkout; the
-phone was disconnected, so neither step was done or checked on the device.
+settings a session declares. On 2026-12-09 the user installed the debug APK
+on the Xiaomi from a Wormhole link, `deskhelm link` was restarted with this
+checkout, and the foreground Claude terminals were resumed in their kitty
+tabs so they load the new mod. The user's `~/.claude/settings.json` sets
+`CLAUDE_CODE_EFFORT_LEVEL=max`, so those sessions offer model choices only.
 [ADR 0058](docs/decisions/0058-claude-operator-settings-and-interrupt.md)
 
 DeskHelm v0.4.0 is the first release packaged with the Linux installer and
@@ -601,12 +603,10 @@ produced. Final no-hardware regression: 407 tests passed.
   text block does not stream line by line: Claude Code 2.1.312
   `MessageDisplay` deltas carry ids that match neither the turn nor the
   stored row.
-- Claude model, effort and interrupt on Android: install the debug APK with
-  `adb -d install -r android/app/build/outputs/apk/debug/app-debug.apk` (its
-  certificate matches the installed app's) and restart `deskhelm link`, whose
-  running process predates `settings_scope`. Then check a switch and an
-  interrupt on the phone. Building needs JDK 17 or 21; this machine has only
-  a JDK 25 runtime, and each build so far used a temporary download.
+- Claude model switching and interrupt on Android: the APK, link and
+  sessions are updated, but no switch or interrupt has been checked on the
+  phone yet. Building needs JDK 17 or 21; this machine has only a JDK 25
+  runtime, and each build so far used a temporary download.
 - Left from the review: a streamed reply still redraws its whole message,
   throttled by its length; the 5 s SSE send timeout may cut a large snapshot
   to a slow remote browser; `tests.test_host_link` leaves a ResourceWarning;
