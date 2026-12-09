@@ -19,6 +19,11 @@ toast, or sends it as the next turn. Waiting prompts can be sent now or
 withdrawn from the composer. The capability `steer` replaces
 `prompt_while_busy`, so every process and the Android app must be upgraded
 together. [ADR 0059](docs/decisions/0059-queued-prompts-and-send-now.md)
+[v0.6.0 is published as Latest](https://github.com/cuihuir/deskhelm/releases/tag/v0.6.0)
+at `46994ba`, signed with the v0.4.0 and v0.5.0 identity. The user's own
+Bridge, `deskhelm link` and terminals still run 0.5.0 code, and the phone
+keeps its debug build, which cannot send prompts to a 0.6.0 Bridge. Restart
+them only after the phone has the 0.6.0 debug APK.
 
 DeskHelm v0.5.0 (Android version code 3) released the two Claude changes
 below with the v0.4.0 installer layout and Android signing identity.
@@ -528,6 +533,15 @@ produced. Final no-hardware regression: 407 tests passed.
   user's shell configuration at their request.
 
 ## Validation
+
+- v0.6.0 release: all 529 no-hardware tests passed on the release commit.
+  Android release lint reported no errors and 12 warnings. The signed APK
+  passed alignment and v2/v3 verification with signer SHA-256
+  `869ca359…f83a`, application ID `io.deskhelm.android`, debuggable false
+  and version 4 / 0.6.0. The public assets matched `SHA256SUMS`. From an
+  empty Linux home, the public installer installed 0.6.0 and ran a second
+  time. With its Bridge and a simulated session, a prompt during a turn was
+  queued and then delivered, and one sent now joined the turn.
 
 - 0.6.0 queued prompts and send now: all 529 no-hardware tests passed in the
   voice-runtime environment, and all 122 Chrome page checks passed, including
