@@ -8,7 +8,19 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
 
-DeskHelm v0.5.0 (Android version code 3) releases the two Claude changes
+DeskHelm 0.6.0 (Android version code 4) lets Android and Web send while an
+agent works. The Bridge queues a prompt until the turn ends, at most eight per
+session in memory, and sends them one turn at a time under their own command
+ids. A prompt that a host refuses because its vendor is still busy waits
+again with bounded backoff. **立即发送** (send now) adds a prompt to the
+running turn on Codex (`turn/steer`) and on foreground Claude. For Claude, the
+mod appends the prompt as a user row after the next tool batch and shows a
+toast, or sends it as the next turn. Waiting prompts can be sent now or
+withdrawn from the composer. The capability `steer` replaces
+`prompt_while_busy`, so every process and the Android app must be upgraded
+together. [ADR 0059](docs/decisions/0059-queued-prompts-and-send-now.md)
+
+DeskHelm v0.5.0 (Android version code 3) released the two Claude changes
 below with the v0.4.0 installer layout and Android signing identity.
 [v0.5.0 is published as Latest](https://github.com/cuihuir/deskhelm/releases/tag/v0.5.0)
 at `6998665`. Its APK signer matches v0.4.0's, so it upgrades that release
@@ -507,11 +519,26 @@ produced. Final no-hardware regression: 407 tests passed.
   takes it off its queue.
 - The page has no build step, framework, or dependency; transcript logic and
   wording live in `deskhelm_client`, so the page and the dashboard agree.
+- ADR 0059: the Bridge owns the prompt queue, so every surface and the voice
+  tier share it. It sends a queued prompt again only when the host proved
+  nothing reached the vendor. Send now is the `steer` capability, not a
+  second queue.
 - Superseded ADRs keep their text; their status lines name what changed.
 - uv uses the official PyPI index; the Tsinghua mirror was removed from the
   user's shell configuration at their request.
 
 ## Validation
+
+- 0.6.0 queued prompts and send now: all 529 no-hardware tests passed in the
+  voice-runtime environment, and all 122 Chrome page checks passed, including
+  queueing, send now, withdrawal and a prompt waiting for an approval. Every
+  page and mod module passed the Node module syntax check. The debug APK built
+  with a temporary Temurin 21, Android lint reported no errors, and the
+  pairing contract checks passed. `deskhelm agent claude` with Claude Code
+  2.1.312, a private Bridge and a scripted Messages fixture ran twice: during
+  a turn a prompt was queued, one sent now reached the next request after its
+  tool result, a toast named it, and a withdrawn one reached no request. The
+  queued prompt started the next turn under its own command id.
 
 - v0.5.0 release: all 504 no-hardware tests and 113 Chrome page checks
   passed on the release commit. Android release lint reported no errors and
@@ -624,6 +651,10 @@ produced. Final no-hardware regression: 407 tests passed.
   sessions are updated, but no switch or interrupt has been checked on the
   phone yet. Building needs JDK 17 or 21; this machine has only a JDK 25
   runtime, and each build so far used a temporary download.
+- Queued prompts and send now were not checked on the phone, with a live
+  Codex session or with Grok. Old hosts reconnect to a 0.6.0 Bridge without
+  `steer`, so send now appears only after each terminal restarts with 0.6.0.
+  An older Android build cannot send prompts to a 0.6.0 Bridge.
 - Left from the review: a streamed reply still redraws its whole message,
   throttled by its length; the 5 s SSE send timeout may cut a large snapshot
   to a slow remote browser; `tests.test_host_link` leaves a ResourceWarning;
