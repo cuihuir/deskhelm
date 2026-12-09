@@ -63,7 +63,7 @@ it:
 | Field | Values |
 |---|---|
 | `version` | integer ≥ 1 |
-| `prompt_while_busy` | `steer`, `queue`, `reject` |
+| `steer` | boolean, true when the vendor can take a prompt into the turn it is running |
 | `interrupt` | boolean |
 | `approvals` | `answerable`, `notify_only`, `none` |
 | `approval_overflow` | `decline`, `native_ui` |
@@ -136,7 +136,7 @@ The Bridge asks the host to act:
 
 | Kind | Payload besides `command_id` |
 |---|---|
-| `submit` | `text` |
+| `submit` | `text`, optional `attachment`, `"steer": true` when the prompt joins the running turn |
 | `interrupt` | — |
 | `respond` | `provider_ref`, `decision` (`approve`, `reject`) |
 | `answer` | `provider_ref`, `answers` |
@@ -146,6 +146,12 @@ The host answers every effect promptly with
 `{"type": "effect_result", "effect_id": "…", "outcome": "accepted"}`.
 `undelivered` means nothing reached the vendor. `unsupported` means the
 vendor cannot do it. Effect handling must not block.
+
+A `submit` without `steer` only starts a turn: while the vendor runs one, the
+host answers `undelivered` and the Bridge keeps the prompt queued. With
+`steer`, the prompt joins the running turn, or starts a turn when none runs. A
+queued prompt's `submit` names the `command_id` it was submitted with, so its
+user message correlates as any other prompt's (ADR 0059).
 
 `session_close` ends the session and the connection.
 
@@ -182,9 +188,10 @@ A `SessionView` carries the key, `runtime`, `capabilities`, `lifecycle`
 `waiting_approval`, `waiting_input`, `observed`; a question that is not blocking reads
 `waiting_input` only once no turn runs), `turn_id`, `last_outcome`,
 `approvals` (each with `approval_id`, `kind`, `summary`, `expires_at`,
-`answerable`), `attention`, `opened_at`, and `catalog_rev`, which counts the
+`answerable`), `attention`, `opened_at`, `catalog_rev`, which counts the
 catalogs the host has pushed (0 before the first), so a client knows when to
-query the catalog again.
+query the catalog again, and `queued`, the number of prompts waiting for the
+session's turn to end.
 
 `{"type": "subscribe", "stream": "interaction", "sessions": [key, …]}` is
 for the operator tier only; `sessions` is optional. The Bridge answers with
@@ -210,6 +217,15 @@ through DeskHelm or in the vendor's own interface. A request dropped because
 its host left gets no event; a reopened host reports it again under a new
 id.
 
+A prompt that waits in the session's queue is announced by a `prompt_queued`
+event with its `text` and `"attachment": true` when it carries one; when it
+leaves the queue, a `prompt_unqueued` event names its `outcome`: `delivered`,
+`steered` (sent into the running turn), `withdrawn`, `undelivered`,
+`unsupported`, or `unknown` when it may have reached the vendor. Both
+correlate by the prompt's `command_id`. A subscriber receives the
+`prompt_queued` event of every prompt still waiting, even after the window
+has let it go.
+
 ### Commands
 
 ```json
@@ -222,7 +238,9 @@ id.
 | Kind | Payload | Tiers |
 |---|---|---|
 | `focus` | — | operator, device |
-| `submit_prompt` | `text`; operator may also supply one `attachment` reference on a capable host | operator, voice |
+| `submit_prompt` | `text`; operator may also supply one `attachment` reference on a capable host; optional `steer` (boolean) | operator, voice |
+| `withdraw_prompt` | `prompt_id`, the `command_id` of a queued prompt | operator |
+| `steer_prompt` | `prompt_id`, the `command_id` of a queued prompt | operator |
 | `interrupt` | — | operator, device |
 | `approve`, `reject` | `approval_id` | operator, voice, device |
 | `answer` | `approval_id` of an input request, `answers` by question id | operator |
@@ -235,9 +253,26 @@ host's `effect_result`. An `answer` that names a question its request did not
 ask is `invalid_command`; one for a session whose `user_input` is not
 `answerable` is `unsupported`.
 
+A `submit_prompt` without `steer` waits in the session's queue while the
+session cannot start a turn: a turn runs, an approval, a blocking question or
+attention holds the agent, the session is starting, or another prompt is on
+its way. It is answered `queued` at once. The Bridge sends the oldest waiting
+prompt when the session can start a turn, one at a time. A prompt the host
+answers `undelivered` waits again: a queued one is tried again after 2, 4, 8,
+16 and 30 seconds, at most six times in a row while no turn starts, and then
+leaves as `undelivered`; a direct one joins the queue first and is answered
+`queued`. A queued prompt that may have reached the vendor is never sent
+again. `withdraw_prompt` takes a waiting prompt out of the queue, and
+`steer_prompt` sends it into the running turn on a session with `steer`; a
+prompt already on its way can do neither. A `submit_prompt` with `steer`
+skips the queue. Waiting prompts are reported `undelivered` when their host
+leaves (ADR 0059).
+
 | Code | Meaning |
 |---|---|
-| `focused`, `dispatched` | accepted |
+| `focused`, `dispatched`, `queued`, `withdrawn` | accepted |
+| `queue_full` | the session already holds eight waiting prompts |
+| `prompt_not_queued` | the named prompt is on its way or no longer waits |
 | `expired`, `issuer_mismatch`, `invalid_command` | the envelope is wrong |
 | `idempotency_conflict`, `idempotency_capacity` | the receipt table refused it |
 | `target_not_found`, `target_inactive` | no active session has that key |
@@ -249,9 +284,9 @@ ask is `invalid_command`; one for a session whose `user_input` is not
 
 Receipts are scoped by `issued_by + idempotency_key` and fingerprinted with
 SHA-256. A duplicate of a dispatching command waits for the first result. A
-retry must repeat the complete command. `undelivered` and `unsupported`
-results are not retained, so the same command may be sent again; an approval
-stays pending. Every other result is retained for at least five minutes, and
+retry must repeat the complete command. `undelivered`, `unsupported`,
+`queue_full`, and `prompt_not_queued` results are not retained, so the same
+command may be sent again; an approval stays pending. Every other result is retained for at least five minutes, and
 an approval counts as decided. Approvals are never retried automatically.
 
 ### Queries
@@ -275,5 +310,6 @@ sessions; without it, a choice applies to the session's later turns only.
   open requests are cancelled, except those that are not blocking.
 - Defaults: 32 managed sessions, 12 observed sessions, 32 managed host
   connections, 12 observed host connections, 16 clients, 64 total connections, 1024
-  receipts, 16 approvals per session, 512 queued frames per connection. A
-  full outbound queue closes that connection; the client resubscribes.
+  receipts, 16 approvals per session, 8 waiting prompts per session, 512 queued
+  frames per connection. A full outbound queue closes that connection; the
+  client resubscribes.

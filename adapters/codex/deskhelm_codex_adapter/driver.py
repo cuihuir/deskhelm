@@ -30,7 +30,6 @@ from deskhelm_protocol import (
     Failure,
     InputSupport,
     OpenRequest,
-    PromptWhileBusy,
     RequestKind,
     ResolvedBy,
     RuntimeIdentity,
@@ -168,7 +167,7 @@ class CodexSession:
         self.runtime = RuntimeIdentity("deskhelm-codex", adapter_version, "codex-cli", runtime_version)
         self.capabilities = CapabilityMatrix(
             version=1,
-            prompt_while_busy=PromptWhileBusy.STEER,
+            steer=True,
             prompt_attachment=True,
             interrupt=True,
             approvals=approvals,
@@ -229,7 +228,7 @@ class CodexSession:
 
     def _perform(self, kind: EffectKind, payload: dict[str, Any]) -> EffectOutcome:
         if kind is EffectKind.SUBMIT:
-            return self._submit(payload["command_id"], payload["text"], payload.get("attachment"))
+            return self._submit(payload["command_id"], payload["text"], payload.get("attachment"), payload.get("steer") is True)
         if kind is EffectKind.INTERRUPT:
             return self._call(self._adapter.interrupt, ControlKind.INTERRUPT, InterruptPayload(), payload["command_id"])
         if kind is EffectKind.RESPOND:
@@ -289,7 +288,7 @@ class CodexSession:
 
     # Effects -----------------------------------------------------------
 
-    def _submit(self, command_id: str, text: str, attachment: str | None) -> EffectOutcome:
+    def _submit(self, command_id: str, text: str, attachment: str | None, steer: bool = False) -> EffectOutcome:
         with self._lock:
             if self._turn is None and self._pending_turn is None:
                 self._pending_turn = command_id
@@ -298,7 +297,7 @@ class CodexSession:
         outcome = EffectOutcome.UNSUPPORTED
         answered = False
         try:
-            payload = SubmitPromptPayload(text, attachment)
+            payload = SubmitPromptPayload(text, attachment, steer)
             # The adapter answers a single pending Codex question with the
             # prompt instead of steering.
             before = self._adapter.pending_user_input_count() if inputs else 0

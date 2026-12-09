@@ -52,6 +52,11 @@ final class TranscriptView {
         String responseState(String key, String epoch, String approvalId);
         void respond(String kind, String key, String epoch, String approvalId, JSONObject answers);
         AnswerDraft draft(String sessionKey, String questionKey, int defaultChoice);
+        // A queued prompt is withdrawn or sent into the running turn by its id (ADR 0059).
+        boolean canChangeQueued(String key, String epoch, String promptId);
+        void changeQueued(String kind, String key, String epoch, String promptId, String text);
+        boolean cleared(String key, String itemId);
+        void clearUnsent(String key, String epoch, String itemId, String putBack);
     }
 
     static final class AnswerDraft {
@@ -151,11 +156,17 @@ final class TranscriptView {
         } else {
             wanted.put("recent", message("最近活动"));
             Set<String> represented = new HashSet<>();
+            Map<String, JSONObject> waiting = new LinkedHashMap<>();
             boolean hasReply = false;
             for (int index = 0; index < items.length(); index++) {
                 JSONObject item = items.optJSONObject(index);
                 String id = string(item, "id");
                 if (id.isEmpty()) continue;
+                if ("queued".equals(string(item, "type"))) {
+                    // Queued prompts sit at the end, by the composer, until they leave the queue.
+                    if (!actions.cleared(key, id)) waiting.put(id, item);
+                    continue;
+                }
                 if ("turn".equals(string(item, "type"))) {
                     boolean quiet = hasReply && quietCompletion(item);
                     hasReply = false;
@@ -187,6 +198,7 @@ final class TranscriptView {
             if (session.optBoolean("attention") && !approval) {
                 wanted.put("attention", message("Agent 在等待批准。请在 Agent 自己的界面里处理。"));
             }
+            wanted.putAll(waiting);
             if (wanted.size() == 1) wanted.put("empty", message("还没有新的活动。"));
         }
         Set<String> tools = expandedTools.get(key);
@@ -222,8 +234,8 @@ final class TranscriptView {
             }
             String signature = item.toString();
             if (!"message".equals(string(item, "type"))) {
-                signature += "\n" + ticket
-                        + ':' + capability(session, "user_input") + ':' + capability(session, "approvals");
+                signature += "\n" + ticket + ':' + capability(session, "user_input") + ':' + capability(session, "approvals")
+                        + ':' + capability(session, "steer");
             }
             Node node = nodes.get(id);
             boolean differs = node == null || !node.signature.equals(signature) || !node.speaker.equals(speaker);
@@ -326,6 +338,8 @@ final class TranscriptView {
                 return approval(id, item, session, ticket, snapshot, signature);
             case "input":
                 return question(id, item, session, ticket, snapshot, signature);
+            case "queued":
+                return queued(id, item, session, snapshot, signature);
             case "turn":
                 String status = string(item, "status");
                 String title = word(snapshot, "outcome", status, status);
@@ -381,6 +395,76 @@ final class TranscriptView {
             if (streaming) node.streamingBody = text;
         }
         return node;
+    }
+
+    // A prompt waiting for the running turn to end. It can join that turn or be
+    // withdrawn; one that was not sent can go back to the composer (ADR 0059).
+    private Node queued(String itemId, JSONObject item, JSONObject session, JSONObject snapshot, String signature) {
+        boolean failed = "failed".equals(string(item, "status"));
+        String text = string(item, "text");
+        String state = failed ? word(snapshot, "queue", string(item, "outcome"), "没有发出")
+                : word(snapshot, "queue", "queued", "排队中 · 这一轮结束后发送");
+        if (item.optBoolean("attachment")) state = "带附件 · " + state;
+        LinearLayout block = ui.column();
+        TextView bubble = selectable(first(text, "附件"), 16, ui.text);
+        LinearLayout.LayoutParams bubbleParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        bubbleParams.gravity = Gravity.END;
+        bubbleParams.setMarginStart(ui.dp(48));
+        bubble.setMaxWidth(ui.dp(500));
+        bubble.setBackground(ui.shape(ui.background, failed ? ui.error : ui.outline, 16));
+        bubble.setLineSpacing(ui.dp(4), 1);
+        bubble.setHighlightColor(ui.tinted);
+        bubble.setContentDescription((failed ? "没有发出：" : "排队中：") + text);
+        ui.pad(bubble, 14, 10, 14, 10);
+        block.addView(bubble, bubbleParams);
+        TextView note = ui.label(state, 13, failed ? ui.error : ui.secondary);
+        LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        noteParams.gravity = Gravity.END;
+        noteParams.topMargin = ui.dp(4);
+        block.addView(note, noteParams);
+        LinearLayout row = ui.row();
+        String key = showingKey;
+        String epoch = showingEpoch;
+        String promptId = string(item, "command_id");
+        List<Button> buttons = new ArrayList<>();
+        if (failed) {
+            if (!text.isEmpty()) {
+                Button back = queueButton("放回输入框");
+                back.setOnClickListener(view -> actions.clearUnsent(key, epoch, itemId, text));
+                row.addView(back);
+            }
+            Button clear = queueButton("移除");
+            clear.setOnClickListener(view -> actions.clearUnsent(key, epoch, itemId, ""));
+            row.addView(clear);
+        } else {
+            if ("true".equals(capability(session, "steer"))) {
+                Button now = queueButton("立即发送");
+                now.setContentDescription("立即发送这条排队的消息");
+                now.setOnClickListener(view -> actions.changeQueued("steer_prompt", key, epoch, promptId, text));
+                buttons.add(now);
+                row.addView(now);
+            }
+            Button withdraw = queueButton("撤回");
+            withdraw.setContentDescription("撤回这条排队的消息");
+            withdraw.setOnClickListener(view -> actions.changeQueued("withdraw_prompt", key, epoch, promptId, text));
+            buttons.add(withdraw);
+            row.addView(withdraw);
+        }
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        rowParams.gravity = Gravity.END;
+        block.addView(row, rowParams);
+        return new Node(block, signature, () -> {
+            boolean enabled = actions.canChangeQueued(key, epoch, promptId);
+            for (Button button : buttons) ui.enable(button, enabled);
+        });
+    }
+
+    private Button queueButton(String title) {
+        Button button = ui.button(title, false);
+        button.setTextSize(13);
+        button.setBackground(ui.touch(ui.background, 0, 12));
+        ui.pad(button, 10, 0, 10, 0);
+        return button;
     }
 
     private View tool(String id, JSONObject item, JSONObject snapshot, boolean expanded) {

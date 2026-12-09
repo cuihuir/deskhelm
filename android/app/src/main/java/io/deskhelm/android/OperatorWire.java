@@ -143,7 +143,8 @@ final class OperatorWire {
         if (status != 200 || !id.equals(payload.opt("command_id")) || !(code instanceof String)
                 || !RESULT_CODE.matcher((String) code).matches()
                 || !(payload.opt("duplicate") instanceof Boolean)) return "request_lost";
-        boolean accepted = code.equals("focused") || code.equals("dispatched");
+        boolean accepted = code.equals("focused") || code.equals("dispatched") || code.equals("queued")
+                || code.equals("withdrawn");
         if (!(accepted ? "accepted" : "rejected").equals(resultStatus)) return "request_lost";
         return (String) code;
     }

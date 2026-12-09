@@ -161,12 +161,6 @@ class RuntimeIdentity:
         )
 
 
-class PromptWhileBusy(StrEnum):
-    STEER = "steer"
-    QUEUE = "queue"
-    REJECT = "reject"
-
-
 class ApprovalSupport(StrEnum):
     ANSWERABLE = "answerable"
     NOTIFY_ONLY = "notify_only"
@@ -193,7 +187,8 @@ class CapabilityMatrix:
     """What a driver's vendor can really do; the Bridge enforces it."""
 
     version: int
-    prompt_while_busy: PromptWhileBusy
+    # The vendor can take a prompt into the turn it is running (ADR 0059).
+    steer: bool
     interrupt: bool
     approvals: ApprovalSupport
     approval_overflow: ApprovalOverflow
@@ -207,7 +202,7 @@ class CapabilityMatrix:
     def to_dict(self) -> dict[str, Any]:
         result = {
             "version": self.version,
-            "prompt_while_busy": self.prompt_while_busy.value,
+            "steer": self.steer,
             "interrupt": self.interrupt,
             "approvals": self.approvals.value,
             "approval_overflow": self.approval_overflow.value,
@@ -229,7 +224,7 @@ class CapabilityMatrix:
         catalog = _token_set(value.get("catalog", []), CATALOG_PARTS, "catalog")
         return cls(
             version=int_field(value.get("version"), "capabilities.version", minimum=1),
-            prompt_while_busy=enum_field(PromptWhileBusy, value.get("prompt_while_busy"), "prompt_while_busy"),
+            steer=bool_field(value.get("steer", False), "steer"),
             interrupt=bool_field(value.get("interrupt"), "interrupt"),
             approvals=enum_field(ApprovalSupport, value.get("approvals"), "approvals"),
             approval_overflow=enum_field(ApprovalOverflow, value.get("approval_overflow"), "approval_overflow"),
@@ -546,6 +541,8 @@ class CommandKind(StrEnum):
     REJECT = "reject"
     ANSWER = "answer"
     CONFIGURE_SESSION = "configure_session"
+    WITHDRAW_PROMPT = "withdraw_prompt"
+    STEER_PROMPT = "steer_prompt"
 
 
 @dataclass(frozen=True, slots=True)
@@ -605,14 +602,23 @@ def _empty_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _prompt_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    if set(payload) == {"text", "attachment"}:
+    # A steering prompt goes into the running turn; any other waits for the turn to end.
+    steer = payload.get("steer", False)
+    if not isinstance(steer, bool):
+        raise ProtocolViolation("steer must be a boolean")
+    fields = set(payload) - {"steer"}
+    if fields == {"text", "attachment"}:
         ref = payload["attachment"]
         if not isinstance(ref, str) or not re.fullmatch(r"[0-9a-f]{64}", ref):
             raise ProtocolViolation("invalid attachment reference")
-        return {"text": text_field(payload["text"], "text", MAX_TEXT_CHARS, allow_empty=True), "attachment": ref}
-    if set(payload) != {"text"}:
+        result = {"text": text_field(payload["text"], "text", MAX_TEXT_CHARS, allow_empty=True), "attachment": ref}
+    elif fields == {"text"}:
+        result = {"text": text_field(payload["text"], "text", MAX_TEXT_CHARS)}
+    else:
         raise ProtocolViolation("submit_prompt takes exactly a text")
-    return {"text": text_field(payload["text"], "text", MAX_TEXT_CHARS)}
+    if steer:
+        result["steer"] = True
+    return result
 
 
 def attachment_scope(issuer: str, target: SessionKey, command_id: str) -> str:
@@ -624,6 +630,12 @@ def _decision_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if set(payload) != {"approval_id"}:
         raise ProtocolViolation("a decision takes exactly an approval_id")
     return {"approval_id": identity_field(payload["approval_id"], "approval_id")}
+
+
+def _queued_prompt_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    if set(payload) != {"prompt_id"}:
+        raise ProtocolViolation("a queued prompt is named by exactly a prompt_id")
+    return {"prompt_id": identity_field(payload["prompt_id"], "prompt_id")}
 
 
 def _answer_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -650,6 +662,8 @@ _COMMAND_PAYLOADS = {
     CommandKind.REJECT: _decision_payload,
     CommandKind.ANSWER: _answer_payload,
     CommandKind.CONFIGURE_SESSION: _configure_payload,
+    CommandKind.WITHDRAW_PROMPT: _queued_prompt_payload,
+    CommandKind.STEER_PROMPT: _queued_prompt_payload,
 }
 
 
@@ -683,6 +697,10 @@ class ResultCode(StrEnum):
     UNDELIVERED = "undelivered"
     DISPATCH_FAILED = "dispatch_failed"
     INVALID_COMMAND = "invalid_command"
+    QUEUED = "queued"
+    WITHDRAWN = "withdrawn"
+    QUEUE_FULL = "queue_full"
+    PROMPT_NOT_QUEUED = "prompt_not_queued"
 
 
-ACCEPTED_CODES = frozenset({ResultCode.FOCUSED, ResultCode.DISPATCHED})
+ACCEPTED_CODES = frozenset({ResultCode.FOCUSED, ResultCode.DISPATCHED, ResultCode.QUEUED, ResultCode.WITHDRAWN})

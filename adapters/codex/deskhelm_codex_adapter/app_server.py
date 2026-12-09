@@ -635,7 +635,7 @@ class CodexAppServerAdapter:
                         note = f"Attached file: {json.dumps(str(attachment.path), ensure_ascii=False)}"
                         prompt = [{"type": "text", "text": "\n\n".join(filter(None, (payload.text, note)))}]
                     echo = _user_item_text({"content": prompt})
-                self._send_user_message_locked(thread_id, prompt, command.command_id)
+                self._send_user_message_locked(thread_id, prompt, command.command_id, steer=payload.steer)
 
         def publish(sent: bool) -> None:
             if sent:
@@ -644,12 +644,20 @@ class CodexAppServerAdapter:
         if not self.after_delivery(publish):
             publish(True)
 
-    def _send_user_message_locked(self, thread_id: str, prompt: list[dict[str, str]], command_id: str) -> None:
-        """Steer the active turn with a user message, or start a turn with it."""
+    def _send_user_message_locked(
+        self, thread_id: str, prompt: list[dict[str, str]], command_id: str, *, steer: bool = True,
+    ) -> None:
+        """Steer the active turn with a user message, or start a turn with it.
+
+        A prompt that does not steer only starts a turn. While one runs it is
+        undelivered, and the Bridge keeps it queued (ADR 0059).
+        """
         if self._native_active_turn_unconfirmed:
             raise ControlUndelivered("Codex has not reported its current turn yet")
         if self._turn_submission_pending:
-            raise RuntimeError("a Codex turn submission is already pending")
+            raise ControlUndelivered("a Codex turn submission is already pending")
+        if self._active_turn_id and not steer:
+            raise ControlUndelivered("Codex is running a turn")
         params = self._user_message_params(thread_id, prompt, command_id)
         if self._active_turn_id:
             self._queue_request_locked(

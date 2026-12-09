@@ -19,7 +19,7 @@ RUNTIME = {
 }
 CAPS = {
     "version": 1,
-    "prompt_while_busy": "queue",
+    "steer": True,
     "interrupt": True,
     "approvals": "answerable",
     "approval_overflow": "decline",
@@ -415,10 +415,10 @@ class CommandTests(unittest.TestCase):
 
     def test_undelivered_result_is_not_retained(self) -> None:
         harness = self.harness
-        harness.command("web", "submit_prompt", {"text": "hello"})
+        harness.command("web", "configure_session", {"model": "m"})
         effect = harness.take("host", "effect")[0]
         harness.send("host", {"type": "effect_result", "effect_id": effect["effect_id"], "outcome": "undelivered"})
-        harness.command("web", "submit_prompt", {"text": "hello"})
+        harness.command("web", "configure_session", {"model": "m"})
 
         self.assertEqual(harness.take("web", "command_result")[0]["code"], "undelivered")
         self.assertEqual(len(harness.take("host", "effect")), 1)
@@ -902,6 +902,300 @@ class ProjectionTests(unittest.TestCase):
 
         self.assertIsNone(harness.core.session(KEY))
         self.assertEqual(harness.take("web", "delta")[0]["changes"][0]["op"], "session_removed")
+
+
+def _split(frames: list[dict[str, Any]]) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, dict[str, Any]]]]:
+    """A client's command results and queue events, in the order they came."""
+    results = [
+        (frame["command_id"], frame["status"], frame["code"]) for frame in frames if frame["type"] == "command_result"
+    ]
+    queue = [
+        (frame["event"]["kind"], frame["event"]["correlation_id"], frame["event"]["payload"])
+        for frame in frames
+        if frame["type"] == "interaction" and frame["event"]["kind"] in ("prompt_queued", "prompt_unqueued")
+    ]
+    return results, queue
+
+
+class QueueTests(unittest.TestCase):
+    """A prompt that arrives while a turn runs waits for the turn to end (ADR 0059)."""
+
+    def setUp(self) -> None:
+        self.harness = self._working()
+
+    @staticmethod
+    def _working(capabilities: dict[str, Any] | None = None, **limits: Any) -> _Harness:
+        harness = _Harness(**limits)
+        harness.host("host", capabilities=capabilities)
+        harness.fact("host", "ready")
+        harness.client("web", streams=("console", "interaction"))
+        harness.fact("host", "turn_started", {"turn_ref": "t1"})
+        harness.take("host")
+        harness.take("web")
+        return harness
+
+    @staticmethod
+    def _end_turn(harness: _Harness, turn: str = "t1") -> None:
+        harness.fact("host", "turn_terminal", {"status": "completed", "turn_ref": turn})
+
+    @staticmethod
+    def _answer(harness: _Harness, outcome: str) -> dict[str, Any]:
+        effect = harness.take("host", "effect")[0]
+        harness.send("host", {"type": "effect_result", "effect_id": effect["effect_id"], "outcome": outcome})
+        return effect
+
+    def test_a_prompt_during_a_turn_waits_for_the_turn_to_end(self) -> None:
+        harness = self.harness
+        harness.command("web", "submit_prompt", {"text": "later"}, command_id="queued-1")
+        results, queue = _split(harness.take("web"))
+        waiting = harness.take("host", "effect")
+        queued = harness.core.session(KEY)["queued"]
+        self._end_turn(harness)
+        effect = self._answer(harness, "accepted")
+        later_results, later_queue = _split(harness.take("web"))
+
+        self.assertEqual(results, [("queued-1", "accepted", "queued")])
+        self.assertEqual(queue, [("prompt_queued", "queued-1", {"text": "later"})])
+        self.assertEqual((waiting, queued), ([], 1))
+        self.assertEqual(effect["payload"], {"command_id": "queued-1", "text": "later"})
+        # The client had its answer when the prompt was queued; the queue reports the delivery.
+        self.assertEqual(later_results, [])
+        self.assertEqual(later_queue, [("prompt_unqueued", "queued-1", {"outcome": "delivered"})])
+        self.assertEqual(harness.core.session(KEY)["queued"], 0)
+
+    def test_a_retried_prompt_is_queued_once(self) -> None:
+        harness = self.harness
+        harness.command("web", "submit_prompt", {"text": "later"}, command_id="queued-1")
+        harness.send("web", harness.sent[-1])
+        results = harness.take("web", "command_result")
+
+        self.assertEqual([(item["code"], item["duplicate"]) for item in results], [("queued", False), ("queued", True)])
+        self.assertEqual(harness.core.session(KEY)["queued"], 1)
+
+    def test_queued_prompts_go_one_turn_at_a_time_in_order(self) -> None:
+        harness = self.harness
+        harness.command("web", "submit_prompt", {"text": "first"}, command_id="queued-1")
+        harness.command("web", "submit_prompt", {"text": "second"}, command_id="queued-2")
+        self._end_turn(harness)
+        first = harness.take("host", "effect")
+        harness.fact("host", "turn_started", {"turn_ref": "t2", "command_id": "queued-1"})
+        harness.send("host", {"type": "effect_result", "effect_id": first[0]["effect_id"], "outcome": "accepted"})
+        during = harness.take("host", "effect")
+        self._end_turn(harness, "t2")
+        second = harness.take("host", "effect")
+
+        self.assertEqual([effect["payload"]["text"] for effect in first], ["first"])
+        self.assertEqual(during, [])
+        self.assertEqual([effect["payload"]["text"] for effect in second], ["second"])
+
+    def test_a_prompt_waits_for_a_starting_session_and_an_open_approval(self) -> None:
+        harness = _Harness()
+        harness.host("host")
+        harness.client("web")
+        harness.command("web", "submit_prompt", {"text": "first"}, command_id="queued-1")
+        starting = harness.take("host", "effect")
+        harness.fact("host", "ready")
+        ready = self._answer(harness, "accepted")
+        harness.approval("host")
+        harness.command("web", "submit_prompt", {"text": "second"}, command_id="queued-2")
+        waiting = harness.take("host", "effect")
+        harness.fact("host", "request_resolved", {"provider_ref": "rpc-7", "by": "native"})
+        after = harness.take("host", "effect")
+
+        self.assertEqual((starting, waiting), ([], []))
+        self.assertEqual(ready["payload"]["text"], "first")
+        self.assertEqual([effect["payload"]["text"] for effect in after], ["second"])
+
+    def test_a_prompt_the_agent_could_not_take_waits_first_in_the_queue(self) -> None:
+        harness = _Harness()
+        harness.host("host")
+        harness.fact("host", "ready")
+        harness.client("web", streams=("console", "interaction"))
+        harness.command("web", "submit_prompt", {"text": "first"}, command_id="direct-1")
+        harness.command("web", "submit_prompt", {"text": "second"}, command_id="queued-2")
+        self._answer(harness, "undelivered")
+        results, queue = _split(harness.take("web"))
+        early = harness.take("host", "effect")
+        harness.tick(2_000)
+        retried = harness.take("host", "effect")
+
+        self.assertEqual([(command_id, code) for command_id, _, code in results],
+                         [("queued-2", "queued"), ("direct-1", "queued")])
+        self.assertEqual([(kind, command_id) for kind, command_id, _ in queue],
+                         [("prompt_queued", "queued-2"), ("prompt_queued", "direct-1")])
+        self.assertEqual(early, [])
+        self.assertEqual([effect["payload"]["text"] for effect in retried], ["first"])
+
+    def test_a_refused_prompt_is_retried_with_backoff_then_reported(self) -> None:
+        harness = self.harness
+        harness.command("web", "submit_prompt", {"text": "later"}, command_id="queued-1")
+        self._end_turn(harness)
+        harness.take("web")
+        early = []
+        for delay in (2_000, 4_000, 8_000, 16_000, 30_000):
+            self._answer(harness, "undelivered")
+            harness.tick(delay - 1)
+            early.extend(harness.take("host", "effect"))
+            harness.tick(1)
+        self._answer(harness, "undelivered")
+        results, queue = _split(harness.take("web"))
+        harness.tick(60_000)
+
+        self.assertEqual(early, [])
+        self.assertEqual(results, [])
+        self.assertEqual(queue, [("prompt_unqueued", "queued-1", {"outcome": "undelivered"})])
+        self.assertEqual(harness.take("host", "effect"), [])
+
+    def test_a_running_turn_explains_a_refusal(self) -> None:
+        harness = self._working(queue_attempts=2)
+        harness.command("web", "submit_prompt", {"text": "later"}, command_id="queued-1")
+        self._end_turn(harness)
+        self._answer(harness, "undelivered")
+        harness.fact("host", "turn_started", {"turn_ref": "t2"})
+        self._end_turn(harness, "t2")
+        harness.tick(2_000)
+        self._answer(harness, "undelivered")
+        kept = harness.core.session(KEY)["queued"]
+        harness.tick(2_000)
+        self._answer(harness, "undelivered")
+
+        self.assertEqual(kept, 1)
+        self.assertEqual(harness.core.session(KEY)["queued"], 0)
+
+    def test_a_queued_prompt_whose_delivery_is_unknown_is_never_sent_again(self) -> None:
+        harness = self.harness
+        harness.command("web", "submit_prompt", {"text": "later"}, command_id="queued-1")
+        self._end_turn(harness)
+        harness.take("host", "effect")
+        harness.take("web")
+        harness.tick(5_000)
+        harness.tick(60_000)
+        _, queue = _split(harness.take("web"))
+
+        self.assertEqual(queue, [("prompt_unqueued", "queued-1", {"outcome": "unknown"})])
+        self.assertEqual(harness.take("host", "effect"), [])
+
+    def test_waiting_prompts_are_not_sent_once_their_host_has_gone(self) -> None:
+        harness = self.harness
+        harness.command("web", "submit_prompt", {"text": "first"}, command_id="queued-1")
+        harness.command("web", "submit_prompt", {"text": "second"}, command_id="queued-2")
+        self._end_turn(harness)
+        harness.take("host", "effect")
+        harness.take("web")
+        harness.drop("host")
+        _, queue = _split(harness.take("web"))
+
+        self.assertEqual(queue, [
+            ("prompt_unqueued", "queued-1", {"outcome": "unknown"}),
+            ("prompt_unqueued", "queued-2", {"outcome": "undelivered"}),
+        ])
+        self.assertEqual(harness.core.session(KEY)["queued"], 0)
+
+    def test_an_operator_withdraws_a_waiting_prompt_but_not_one_on_its_way(self) -> None:
+        harness = self.harness
+        harness.command("web", "submit_prompt", {"text": "first"}, command_id="queued-1")
+        harness.command("web", "submit_prompt", {"text": "second"}, command_id="queued-2")
+        harness.command("web", "withdraw_prompt", {"prompt_id": "queued-2"}, command_id="withdraw-1")
+        self._end_turn(harness)
+        effects = harness.take("host", "effect")
+        harness.command("web", "withdraw_prompt", {"prompt_id": "queued-1"}, command_id="withdraw-2")
+        harness.command("web", "withdraw_prompt", {"prompt_id": "queued-2"}, command_id="withdraw-3")
+        results, queue = _split(harness.take("web"))
+
+        self.assertEqual([effect["payload"]["text"] for effect in effects], ["first"])
+        self.assertEqual(results[2:], [
+            ("withdraw-1", "accepted", "withdrawn"),
+            ("withdraw-2", "rejected", "prompt_not_queued"),
+            ("withdraw-3", "rejected", "prompt_not_queued"),
+        ])
+        self.assertEqual(queue[2:], [("prompt_unqueued", "queued-2", {"outcome": "withdrawn"})])
+
+    def test_steer_prompt_sends_a_waiting_prompt_into_the_running_turn(self) -> None:
+        harness = self.harness
+        harness.command("web", "submit_prompt", {"text": "later"}, command_id="queued-1")
+        harness.command("web", "steer_prompt", {"prompt_id": "queued-1"}, command_id="steer-1")
+        refused = self._answer(harness, "undelivered")
+        harness.command("web", "steer_prompt", {"prompt_id": "queued-1"}, command_id="steer-2")
+        steered = self._answer(harness, "accepted")
+        results, queue = _split(harness.take("web"))
+        self._end_turn(harness)
+
+        self.assertEqual(refused["payload"], {"command_id": "queued-1", "text": "later", "steer": True})
+        self.assertEqual(steered["payload"], refused["payload"])
+        self.assertEqual(results, [
+            ("queued-1", "accepted", "queued"),
+            ("steer-1", "rejected", "undelivered"),
+            ("steer-2", "accepted", "dispatched"),
+        ])
+        self.assertEqual(queue, [
+            ("prompt_queued", "queued-1", {"text": "later"}),
+            ("prompt_unqueued", "queued-1", {"outcome": "steered"}),
+        ])
+        self.assertEqual(harness.take("host", "effect"), [])
+
+    def test_send_now_skips_the_queue_only_where_the_agent_can_take_it(self) -> None:
+        harness = self.harness
+        harness.command("web", "submit_prompt", {"text": "later"}, command_id="queued-1")
+        harness.command("web", "submit_prompt", {"text": "now", "steer": True}, command_id="now-1")
+        effect = harness.take("host", "effect")[0]
+
+        self.assertEqual(effect["payload"], {"command_id": "now-1", "text": "now", "steer": True})
+        self.assertEqual(harness.core.session(KEY)["queued"], 1)
+
+        plain = self._working({**CAPS, "steer": False})
+        plain.command("web", "submit_prompt", {"text": "later"}, command_id="queued-1")
+        plain.command("web", "submit_prompt", {"text": "now", "steer": True}, command_id="now-1")
+        plain.command("web", "steer_prompt", {"prompt_id": "queued-1"}, command_id="steer-1")
+        results, _ = _split(plain.take("web"))
+
+        self.assertEqual([code for _, _, code in results], ["queued", "unsupported", "unsupported"])
+        self.assertEqual(plain.take("host", "effect"), [])
+        self.assertEqual(plain.core.session(KEY)["queued"], 1)
+
+    def test_a_send_now_the_agent_refuses_waits_first_and_starts_the_next_turn(self) -> None:
+        harness = self.harness
+        harness.command("web", "submit_prompt", {"text": "later"}, command_id="queued-1")
+        harness.command("web", "submit_prompt", {"text": "now", "steer": True}, command_id="now-1")
+        self._answer(harness, "undelivered")
+        results, _ = _split(harness.take("web"))
+        self._end_turn(harness)
+        effects = harness.take("host", "effect")
+
+        self.assertEqual(results, [("queued-1", "accepted", "queued"), ("now-1", "accepted", "queued")])
+        # The turn explained the refusal, so it goes as soon as the turn ends, as a prompt of its own.
+        self.assertEqual([effect["payload"] for effect in effects], [{"command_id": "now-1", "text": "now"}])
+
+    def test_the_queue_is_bounded_and_a_full_queue_is_not_remembered(self) -> None:
+        harness = self._working(max_queued=2)
+        for index in range(3):
+            harness.command("web", "submit_prompt", {"text": f"prompt {index}"}, command_id=f"queued-{index}")
+        full = harness.sent[-1]
+        harness.command("web", "withdraw_prompt", {"prompt_id": "queued-0"}, command_id="withdraw-0")
+        harness.send("web", full)
+        results, _ = _split(harness.take("web"))
+
+        self.assertEqual([code for _, _, code in results], ["queued", "queued", "queue_full", "withdrawn", "queued"])
+
+    def test_a_late_operator_sees_prompts_still_waiting_after_the_window_moved_on(self) -> None:
+        harness = self._working(window_events=2)
+        harness.command("web", "submit_prompt", {"text": "later"}, command_id="queued-1")
+        for index in range(3):
+            harness.fact("host", "message", {"message_ref": f"m{index}", "role": "assistant", "phase": "complete"},
+                         {"text": f"reply {index}"})
+        harness.client("phone", streams=("interaction",))
+        replayed = [frame["event"] for frame in harness.take("phone", "interaction")]
+
+        self.assertEqual([(event["kind"], event["payload"]["text"]) for event in replayed],
+                         [("prompt_queued", "later"), ("message", "reply 1"), ("message", "reply 2")])
+
+    def test_voice_prompts_wait_in_the_same_queue(self) -> None:
+        harness = self.harness
+        harness.client("voice", "voice")
+        harness.command("voice", "submit_prompt", {"text": "spoken"}, command_id="voice-1")
+        harness.command("voice", "withdraw_prompt", {"prompt_id": "voice-1"}, command_id="voice-2")
+
+        self.assertEqual([frame["code"] for frame in harness.take("voice", "command_result")], ["queued", "not_permitted"])
+        self.assertEqual(harness.core.session(KEY)["queued"], 1)
 
 
 if __name__ == "__main__":

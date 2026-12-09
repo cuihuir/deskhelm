@@ -32,7 +32,6 @@ from deskhelm_protocol import (
     Failure,
     InputSupport,
     OpenRequest,
-    PromptWhileBusy,
     RequestKind,
     RuntimeIdentity,
 )
@@ -89,7 +88,7 @@ def _tool_result_text(value: object) -> str:
 class ClaudeSession:
     capabilities = CapabilityMatrix(
         version=1,
-        prompt_while_busy=PromptWhileBusy.QUEUE,
+        steer=False,
         prompt_attachment=True,
         interrupt=True,
         approvals=ApprovalSupport.ANSWERABLE,
@@ -251,25 +250,25 @@ class ClaudeSession:
         with self._lock:
             if not self._vendor.alive():
                 return EffectOutcome.UNDELIVERED
+            if self._turn_ref is not None:
+                # The Bridge keeps the prompt queued until this turn ends (ADR 0059).
+                return EffectOutcome.UNDELIVERED
             self._echoes.append(vendor_text)
-            starts_turn = self._turn_ref is None
-            if starts_turn:
-                self._turn_ref = command_id
-                self._assistant_ref, self._assistant_seen, self._delta, self._streamed = "", False, "", ""
+            self._turn_ref = command_id
+            self._assistant_ref, self._assistant_seen, self._delta, self._streamed = "", False, "", ""
             self._emit(
                 FactKind.MESSAGE,
                 {"message_ref": command_id, "role": "user", "phase": "complete", "command_id": command_id},
                 {"text": display},
             )
-            if starts_turn:
-                self._emit(FactKind.TURN_STARTED, {"turn_ref": command_id, "command_id": command_id})
+            self._emit(FactKind.TURN_STARTED, {"turn_ref": command_id, "command_id": command_id})
         try:
             self._vendor.write_line(
                 {"type": "user", "message": {"role": "user", "content": content}}
             )
         except VendorClosed:
             with self._lock:
-                if starts_turn and self._turn_ref == command_id:
+                if self._turn_ref == command_id:
                     self._finish_turn({"status": "failed", "failure": Failure.TRANSPORT_LOST.value, "reusable": False})
             raise
         return EffectOutcome.ACCEPTED

@@ -13,6 +13,9 @@ and then only what changes:
   first ``n`` characters of the field go first, to keep it within its bound;
 - ``{"op": "remove", "id": ...}`` drops an item that fell out of the bounds.
 
+A prompt waiting for its turn is a ``queued`` item until it is delivered,
+withdrawn, or fails (ADR 0059); surfaces show it apart, by the composer.
+
 Items keep the order they were first seen in. Each event folds once: the
 replay of the Bridge's window after a reconnect repeats sequences the
 transcript has already folded. Every bound is fixed, and the transcript is
@@ -42,6 +45,9 @@ _ROLES = frozenset({"user", "assistant", "system"})
 _RESOLUTIONS = frozenset({"deskhelm", "native", "cancelled", "expired"})
 # A tool item is running, then done, failed, declined, or stopped.
 _TOOL_ENDINGS = {"completed": "done", "failed": "failed", "declined": "declined"}
+# A queued prompt leaves its queue by one of these, or fails with the other.
+_QUEUE_DONE = frozenset({"delivered", "steered", "withdrawn"})
+_QUEUE_FAILURES = frozenset({"undelivered", "unsupported", "unknown"})
 
 
 class Transcript:
@@ -98,6 +104,10 @@ class Transcript:
             patches = self._input(event, payload)
         elif kind in ("task_completed", "task_failed"):
             patches = self._turn(event, payload, failed=kind == "task_failed")
+        elif kind == "prompt_queued":
+            patches = self._queued(event, payload)
+        elif kind == "prompt_unqueued":
+            patches = self._unqueued(event, payload)
         else:
             return []
         return patches + self._trim()
@@ -275,6 +285,33 @@ class Transcript:
         patches.append(self._upsert(item))
         return patches
 
+    def _queued(self, event: dict[str, Any], payload: dict[str, Any]) -> list[dict[str, Any]]:
+        command_id = _identity(event.get("correlation_id"))
+        item_id = "q:" + command_id
+        if not command_id or item_id in self._items:
+            return []
+        item = self._create(
+            item_id, "queued", event, command_id=command_id,
+            text=_text(payload.get("text"))[:MAX_MESSAGE_CHARS],
+            attachment=payload.get("attachment") is True, status="queued", outcome="",
+        )
+        return [self._upsert(item)]
+
+    def _unqueued(self, event: dict[str, Any], payload: dict[str, Any]) -> list[dict[str, Any]]:
+        item_id = "q:" + _identity(event.get("correlation_id"))
+        item = self._items.get(item_id)
+        if item is None or item["status"] != "queued":
+            return []
+        outcome = payload.get("outcome")
+        if outcome in _QUEUE_DONE:
+            # A delivered prompt is shown by its user message; a withdrawn one is gone.
+            del self._items[item_id]
+            self._chars -= self._sizes.pop(item_id, 0)
+            return [{"op": "remove", "id": item_id}]
+        item["status"] = "failed"
+        item["outcome"] = outcome if outcome in _QUEUE_FAILURES else "unknown"
+        return [self._upsert(item)]
+
     # Storage -----------------------------------------------------------
 
     def _create(self, item_id: str, item_type: str, event: dict[str, Any], **fields: Any) -> dict[str, Any]:
@@ -314,7 +351,14 @@ class Transcript:
     def _trim(self) -> list[dict[str, Any]]:
         removed = []
         while len(self._items) > 1 and (len(self._items) > self.max_items or self._chars > self.max_chars):
-            item_id, _ = self._items.popitem(last=False)
+            # A prompt still waiting in its queue stays until it leaves the queue.
+            item_id = next(
+                (key for key, item in self._items.items() if item["type"] != "queued" or item["status"] != "queued"),
+                None,
+            )
+            if item_id is None:
+                break
+            del self._items[item_id]
             self._chars -= self._sizes.pop(item_id, 0)
             removed.append({"op": "remove", "id": item_id})
         return removed

@@ -94,6 +94,23 @@ class DemoSessionTests(unittest.TestCase):
             self.assertEqual(self.events[-1]["payload"]["error_code"], "interrupted")
         self.assertEqual(self.client.command("interrupt", KEY).code, "undelivered")
 
+    def test_a_prompt_during_a_turn_waits_for_it_or_joins_it(self) -> None:
+        self.client.command("submit_prompt", KEY, {"text": "please approve this"})
+        _wait(lambda: bool(self.client.console().approvals(KEY)))
+        queued = self.client.command("submit_prompt", KEY, {"text": "afterwards"})
+        steered = self.client.command("submit_prompt", KEY, {"text": "also this", "steer": True})
+        ticket = self.client.console().approvals(KEY)[0]
+        self.client.command("reject", KEY, {"approval_id": ticket["approval_id"]})
+        _wait(lambda: self._kinds().count("task_completed") == 2)
+
+        self.assertEqual((queued.code, steered.code), ("queued", "dispatched"))
+        with self.lock:
+            prompts = [event["payload"]["text"] for event in self.events
+                       if event["kind"] == "message" and event["payload"]["role"] == "user"]
+            unqueued = [event["payload"]["outcome"] for event in self.events if event["kind"] == "prompt_unqueued"]
+        self.assertEqual(prompts, ["please approve this", "also this", "afterwards"])
+        self.assertEqual(unqueued, ["delivered"])
+
 
 if __name__ == "__main__":
     unittest.main()

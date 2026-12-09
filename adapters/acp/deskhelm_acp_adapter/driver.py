@@ -34,7 +34,6 @@ from deskhelm_protocol import (
     Failure,
     InputSupport,
     OpenRequest,
-    PromptWhileBusy,
     RequestKind,
     RuntimeIdentity,
 )
@@ -65,7 +64,7 @@ class AcpFlavor:
     def capabilities(self, approvals: ApprovalSupport) -> CapabilityMatrix:
         return CapabilityMatrix(
             version=1,
-            prompt_while_busy=PromptWhileBusy.REJECT,
+            steer=False,
             prompt_attachment=True,
             interrupt=True,
             approvals=approvals,
@@ -292,7 +291,8 @@ class AcpSession:
             if not self._ready:
                 return EffectOutcome.UNDELIVERED
             if self._turn_ref is not None:
-                return EffectOutcome.UNSUPPORTED
+                # The Bridge keeps the prompt queued until this turn ends (ADR 0059).
+                return EffectOutcome.UNDELIVERED
             prompt_id = self._next_id
             self._next_id += 1
             self._prompt_id, self._turn_ref = prompt_id, command_id

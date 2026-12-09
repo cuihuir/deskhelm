@@ -484,11 +484,11 @@ class AcpDriverTests(_DriverCase):
         frame = self.vendor.written.get(timeout=2)
         self.assertEqual((frame["id"], frame["error"]["code"]), (41, -32601))
 
-    def test_second_prompt_during_a_turn_is_unsupported(self) -> None:
+    def test_second_prompt_during_a_turn_is_undelivered_for_the_bridge_queue(self) -> None:
         first = self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "one"})
         second = self.driver.perform(EffectKind.SUBMIT, {"command_id": "c2", "text": "two"})
 
-        self.assertEqual((first, second), (EffectOutcome.ACCEPTED, EffectOutcome.UNSUPPORTED))
+        self.assertEqual((first, second), (EffectOutcome.ACCEPTED, EffectOutcome.UNDELIVERED))
 
     def test_decision_without_a_one_time_option_is_not_sent(self) -> None:
         self.feed(self.permission(31, [{"optionId": "always", "kind": "allow_always"}]))
@@ -765,7 +765,8 @@ class CodexDriverTests(unittest.TestCase):
         self.inject(self.turn_started())
         attachment = Attachment(path=Path("/private-stage/input"), name="photo.png", media_type="image/png")
         with patch("deskhelm_codex_adapter.app_server.resolve_attachment", return_value=attachment) as resolve:
-            outcome = self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "review", "attachment": "e" * 64})
+            outcome = self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "review", "attachment": "e" * 64,
+                                                               "steer": True})
             steer = self.outgoing(lambda message: message.get("method") == "turn/steer")
             self.inject({"id": steer["id"], "error": {"code": -32600, "message": "no active turn to steer"}})
             start = self.outgoing(lambda message: message.get("method") == "turn/start")
@@ -803,7 +804,7 @@ class CodexDriverTests(unittest.TestCase):
     def test_a_refused_steer_is_a_notice_and_the_turn_goes_on(self) -> None:
         self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "first"})
         self.answer("turn/start", {"turn": {"id": "turn-1", "items": [], "status": "inProgress"}})
-        self.driver.perform(EffectKind.SUBMIT, {"command_id": "c2", "text": "and this"})
+        self.driver.perform(EffectKind.SUBMIT, {"command_id": "c2", "text": "and this", "steer": True})
         steer = self.outgoing(lambda message: message.get("method") == "turn/steer")
         self.inject({"id": steer["id"], "error": {"code": -32600, "message": "steer refused"}})
 

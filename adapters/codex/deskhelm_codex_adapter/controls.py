@@ -46,10 +46,14 @@ class SessionKey:
 class SubmitPromptPayload:
     text: str
     attachment: str | None = None
+    # Join the running turn; otherwise start a turn only when none runs.
+    steer: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.text, str) or (self.attachment is None and not self.text.strip()):
             raise ValueError("prompt text must be a string and is required without an attachment")
+        if not isinstance(self.steer, bool):
+            raise ValueError("steer must be a boolean")
 
 
 @dataclass(frozen=True, slots=True)

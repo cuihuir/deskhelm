@@ -7,8 +7,8 @@ From the repository root:
 
 It starts an in-process Bridge, three session hosts whose vendor is this
 script, and the real web surface, then checks what the page shows and sends:
-Markdown replies, tool rows, approvals, prompt outcomes, streaming, interrupt,
-focus, session switching, and the theme. A touch-enabled browser also
+Markdown replies, tool rows, approvals, prompt outcomes, queued prompts and send
+now, streaming, interrupt, focus, session switching, and the theme. A touch-enabled browser also
 exercises the shared session and reconnects. No agent, model, or external
 network is needed; Playwright drives the given Chrome and downloads no browser.
 """
@@ -40,7 +40,6 @@ from deskhelm_protocol import (
     FactKind,
     InputSupport,
     OpenRequest,
-    PromptWhileBusy,
     RuntimeIdentity,
     SessionKey,
 )
@@ -158,7 +157,7 @@ class Check:
 
 def capabilities(**changes) -> CapabilityMatrix:
     base = CapabilityMatrix(
-        version=1, prompt_while_busy=PromptWhileBusy.STEER, interrupt=True, approvals=ApprovalSupport.ANSWERABLE,
+        version=1, steer=True, interrupt=True, approvals=ApprovalSupport.ANSWERABLE,
         approval_overflow=ApprovalOverflow.DECLINE, user_input=InputSupport.NATIVE_UI, resume=False,
     )
     return replace(base, **changes)
@@ -172,6 +171,12 @@ def host(path: Path, key: SessionKey, driver: ScriptedDriver) -> BridgeLink:
         raise RuntimeError("the session did not open")
     driver.start(link.emit)
     return link
+
+
+def forget(driver: ScriptedDriver) -> None:
+    """Drop what the driver was asked to do, such as the Bridge's retries of a queued prompt."""
+    while not driver.performed.empty():
+        driver.performed.get_nowait()
 
 
 def user_message(driver: ScriptedDriver, command_id: str, text: str) -> None:
@@ -409,12 +414,11 @@ def shared_session(desktop: Page, mobile: Page, driver: ScriptedDriver, check: C
     if shots:
         mobile.screenshot(path=str(shots / "mobile-keyboard-viewport.png"))
     mobile.locator(".send").tap(timeout=5000)
-    sent = driver.take(EffectKind.SUBMIT)
-    user_message(driver, sent["command_id"], prompt)
+    # The open approval holds the agent, so the prompt waits for it (ADR 0059).
     for page in (mobile, desktop):
-        page.locator(".items .msg.user", has_text="mobile prompt").wait_for(timeout=5000)
-    check("a prompt tapped on the phone appears once on both browsers",
-          all(page.locator(".msg.user", has_text="mobile prompt").count() == 1 for page in (mobile, desktop)))
+        page.locator(".tail .msg.user.is-queued", has_text="mobile prompt").wait_for(timeout=5000)
+    check("a prompt tapped on the phone waits on both browsers while an approval is open",
+          mobile.input_value("#prompt") == "")
     mobile.set_viewport_size({"width": 390, "height": 780})
     desktop.set_viewport_size({"width": 1280, "height": 860})
     desktop.locator(f"{question} button[type=submit]").click()
@@ -439,9 +443,18 @@ def shared_session(desktop: Page, mobile: Page, driver: ScriptedDriver, check: C
     result = "已批准" if decision["decision"] == "approve" else "已拒绝"
     for page in (desktop, mobile):
         page.locator(".approval", has_text="Shared approval").locator(".approval-state", has_text=result).wait_for(timeout=5000)
+    # With the approval decided, the waiting prompt goes.
+    sent = driver.take(EffectKind.SUBMIT)
     check("two simultaneous decisions reach one vendor request and show the same outcome",
           len(posts) == 2 and driver.performed.empty()
           and all(page.locator(approval).count() == 0 for page in (desktop, mobile)))
+    user_message(driver, sent["command_id"], prompt)
+    for page in (mobile, desktop):
+        page.locator(".items .msg.user", has_text="mobile prompt").wait_for(timeout=5000)
+        page.locator(".tail .msg.user.is-queued").wait_for(state="detached", timeout=5000)
+    check("the waiting prompt goes once the approval is decided and appears once on both browsers",
+          sent["text"] == prompt
+          and all(page.locator(".msg.user", has_text="mobile prompt").count() == 1 for page in (mobile, desktop)))
     desktop.fill("#prompt", "")
 
 
@@ -754,10 +767,11 @@ def check_attachments(page: Page, codex: ScriptedDriver, check: Check, shots: Pa
               chip.is_visible() and not posts and codex.performed.empty())
 
         page.fill("#prompt", "inspect this")
-        codex.outcome = EffectOutcome.UNDELIVERED
+        # An undelivered prompt would wait in the queue; a refusal is definitive.
+        codex.outcome = EffectOutcome.UNSUPPORTED
         page.locator(".send").click()
         rejected = codex.take(EffectKind.SUBMIT)
-        pending(page, "inspect this").locator(".msg-state", has_text="Agent 当前无法接收这个操作").wait_for(timeout=5000)
+        pending(page, "inspect this").locator(".msg-state", has_text="这个 Agent 不支持这个操作").wait_for(timeout=5000)
         check("a definitive rejection preserves the attached draft",
               chip.is_visible() and page.input_value("#prompt") == "inspect this" and len(posts) == 1)
 
@@ -868,17 +882,58 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     pending(page, "maybe arrived").locator(".msg-state", has_text="结果未知").wait_for(timeout=12_000)
     check("dispatch_failed is labelled unknown", pending(page, "maybe arrived").get_attribute("class").count("is-unknown") == 1)
     codex.silent = False
+    # A prompt the agent could not take waits in the Bridge's queue (ADR 0059).
     codex.outcome = EffectOutcome.UNDELIVERED
     send(page, "not delivered")
-    pending(page, "not delivered").locator(".msg-state", has_text="Agent 当前无法接收这个操作").wait_for(timeout=5000)
-    check("an undelivered prompt returns to the composer", page.input_value("#prompt") == "not delivered")
+    refused = page.locator(".tail .msg.user.is-queued", has_text="not delivered")
+    refused.wait_for(timeout=5000)
+    check("a prompt the agent could not take waits in the queue", page.input_value("#prompt") == "")
+    refused.locator("button", has_text="撤回").click()
+    refused.wait_for(state="detached", timeout=5000)
+    check("a withdrawn prompt returns to the composer", page.input_value("#prompt") == "not delivered")
     page.fill("#prompt", "")
     codex.outcome = EffectOutcome.ACCEPTED
+    forget(codex)
     page.route("**/api/control", lambda route: route.abort())
     send(page, "lost response")
     pending(page, "lost response").locator(".msg-state", has_text="结果未知").wait_for(timeout=5000)
     check("a lost response is labelled unknown", announced(page, "页面没有收到回应，结果未知"))
     page.unroute("**/api/control")
+
+    # While a turn runs, a prompt waits for it to end or joins it with send now.
+    codex.emit(FactKind.TURN_STARTED, {"turn_ref": "x3"})
+    page.locator(".composer .send-now").wait_for(timeout=5000)
+    check("a running turn offers send now and says prompts queue",
+          "排队" in (page.get_attribute("#prompt", "placeholder") or ""))
+    send(page, "after this turn")
+    waiting = page.locator(".tail .msg.user.is-queued", has_text="after this turn")
+    waiting.wait_for(timeout=5000)
+    check("a prompt sent during a turn waits by the composer",
+          codex.performed.empty() and page.locator(".items .msg.user", has_text="after this turn").count() == 0)
+    if shots:
+        page.screenshot(path=str(shots / "queued.png"))
+    waiting.locator("button", has_text="立即发送").click()
+    steered = codex.take(EffectKind.SUBMIT)
+    check("send now hands a waiting prompt to the running turn",
+          (steered["text"], steered.get("steer")) == ("after this turn", True))
+    waiting.wait_for(state="detached", timeout=5000)
+    user_message(codex, steered["command_id"], "after this turn")
+    page.fill("#prompt", "straight in")
+    page.click(".composer .send-now")
+    now = codex.take(EffectKind.SUBMIT)
+    check("send now in the composer joins the running turn", (now["text"], now.get("steer")) == ("straight in", True))
+    user_message(codex, now["command_id"], "straight in")
+    send(page, "next turn")
+    page.locator(".tail .msg.user.is-queued", has_text="next turn").wait_for(timeout=5000)
+    codex.emit(FactKind.TURN_TERMINAL, {"status": "completed", "reusable": True, "turn_ref": "x3"}, {})
+    later = codex.take(EffectKind.SUBMIT)
+    check("a waiting prompt starts the next turn once this one ends", (later["text"], "steer" in later) == ("next turn", False))
+    user_message(codex, later["command_id"], "next turn")
+    page.locator(".tail .msg.user.is-queued").wait_for(state="detached", timeout=5000)
+    check("each delivered prompt shows once, as its user message",
+          all(page.locator(".items .msg.user", has_text=text).count() == 1
+              for text in ("after this turn", "straight in", "next turn")))
+    check("send now leaves with the turn", page.locator(".composer .send-now").is_hidden())
 
     # Attention without a request the page can answer.
     codex.emit(FactKind.STATUS, {"attention": True})

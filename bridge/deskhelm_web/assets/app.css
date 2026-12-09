@@ -255,6 +255,8 @@ button:disabled { cursor: default; opacity: 0.5; }
 }
 .msg.user.is-sending .bubble, .msg.user.is-sent .bubble { opacity: 0.7; }
 .msg.user.is-failed .bubble { box-shadow: inset 0 0 0 1px var(--danger); }
+.msg.user.is-queued .bubble { background: transparent; box-shadow: none; outline: 1px dashed var(--line-2); outline-offset: -1px; }
+.msg.user .msg-state button:disabled { color: var(--text-3); cursor: default; text-decoration: none; }
 .msg.user.is-unknown .bubble { box-shadow: inset 0 0 0 1px var(--warn); }
 .msg-state { display: flex; gap: 10px; margin: 4px 4px 0; color: var(--text-3); font-size: 12px; }
 .msg.user.is-failed .msg-state { color: var(--danger); }
@@ -472,6 +474,11 @@ pre.output.stderr { color: var(--danger); }
 .send { border: 0; background: var(--text); color: var(--bg); }
 .send:disabled { background: var(--line-2); color: var(--text-3); opacity: 1; }
 .stop { border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); }
+.send-now {
+  height: 34px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: 17px;
+  background: var(--panel-2); color: var(--text); font-size: 13px; white-space: nowrap;
+}
+.send-now:hover:not(:disabled) { background: var(--hover); }
 .stop .icon { width: 13px; height: 13px; fill: currentColor; }
 .composer-hint { max-width: var(--content-w); margin: 7px auto 0; color: var(--text-3); font-size: 11.5px; text-align: center; }
 .menu {
@@ -556,6 +563,8 @@ pre.output.stderr { color: var(--danger); }
 @media (pointer: coarse) {
   #prompt, .answer-input, .search input { font-size: 16px; }
   .send, .stop, .topbar .icon-button, .topbar .actions .button { width: 44px; height: 44px; }
+  .send-now { height: 44px; border-radius: 22px; }
+  .msg.user .msg-state button { min-height: 32px; }
   .presence-section summary { min-height: 44px; }
   .approval-actions .button, .question-actions .button, .answer-option { min-height: 44px; }
 }

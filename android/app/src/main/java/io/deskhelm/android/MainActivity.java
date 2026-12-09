@@ -18,6 +18,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
+import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -51,10 +52,12 @@ import android.window.OnBackInvokedDispatcher;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -139,6 +142,7 @@ public final class MainActivity extends Activity {
     private ImageButton removeAttachment;
     private EditText prompt;
     private ImageButton send;
+    private Button sendNow;
     private ImageButton interrupt;
     private Button modelSettings;
     private LinearLayout modelSettingsBar;
@@ -190,6 +194,8 @@ public final class MainActivity extends Activity {
         final PromptReceipt receipt;
         final long generation;
         final PromptAttachment attachment;
+        // The queued prompt a withdrawal or a send-now names (ADR 0059).
+        String promptId = "";
 
         Pending(String key, String kind, String approvalId, String prompt, String epoch, long generation,
                 PromptAttachment attachment) {
@@ -223,6 +229,8 @@ public final class MainActivity extends Activity {
                 String itemId = string(item, "id");
                 if ((id.equals(itemId) || userId.equals(itemId)) && "message".equals(string(item, "type"))
                         && "user".equals(string(item, "role")) && !item.optBoolean("streaming", true)) return true;
+                // The Bridge holds a prompt it queued until the turn ends.
+                if (("q:" + commandId).equals(itemId)) return true;
             }
             return false;
         }
@@ -268,6 +276,8 @@ public final class MainActivity extends Activity {
         final Map<String, String> drafts;
         final Map<AttachmentScope, PromptAttachment> attachments;
         final Map<String, Map<String, TranscriptView.AnswerDraft>> questionDrafts = new HashMap<>();
+        // Session key -> ids of unsent queued prompts cleared from view.
+        final Map<String, Set<String>> clearedUnsent = new HashMap<>();
         final Map<String, TranscriptView.Position> positions = new HashMap<>();
         final Map<String, Pending> pending = new HashMap<>();
         final Map<String, Notice> notices = new HashMap<>();
@@ -319,14 +329,20 @@ public final class MainActivity extends Activity {
                 unknown = false;
             }
             boolean dispatched = "dispatched".equals(code);
+            // A queued prompt is the Bridge's to send once the turn ends (ADR 0059).
+            boolean accepted = dispatched || "queued".equals(code);
+            boolean submit = "submit_prompt".equals(command.kind);
             if (command.attachment != null) {
                 AttachmentScope scope = new AttachmentScope(id, command.key, command.receipt.epoch);
-                if ((dispatched || unknown) && attachments.get(scope) == command.attachment) {
+                if ((accepted || unknown) && attachments.get(scope) == command.attachment) {
                     attachments.remove(scope);
                     if (draft(command.key).equals(command.prompt)) saveDraft(command.key, "");
                 }
-            } else if (!unknown && !dispatched && !command.prompt.isEmpty() && draft(command.key).isEmpty()) {
+            } else if (submit && !unknown && !accepted && !command.prompt.isEmpty() && draft(command.key).isEmpty()) {
                 saveDraft(command.key, command.prompt);
+            } else if ("withdraw_prompt".equals(command.kind) && "withdrawn".equals(code)) {
+                // A withdrawn prompt goes back to the composer, so it can be changed and sent again.
+                restoreDraft(command.key, command.prompt);
             }
             if (dispatched && !command.approvalId.isEmpty()
                     && (snapshot == null || liveTicket(findSession(snapshot, command.key), command.approvalId) != null)) {
@@ -364,6 +380,13 @@ public final class MainActivity extends Activity {
                     && (!scope.epoch.equals(string(snapshot, "epoch"))
                         || !supportsAttachment(findSession(snapshot, scope.key))));
             notices.keySet().removeIf(key -> findSession(snapshot, key) == null && !selected.equals(key));
+            clearedUnsent.entrySet().removeIf(entry -> {
+                Set<String> present = new HashSet<>();
+                JSONArray items = array(snapshot.optJSONObject("transcripts"), entry.getKey());
+                for (int index = 0; index < items.length(); index++) present.add(string(items.optJSONObject(index), "id"));
+                entry.getValue().retainAll(present);
+                return entry.getValue().isEmpty();
+            });
             questionDrafts.entrySet().removeIf(entry -> {
                 JSONObject session = findSession(snapshot, entry.getKey());
                 entry.getValue().entrySet().removeIf(draft -> {
@@ -384,6 +407,12 @@ public final class MainActivity extends Activity {
             if (text.isEmpty()) return;
             drafts.put(scopedKey, text);
             if (drafts.size() > MAX_LOCAL_DRAFTS) drafts.remove(drafts.keySet().iterator().next());
+        }
+
+        // Give a prompt back to its session's draft, after whatever is typed there.
+        void restoreDraft(String key, String text) {
+            String draft = draft(key);
+            saveDraft(key, draft.isEmpty() ? text : draft + (draft.endsWith("\n") ? "" : "\n") + text);
         }
     }
 
@@ -991,11 +1020,19 @@ public final class MainActivity extends Activity {
             modelSlot.addView(modelSettingsBar, new LinearLayout.LayoutParams(WRAP, WRAP));
             controls.addView(modelSlot, new LinearLayout.LayoutParams(0, WRAP, 1));
         }
+        // A prompt sent now joins the running turn; one sent with send waits for it (ADR 0059).
+        sendNow = ui.button("立即发送", false);
+        sendNow.setTextSize(13);
+        sendNow.setBackground(new InsetDrawable(ui.touch(ui.raised, 0, 18), 0, ui.dp(6), 0, ui.dp(6)));
+        ui.pad(sendNow, 12, 0, 12, 0);
+        sendNow.setContentDescription("立即发送，加入正在进行的这一轮");
+        sendNow.setOnClickListener(view -> sendPrompt(true));
+        controls.addView(sendNow, new LinearLayout.LayoutParams(WRAP, ui.dp(48)));
         interrupt = ui.composerAction(OperatorUi.Icon.STOP, "中断", 0, ui.secondary);
         interrupt.setOnClickListener(view -> command("interrupt", displayedKey, epoch(), "", null, ""));
         controls.addView(interrupt, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         send = ui.composerAction(OperatorUi.Icon.SEND, "发送", ui.accent, ui.onAccent);
-        send.setOnClickListener(view -> sendPrompt());
+        send.setOnClickListener(view -> sendPrompt(false));
         controls.addView(send, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         attach = ui.composerAction(OperatorUi.Icon.ADD, "添加图片或文件", ui.raised, ui.text);
         attach.setOnClickListener(view -> openAttachments());
@@ -1167,6 +1204,33 @@ public final class MainActivity extends Activity {
             public TranscriptView.AnswerDraft draft(String sessionKey, String questionKey, int defaultChoice) {
                 return host.questionDrafts.computeIfAbsent(sessionKey, key -> new HashMap<>())
                         .computeIfAbsent(questionKey, key -> new TranscriptView.AnswerDraft(defaultChoice));
+            }
+
+            @Override
+            public boolean canChangeQueued(String key, String epoch, String promptId) {
+                return current() && MainActivity.this.canChangeQueued(key, epoch, promptId);
+            }
+
+            @Override
+            public void changeQueued(String kind, String key, String epoch, String promptId, String text) {
+                if (current()) MainActivity.this.changeQueued(kind, key, epoch, promptId, text);
+            }
+
+            @Override
+            public boolean cleared(String key, String itemId) {
+                Set<String> ids = host.clearedUnsent.get(key);
+                return ids != null && ids.contains(itemId);
+            }
+
+            @Override
+            public void clearUnsent(String key, String epoch, String itemId, String putBack) {
+                if (!current() || !key.equals(displayedKey) || !epoch.equals(epoch())) return;
+                host.clearedUnsent.computeIfAbsent(key, ignored -> new HashSet<>()).add(itemId);
+                if (!putBack.isEmpty()) {
+                    host.restoreDraft(key, putBack);
+                    syncPrompt(key);
+                }
+                render();
             }
         });
         conversationBody.addView(transcript.scroll, 0, new FrameLayout.LayoutParams(MATCH, MATCH));
@@ -2182,16 +2246,17 @@ public final class MainActivity extends Activity {
                     && canControl(findSession(model.snapshot(), work.scope.key)));
     }
 
-    private void sendPrompt() {
+    private void sendPrompt(boolean now) {
         AttachmentScope scope = currentAttachmentScope();
         PromptAttachment file = model.attachments.get(scope);
         String text = prompt.getText().toString();
+        JSONObject session = findSession(model.snapshot(), scope.key);
+        boolean steer = now && steerable(session);
         if (file == null) {
-            command("submit_prompt", scope.key, scope.epoch, "", null, text);
+            command("submit_prompt", scope.key, scope.epoch, "", null, text, null, null, steer);
             return;
         }
-        JSONObject session = findSession(model.snapshot(), scope.key);
-        if (!canControl(session) || !canSubmit(session) || !matchesAttachmentScope(scope)
+        if (!canControl(session) || !matchesAttachmentScope(scope)
                 || !validPrompt(text, true) || pending(scope.key, "submit_prompt", "")
                 || model.attachmentRead != null) return;
         State state = model;
@@ -2217,13 +2282,8 @@ public final class MainActivity extends Activity {
                 if (activity == null) return;
                 if (result == null) activity.showAttachmentStatus(scope, status);
                 else {
-                    JSONObject current = findSession(state.snapshot(), scope.key);
-                    if (canSubmit(current)) {
-                        state.attachmentNotice = "";
-                        activity.command("submit_prompt", scope.key, scope.epoch, "", null, text, file, result);
-                    } else {
-                        activity.showAttachmentStatus(scope, "当前无法发送附件。请在会话可用后重试。");
-                    }
+                    state.attachmentNotice = "";
+                    activity.command("submit_prompt", scope.key, scope.epoch, "", null, text, file, result, steer);
                 }
             });
         });
@@ -2363,29 +2423,41 @@ public final class MainActivity extends Activity {
         if (sending && file != null) status = "正在发送附件…";
         setText(attachmentStatus, status);
         attachmentStatus.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
-        boolean submit = ready && canSubmit(session) && !sending && !selecting;
+        boolean submit = ready && !sending && !selecting;
         String text = prompt.getText().toString();
         boolean hasContent = file != null || hasText(text);
         attach.setVisibility(hasContent ? View.GONE : View.VISIBLE);
         send.setVisibility(hasContent ? View.VISIBLE : View.GONE);
-        ui.enable(send, submit && (file == null || reading == null && supportsAttachment(session))
-                && validPrompt(text, file != null));
+        boolean sendable = submit && (file == null || reading == null && supportsAttachment(session))
+                && validPrompt(text, file != null);
+        ui.enable(send, sendable);
+        // While a turn runs, send queues the prompt and send now joins the turn (ADR 0059).
+        boolean queues = ready && turnRunning(session);
+        String sendLabel = queues ? "排队发送" : "发送";
+        if (!sendLabel.contentEquals(send.getContentDescription())) {
+            send.setContentDescription(sendLabel);
+            send.setTooltipText(sendLabel);
+        }
+        String hint = queues ? "正在工作，消息会排队到这一轮结束" : "输入指令";
+        if (!hint.contentEquals(prompt.getHint())) prompt.setHint(hint);
+        sendNow.setVisibility(hasContent && steerable(session) ? View.VISIBLE : View.GONE);
+        ui.enable(sendNow, sendable);
         interrupt.setVisibility(session != null && capability(session, "interrupt").equals("true")
                 && busy ? View.VISIBLE : View.GONE);
         ui.enable(interrupt, ready && busy && !pending(displayedKey, "interrupt", ""));
     }
 
     private void command(String kind, String key, String epoch, String approvalId, JSONObject answers, String text) {
-        command(kind, key, epoch, approvalId, answers, text, null, null);
+        command(kind, key, epoch, approvalId, answers, text, null, null, false);
     }
 
     private void command(String kind, String key, String epoch, String approvalId, JSONObject answers, String text,
-                         PromptAttachment file, PromptAttachment.Encoded attachment) {
+                         PromptAttachment file, PromptAttachment.Encoded attachment, boolean steer) {
         JSONObject session = findSession(model.snapshot(), key);
         if (!displayedHost.equals(model.hostId()) || !key.equals(displayedKey) || !epoch.equals(epoch()) || !canControl(session)
                 || pending(key, kind, approvalId)) return;
         boolean submit = "submit_prompt".equals(kind);
-        if (submit && (!canSubmit(session) || !validPrompt(text, file != null))) return;
+        if (submit && !validPrompt(text, file != null)) return;
         if (file != null && (!supportsAttachment(session) || model.attachments.get(currentAttachmentScope()) != file)) return;
         if ("interrupt".equals(kind) && (!busy(session) || !capability(session, "interrupt").equals("true"))) return;
         if (!approvalId.isEmpty() && !canRespond(key, epoch, approvalId, "answer".equals(kind))) return;
@@ -2400,6 +2472,7 @@ public final class MainActivity extends Activity {
         if (answers != null) put(body, "answers", answers);
         if (submit) {
             put(body, "text", text);
+            if (steer) put(body, "steer", true);
             if (file == null) {
                 model.host().saveDraft(key, "");
                 syncPrompt(key);
@@ -2417,6 +2490,34 @@ public final class MainActivity extends Activity {
             if (!approvalId.isEmpty() ? approvalId.equals(entry.approvalId) : kind.equals(entry.kind)) return true;
         }
         return false;
+    }
+
+    private boolean canChangeQueued(String key, String epoch, String promptId) {
+        if (!displayedHost.equals(model.hostId()) || !key.equals(displayedKey) || !epoch.equals(epoch())
+                || promptId.isEmpty() || !canControl(findSession(model.snapshot(), key))) return false;
+        for (Pending entry : model.host().pending.values()) {
+            if (key.equals(entry.key) && promptId.equals(entry.promptId)) return false;
+        }
+        return true;
+    }
+
+    // Withdraw a queued prompt, or send it into the running turn (ADR 0059).
+    private void changeQueued(String kind, String key, String epoch, String promptId, String text) {
+        JSONObject session = findSession(model.snapshot(), key);
+        if (!canChangeQueued(key, epoch, promptId)
+                || "steer_prompt".equals(kind) && !"true".equals(capability(session, "steer"))) return;
+        String commandId = UUID.randomUUID().toString();
+        JSONObject body = put(new JSONObject(), "kind", kind);
+        for (String field : new String[]{"agent_id", "session_id", "project_id"}) {
+            put(body, field, string(session, field));
+        }
+        put(body, "command_id", commandId);
+        put(body, "prompt_id", promptId);
+        Pending entry = new Pending(key, kind, "", text, epoch, displayedGeneration, null);
+        entry.promptId = promptId;
+        model.host().pending.put(commandId, entry);
+        model.client.send(body, displayedHost, displayedGeneration);
+        render();
     }
 
     private boolean canRespond(String key, String epoch, String approvalId, boolean question) {
@@ -2453,9 +2554,14 @@ public final class MainActivity extends Activity {
                 && (agent + ID_SEPARATOR + id + ID_SEPARATOR + project).equals(string(session, "key"));
     }
 
-    private static boolean canSubmit(JSONObject session) {
-        String policy = capability(session, "prompt_while_busy");
-        return "steer".equals(policy) || "queue".equals(policy) || "reject".equals(policy) && !busy(session);
+    private static boolean turnRunning(JSONObject session) {
+        String activity = string(session, "activity");
+        return "working".equals(activity) || "waiting_approval".equals(activity) || "waiting_input".equals(activity);
+    }
+
+    // Only a running turn can take a prompt now; any other prompt waits for it.
+    private boolean steerable(JSONObject session) {
+        return canControl(session) && turnRunning(session) && "true".equals(capability(session, "steer"));
     }
 
     static boolean busy(JSONObject session) {

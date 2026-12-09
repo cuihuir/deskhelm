@@ -72,8 +72,10 @@ Bridge 在内存里暂存近期活动。可恢复的完整对话由厂商保存�
 | Agent | 在 Android 或 Web 上可以做什么 |
 | --- | --- |
 | **Codex（Alpha）** | 发消息、看 diff、回答受支持的批准请求和提问。会话支持时，还可以传文件或照片，以及切换模型和推理强度。 |
-| **Claude Code** | 在前台会话空闲时发文字，对受支持的权限请求批准一次，也可以中断正在进行的一轮。空闲时还能切换模型和推理强度；与终端里的 `/model`、`/effort` 一样，Claude 会把选择保存为新会话的默认设置。斜杠命令、附件和交互提问在原生终端操作。 |
+| **Claude Code** | 发文字，对受支持的权限请求批准一次，也可以中断正在进行的一轮。空闲时还能切换模型和推理强度；与终端里的 `/model`、`/effort` 一样，Claude 会把选择保存为新会话的默认设置。斜杠命令、附件和交互提问在原生终端操作。 |
 | **Grok CLI（实验性）** | 通过 `deskhelm agent grok` 使用 ACP 适配器。同一会话的原生恢复仍待验证。 |
+
+Agent 工作时发出的消息会排队，等这一轮结束后发送。Codex 和 Claude Code 还可以点“立即发送”，把消息加入正在进行的这一轮；Claude Code 会在下一步工具执行完后读到。排队中的消息可以撤回，撤回后文字回到输入框。[排队消息的工作方式](docs/decisions/0059-queued-prompts-and-send-now.md)
 
 独立启动的终端可能出现在默认折叠的「仅查看的会话」中。若要接手其中的 Claude 会话，可从列表复制交接命令，退出原进程后在原项目目录执行。[已验证的操作](docs/architecture/mobile-native-sessions.md) · [Claude 手动交接](docs/decisions/0056-claude-native-session-handoff.md)
 

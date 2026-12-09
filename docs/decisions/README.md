@@ -191,3 +191,7 @@ session-scoped mod.
 [0058 · Claude operator settings and interrupt](0058-claude-operator-settings-and-interrupt.md)
 lets Web and Android switch that terminal's model and effort and interrupt its
 turn, with the choice saved as Claude saves its own.
+
+[0059 · Queued prompts and send now](0059-queued-prompts-and-send-now.md)
+queues a prompt sent during a turn in the Bridge until the turn ends, and lets
+the operator send it into the running turn or withdraw it.

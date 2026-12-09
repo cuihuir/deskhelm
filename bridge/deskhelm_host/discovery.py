@@ -10,7 +10,7 @@ from uuid import UUID
 
 from deskhelm_protocol import (
     ApprovalOverflow, ApprovalSupport, CapabilityMatrix, EffectOutcome, InputSupport,
-    PromptWhileBusy, RuntimeIdentity, SessionKey,
+    RuntimeIdentity, SessionKey,
 )
 
 from .driver import SessionState
@@ -23,7 +23,7 @@ MAX_OBSERVED = 12
 
 class Presence:
     capabilities = CapabilityMatrix(
-        version=1, prompt_while_busy=PromptWhileBusy.REJECT, interrupt=False,
+        version=1, steer=False, interrupt=False,
         approvals=ApprovalSupport.NONE, approval_overflow=ApprovalOverflow.NATIVE_UI,
         user_input=InputSupport.NONE, resume=False, presence_only=True,
     )

@@ -23,7 +23,7 @@ from deskhelm_host.driver import SessionState
 from deskhelm_host.link import BridgeLink
 from deskhelm_protocol import (
     ApprovalOverflow, ApprovalSupport, CapabilityMatrix, EffectKind, EffectOutcome, FactKind,
-    Failure, InputSupport, OpenRequest, PromptWhileBusy, RequestKind, RuntimeIdentity, SessionKey,
+    Failure, InputSupport, OpenRequest, RequestKind, RuntimeIdentity, SessionKey,
 )
 from deskhelm_protocol.model import MAX_DETAIL_CHARS, MAX_TEXT_CHARS, identity_field
 from deskhelm_protocol.paths import runtime_directory
@@ -44,7 +44,7 @@ _MAX_RUNNING_TOOLS = 64
 _MAX_STARTUP_FACTS = 32
 _MAX_CATALOG_MODELS = 40
 _NATIVE_COMMAND = re.compile(r"^[\s\ufeff]*/")
-_CONTROLS = frozenset({"model", "effort", "interrupt"})
+_CONTROLS = frozenset({"model", "effort", "interrupt", "steer"})
 # The levels Claude Code 2.1.312 takes from /effort; `auto` returns to the model's own.
 _EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _CLAUDE_MODEL = re.compile(r"claude-([a-z]+)-(\d+)-(\d+)")
@@ -72,6 +72,15 @@ class _Control:
 
 
 @dataclass(slots=True)
+class _Steer:
+    """A prompt the mod holds for the running turn's next tool batch, or for after it."""
+
+    command_id: str
+    text: str
+    published: bool = False
+
+
+@dataclass(slots=True)
 class _Permission:
     request: OpenRequest
     deadline: float
@@ -84,7 +93,7 @@ class _Permission:
 def _capabilities(approvals: bool = False, controls: frozenset[str] = frozenset()) -> CapabilityMatrix:
     configure = controls & {"model", "effort"}
     return CapabilityMatrix(
-        version=1, prompt_while_busy=PromptWhileBusy.REJECT, interrupt="interrupt" in controls,
+        version=1, steer="steer" in controls, interrupt="interrupt" in controls,
         approvals=ApprovalSupport.ANSWERABLE if approvals else ApprovalSupport.NONE,
         approval_overflow=ApprovalOverflow.NATIVE_UI, user_input=InputSupport.NATIVE_UI, resume=False,
         configure=configure, catalog=frozenset({"models"}) if configure else frozenset(),
@@ -172,6 +181,7 @@ class LiveClaude:
         self._turn: str | None = None
         self._submit: _Submit | None = None
         self._control: _Control | None = None
+        self._steer: _Steer | None = None
         # The last catalog published for this selection and the model ids it offers.
         self._catalog: dict[str, Any] | None = None
         self._model_ids: frozenset[str] = frozenset()
@@ -221,6 +231,9 @@ class LiveClaude:
         return True
 
     def _retire(self) -> None:
+        if self._steer is not None and self._key is not None and not self._steer.published:
+            self._message("system", f"DeskHelm could not hand this message to Claude: {self._steer.text}")
+        self._steer = None
         self._key = None
         self._native_id = None
         self._turn = None
@@ -356,13 +369,21 @@ class LiveClaude:
                 self._changed.notify_all()
                 return EffectOutcome.UNDELIVERED
             if kind is EffectKind.SUBMIT:
-                if self._turn or self._submit or self._permissions:
-                    return EffectOutcome.UNDELIVERED
                 text = payload["text"]
                 if ("attachment" in payload or _NATIVE_COMMAND.match(text)
                         or any((ord(character) < 32 and character not in "\t\n\r") or character == "\x7f"
                                for character in text)):
                     return EffectOutcome.UNSUPPORTED
+                if payload.get("steer") and self._turn and self.capabilities.steer:
+                    # The mod adds the text after the running turn's next tool
+                    # batch, or sends it once the turn ends (ADR 0059).
+                    if self._control is not None or self._steer is not None:
+                        return EffectOutcome.UNDELIVERED
+                    return self._queue_control(
+                        payload["command_id"], {"kind": "steer", "text": text, "turn_id": self._turn}, now,
+                    )
+                if self._turn or self._submit or self._permissions or self._steer is not None:
+                    return EffectOutcome.UNDELIVERED
                 result: Future[EffectOutcome] = Future()
                 self._submit = _Submit(payload["command_id"], text, result, now + _OFFER_SECONDS)
                 self._changed.notify_all()
@@ -442,6 +463,10 @@ class LiveClaude:
             elif submit is not None and submit.offered and not submit.published and submit.command_id == command_id:
                 self._message("user", _text(message["text"]), submit.command_id)
                 submit.published = True
+            elif self._steer is not None and not self._steer.published and self._steer.command_id == command_id:
+                # A held prompt goes in as its own turn after the last one ended.
+                self._message("user", _text(message["text"]), command_id)
+                self._steer.published = True
         elif event == "turn_start":
             turn = identity_field(message.get("turn_id"), "turn id")
             if self._turn is None:
@@ -450,6 +475,9 @@ class LiveClaude:
                 meta = {"turn_ref": turn}
                 if self._submit is not None and self._submit.command_id == message.get("command_id"):
                     meta["command_id"] = self._submit.command_id
+                elif self._steer is not None and self._steer.command_id == message.get("command_id"):
+                    meta["command_id"] = self._steer.command_id
+                    self._steer = None
                 self._emit(FactKind.TURN_STARTED, meta)
         elif event == "turn_complete":
             self._turn_complete(message)
@@ -464,6 +492,19 @@ class LiveClaude:
             self._tool_end(message)
         elif event == "catalog":
             self._set_catalog(message)
+        elif event == "steered":
+            steer = self._steer
+            if steer is not None and steer.command_id == message.get("id"):
+                self._steer = None
+                self._changed.notify_all()
+                if not steer.published:
+                    self._message("user", steer.text, steer.command_id)
+        elif event == "steer_dropped":
+            steer = self._steer
+            if steer is not None and steer.command_id == message.get("id"):
+                self._steer = None
+                self._changed.notify_all()
+                self._message("system", f"DeskHelm could not hand this message to Claude: {steer.text}")
         elif event == "permission_end":
             reason = message["reason"]
             if reason not in {"native", "cancelled"}:
@@ -553,7 +594,7 @@ class LiveClaude:
         now = time.monotonic()
         if control is None or control.offered or now >= control.deadline or self._writer_conflict.detected:
             return None
-        if control.command["kind"] == "interrupt":
+        if control.command["kind"] in ("interrupt", "steer"):
             if self._turn != control.command["turn_id"]:
                 return None
         elif busy or self._turn or self._permissions:
@@ -598,7 +639,8 @@ class LiveClaude:
         offer = self._offer_control(busy, connection)
         if offer is not None:
             return offer
-        if busy or self._turn or self._permissions or self._poll_waiter is not None or self._control is not None:
+        if (busy or self._turn or self._permissions or self._poll_waiter is not None or self._control is not None
+                or self._steer is not None):
             return 200, {}
         key = self._key
         if wait and self._submit is None:
@@ -639,6 +681,8 @@ class LiveClaude:
         control = self._control
         if control is not None and control.offered and control.command_id == message.get("id"):
             self._control = None
+            if status == "accepted" and control.command["kind"] == "steer":
+                self._steer = _Steer(control.command_id, control.command["text"])
             self._changed.notify_all()
             _settle(control.result, status)
             return

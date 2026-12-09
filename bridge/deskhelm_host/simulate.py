@@ -25,7 +25,6 @@ from deskhelm_protocol import (
     FactKind,
     InputSupport,
     OpenRequest,
-    PromptWhileBusy,
     RequestKind,
     RuntimeIdentity,
     SessionKey,
@@ -50,7 +49,7 @@ class DemoSession:
     runtime = RuntimeIdentity("deskhelm-simulate", "0.5.0", "simulate", "1")
     capabilities = CapabilityMatrix(
         version=1,
-        prompt_while_busy=PromptWhileBusy.REJECT,
+        steer=True,
         interrupt=True,
         approvals=ApprovalSupport.ANSWERABLE,
         approval_overflow=ApprovalOverflow.DECLINE,
@@ -83,7 +82,13 @@ class DemoSession:
                 return EffectOutcome.UNDELIVERED
             if kind is EffectKind.SUBMIT:
                 if self._turn is not None:
-                    return EffectOutcome.UNSUPPORTED
+                    if not payload.get("steer"):
+                        # The Bridge keeps the prompt queued until this turn ends (ADR 0059).
+                        return EffectOutcome.UNDELIVERED
+                    # A steering prompt joins the running turn.
+                    self._emit(FactKind.MESSAGE, {"message_ref": payload["command_id"], "role": "user", "phase": "complete",
+                                                  "command_id": payload["command_id"]}, {"text": payload["text"]})
+                    return EffectOutcome.ACCEPTED
                 self._turn = payload["command_id"]
                 self._turns += 1
                 self._interrupt.clear()

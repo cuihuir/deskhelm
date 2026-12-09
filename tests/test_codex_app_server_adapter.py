@@ -1378,7 +1378,7 @@ class CodexAppServerAdapterTests(unittest.TestCase):
         self.assertEqual(turn_start["params"]["effort"], "medium")
         self._wait_for(lambda: self.transport.incoming.empty())
         time.sleep(0.05)
-        steered = self._prompt("keep the current turn", "catalog-steer")
+        steered = self._prompt("keep the current turn", "catalog-steer", steer=True)
         self.router.route(steered, now_ms=steered.issued_at)
         self._wait_for(
             lambda: bool(
@@ -1426,11 +1426,24 @@ class CodexAppServerAdapterTests(unittest.TestCase):
         self.assertNotIn("model", cleared_start["params"])
         self.assertNotIn("effort", cleared_start["params"])
 
+    def test_a_prompt_that_does_not_steer_waits_for_the_running_turn(self) -> None:
+        self._start_remembered_turn("first prompt", "busy-first")
+        self._drain_events()
+        again = self._prompt("next prompt", "busy-next")
+        result = self.router.route(again, now_ms=again.issued_at)
+        time.sleep(0.05)
+
+        # Nothing reached Codex, so the Bridge keeps the prompt queued (ADR 0059).
+        self.assertEqual(result.code, ControlResultCode.HANDLER_UNAVAILABLE)
+        self.assertEqual(
+            len(self.transport.messages(lambda message: message.get("method") in ("turn/start", "turn/steer"))), 1
+        )
+
     def test_steer_with_no_active_turn_starts_one_new_turn(self) -> None:
         self._start_remembered_turn("first prompt", "idle-first")
         self.transport.steer_error = "no active turn to steer"
         self._drain_events()
-        again = self._prompt("next prompt", "idle-next")
+        again = self._prompt("next prompt", "idle-next", steer=True)
         self.router.route(again, now_ms=again.issued_at)
         self._wait_for(
             lambda: len(
@@ -1473,7 +1486,7 @@ class CodexAppServerAdapterTests(unittest.TestCase):
                 lambda message: message.get("method") == "turn/start"
             )
         )
-        again = self._prompt("next prompt", "review-next")
+        again = self._prompt("next prompt", "review-next", steer=True)
         self.router.route(again, now_ms=again.issued_at)
         failed = self._wait_for_task_failure()
         self.assertEqual(failed.payload.error_code, "codex_control_failed")
@@ -1607,7 +1620,7 @@ class CodexAppServerAdapterTests(unittest.TestCase):
         self._start_remembered_turn("first prompt", "idle-once")
         self._drain_events()
         self.transport.steer_error = "no active turn to steer"
-        again = self._prompt("next prompt", "idle-once-next")
+        again = self._prompt("next prompt", "idle-once-next", steer=True)
         self.router.route(again, now_ms=again.issued_at)
         self._wait_for(
             lambda: len(
@@ -1706,7 +1719,7 @@ class CodexAppServerAdapterTests(unittest.TestCase):
             if event.kind is InteractionKind.TASK_FAILED:
                 found.append(event)
 
-    def _prompt(self, text: str, suffix: str) -> ControlCommand:
+    def _prompt(self, text: str, suffix: str, *, steer: bool = False) -> ControlCommand:
         now_ms = int(time.time() * 1000)
         return ControlCommand(
             command_id=f"command-{suffix}",
@@ -1718,7 +1731,7 @@ class CodexAppServerAdapterTests(unittest.TestCase):
             issued_at=now_ms,
             expires_at=now_ms + 10_000,
             idempotency_key=f"idempotency-{suffix}",
-            payload=SubmitPromptPayload(text),
+            payload=SubmitPromptPayload(text, steer=steer),
         )
 
     def _replace_adapter(

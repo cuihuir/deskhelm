@@ -240,7 +240,7 @@ class Fact:
 @dataclass(frozen=True)
 class CapabilityMatrix:
     version: int
-    prompt_while_busy: Literal["steer", "queue", "reject"]
+    steer: bool                                  # 能把 prompt 加入正在运行的这一轮；其余 prompt 在 Bridge 排队（ADR 0059）
     interrupt: bool
     approvals: Literal["answerable", "notify_only", "none"]
     approval_overflow: Literal["decline", "native_ui"]

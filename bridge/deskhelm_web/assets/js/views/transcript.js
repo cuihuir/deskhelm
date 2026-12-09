@@ -4,7 +4,9 @@
 
 import { copyText, h, icon, nearBottom } from "../dom.js";
 import { diffBlock, looksLikeDiff, renderMarkdown } from "../markdown.js";
-import { countdown, historyHint, outcomeText, presenceOnly, resolutionText, toolIcon, toolStatusText, toolWord } from "../text.js";
+import {
+  countdown, historyHint, outcomeText, presenceOnly, queueText, resolutionText, toolIcon, toolStatusText, toolWord,
+} from "../text.js";
 
 const STREAM_RENDER_MS = 50;
 const MAX_STREAM_RENDER_MS = 1000;
@@ -31,6 +33,8 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   // other activity never takes a half-typed answer away.
   const drafts = new Map();
   const cardStates = new Map();
+  // Session key -> ids of unsent queued prompts the user cleared from view.
+  const dismissed = new Map();
   let key = null;
   let epoch = store.state.epoch;
   let timer = 0;
@@ -50,6 +54,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       positions.clear();
       expanded.clear();
       drafts.clear();
+      dismissed.clear();
     } else if (store.state.sessions.has(key)) {
       positions.set(key, nearBottom(scroller) ? null : scroller.scrollTop);
     }
@@ -89,6 +94,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       if (item.type === "approval") return approval(item);
       if (item.type === "input") return input(item);
       if (item.type === "turn") return turn(item);
+      // A queued prompt is drawn by the composer, in the tail, until it leaves the queue.
       return h("div", { hidden: true });
     } catch (error) {
       // One item that cannot be drawn must not take the transcript with it.
@@ -398,11 +404,18 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       if (session.attention && !session.approvals.some((ticket) => ticket.kind === "approval")) nodesInTail.push(attention());
     }
     for (const prompt of store.state.pending.get(key) || []) nodesInTail.push(pending(prompt));
-    const items = [...transcript.values()];
+    const items = [...transcript.values()].filter((item) => item.type !== "queued");
     const last = items[items.length - 1];
     const streaming = last && last.type === "message" && last.streaming;
     if (session && session.lifecycle === "active" && BUSY.has(session.activity) && !streaming) {
       nodesInTail.push(h("div", { class: "working" }, dots(), session.activity === "starting" ? "正在启动" : "工作中"));
+    }
+    if (session) {
+      // Prompts waiting for this turn to end sit by the composer, oldest first.
+      const cleared = dismissed.get(key) || new Set();
+      for (const item of transcript.values()) {
+        if (item.type === "queued" && !cleared.has(item.id)) nodesInTail.push(queued(session, item));
+      }
     }
     if (session && !items.length && !nodesInTail.length) {
       nodesInTail.push(h(
@@ -415,9 +428,35 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     tail.replaceChildren(...nodesInTail);
   }
 
+  // A queued prompt can be sent into the running turn or withdrawn while it
+  // waits; one that was not sent can go back to the composer (ADR 0059).
+  function queued(session, item) {
+    const target = key;
+    const failed = item.status === "failed";
+    const usable = store.canControl(session) && !store.state.acting.has(item.command_id);
+    const button = (text, click, disabled) => h("button", { class: "link-button", type: "button", text, disabled, on: { click } });
+    const note = h("p", { class: "msg-state", text: `${item.attachment ? "带附件 · " : ""}${queueText(item)}` });
+    if (failed) {
+      const clear = () => {
+        if (!dismissed.has(target)) dismissed.set(target, new Set());
+        dismissed.get(target).add(item.id);
+        follow(renderTail);
+      };
+      if (item.text) note.append(button("放回输入框", () => { actions.putBack(target, item.text); clear(); }, false));
+      note.append(button("移除", clear, false));
+    } else {
+      if (session.capabilities.steer === true) note.append(button("立即发送", () => actions.steerQueued(session, item), !usable));
+      note.append(button("撤回", () => actions.withdraw(session, item), !usable));
+    }
+    return h("div", { class: `msg user ${failed ? "is-failed" : "is-queued"}` },
+      h("div", { class: "bubble", text: item.text || "附件" }), note);
+  }
+
   function pending(prompt) {
     const target = key;
-    const words = { sending: "发送中", sent: "已发送", unknown: "结果未知，请查看 Agent", failed: prompt.reason || "未送达" };
+    const words = {
+      sending: "发送中", sent: "已发送", queued: "已排队", unknown: "结果未知，请查看 Agent", failed: prompt.reason || "未送达",
+    };
     const note = h("p", { class: "msg-state", text: words[prompt.status] || "" });
     if (prompt.status === "failed" || prompt.status === "unknown") {
       note.append(h("button", {
@@ -476,10 +515,12 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   function pruneViews() {
     const sessions = store.state.sessions;
     for (const sessionKey of positions.keys()) if (!sessions.has(sessionKey)) positions.delete(sessionKey);
-    for (const [sessionKey, ids] of expanded) {
-      const items = store.items(sessionKey);
-      for (const id of ids) if (!items.has(id)) ids.delete(id);
-      if (!ids.size) expanded.delete(sessionKey);
+    for (const views of [expanded, dismissed]) {
+      for (const [sessionKey, ids] of views) {
+        const items = store.items(sessionKey);
+        for (const id of ids) if (!items.has(id)) ids.delete(id);
+        if (!ids.size) views.delete(sessionKey);
+      }
     }
     const openInputs = new Set();
     for (const session of sessions.values()) {
@@ -495,10 +536,12 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   store.on("selection", renderAll);
   store.on("patch", ({ key: changed, op, id }) => {
     if (op === "remove") {
-      const ids = expanded.get(changed);
-      if (ids) {
-        ids.delete(id);
-        if (!ids.size) expanded.delete(changed);
+      for (const views of [expanded, dismissed]) {
+        const ids = views.get(changed);
+        if (ids) {
+          ids.delete(id);
+          if (!ids.size) views.delete(changed);
+        }
       }
     }
     if (changed !== key || presenceOnly(store.selected())) return;
@@ -524,6 +567,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     if (arrived && item.type === "approval") actions.announce("有新的批准请求");
     else if (arrived && item.type === "input") actions.announce("Agent 在提问");
     else if (arrived && item.type === "turn") actions.announce(outcomeText(item));
+    else if (op === "upsert" && item && item.type === "queued" && item.status === "failed") actions.announce(queueText(item));
   });
   const refreshApprovals = () => {
     if (presenceOnly(store.selected())) return;
@@ -554,5 +598,6 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   store.on("pending", (changed) => {
     if (changed === key) follow(renderTail);
   });
+  store.on("acting", () => follow(renderTail));
   renderAll();
 }

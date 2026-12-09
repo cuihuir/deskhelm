@@ -20,6 +20,10 @@ RESULT_TEXT = {
     "approval_already_decided": "这条批准已经处理过",
     "undelivered": "Agent 当前无法接收这个操作",
     "dispatch_failed": "操作可能没有完成，请查看 Agent",
+    "queued": "已排队，这一轮结束后发送",
+    "withdrawn": "已撤回",
+    "queue_full": "排队的消息已满，请等这一轮结束",
+    "prompt_not_queued": "这条消息已经发出，或不在队列里",
     # Codes the client itself reports.
     "bridge_unavailable": "Bridge 暂时不可用",
     "connection_lost": "与 Bridge 的连接中断，结果未知",
@@ -31,6 +35,14 @@ RESULT_TEXT = {
     "attachment_unavailable": "电脑无法暂存这个附件",
     "upload_busy": "电脑正在接收其他附件，请稍后再试",
     "upload_timeout": "附件上传超时，请检查连接",
+}
+
+# A queued prompt's state; the other keys word why one was not sent.
+QUEUE_TEXT = {
+    "queued": "排队中 · 这一轮结束后发送",
+    "undelivered": "没有发出：Agent 一直无法接收",
+    "unsupported": "没有发出：Agent 不支持",
+    "unknown": "发送结果未知，请查看 Agent",
 }
 
 ACTIVITY_TEXT = {

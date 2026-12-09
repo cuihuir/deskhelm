@@ -89,6 +89,9 @@ Observed with Codex CLI 0.166.0:
 - A steer that fails because no turn is active starts one turn with the same
   prompt (ADR 0041). Any other rejected steer becomes a system notice and does
   not end the turn.
+- Only a prompt sent with `steer` uses `turn/steer`. Any other prompt only
+  starts a turn: while one runs or is being submitted, it is undelivered and
+  waits in the Bridge's queue until the turn ends (ADR 0059).
 
 ## Approvals
 

@@ -14,7 +14,7 @@ from deskhelm_protocol import FrameDecoder, encode_frame
 
 CAPS = {
     "version": 1,
-    "prompt_while_busy": "queue",
+    "steer": True,
     "interrupt": True,
     "approvals": "answerable",
     "approval_overflow": "decline",

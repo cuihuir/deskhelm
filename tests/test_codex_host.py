@@ -325,8 +325,9 @@ class CodexNativeChannelBindingTests(unittest.TestCase):
         }})
         return self.bindings[-1] if self.bindings else None
 
-    def _submit(self, key, command_id):
-        return self.driver.perform_bound(key, EffectKind.SUBMIT, {"command_id": command_id, "text": "hello"})
+    def _submit(self, key, command_id, steer=False):
+        payload = {"command_id": command_id, "text": "hello", **({"steer": True} if steer else {})}
+        return self.driver.perform_bound(key, EffectKind.SUBMIT, payload)
 
     def test_native_selection_is_passive_and_rejects_previous_lease(self):
         self.callbacks.flush(self.sender)
@@ -391,7 +392,7 @@ class CodexNativeChannelBindingTests(unittest.TestCase):
         self.callbacks.receive({"method": "turn/started", "params": {
             "threadId": "a", "turn": {"id": "existing"},
         }})
-        pending = self._submit(key, "steer")
+        pending = self._submit(key, "steer", steer=True)
         self.callbacks.flush(self.sender)
         self.assertIs(pending.result(), EffectOutcome.ACCEPTED)
         self.assertEqual(self.sent[0]["method"], "turn/steer")
@@ -615,7 +616,7 @@ class CodexBindingTests(unittest.TestCase):
             results.put(command(client, kind, first, payload, command_id=command_id, client_id=command_id))
 
         for kind, payload, command_id in (
-            ("submit_prompt", {"text": "queued A"}, "queued-prompt"),
+            ("submit_prompt", {"text": "queued A", "steer": True}, "queued-prompt"),
             ("approve", {"approval_id": ticket["approval_id"]}, "queued-approval"),
         ):
             client_id = command_id
@@ -631,7 +632,8 @@ class CodexBindingTests(unittest.TestCase):
         self.proxy.resume("thread-b")
         self.assertTrue(approval_receipt.cancelled())
         self.app.release.set()
-        self.assertEqual({results.get(timeout=3)["code"] for _ in range(2)}, {"undelivered"})
+        # The refused prompt waits in the Bridge's queue, which leaves with the old session.
+        self.assertEqual(sorted(results.get(timeout=3)["code"] for _ in range(2)), ["queued", "undelivered"])
         self.assertFalse(any(message.get("method") in {"turn/start", "turn/steer"}
                              for message in self.app.outgoing.queue))
 
@@ -689,7 +691,7 @@ class CodexBindingTests(unittest.TestCase):
         self.assertEqual(len(view["approvals"]), 1)
         self.assertTrue(self.link.opened.wait(3))
         self.assertEqual(self.link.connected_session(), second)
-        response = command(restarted_peer, "submit_prompt", second, {"text": "sent to B"}, command_id="sent-b")
+        response = command(restarted_peer, "submit_prompt", second, {"text": "sent to B", "steer": True}, command_id="sent-b")
         self.assertEqual(response["code"], "dispatched")
         next_turn = app_b.request("turn/start")
         self.assertEqual(next_turn["params"]["threadId"], "thread-b")

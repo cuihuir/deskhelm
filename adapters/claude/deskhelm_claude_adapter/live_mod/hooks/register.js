@@ -81,7 +81,7 @@ function knownEffort(scope) {
 }
 
 async function controls($, pinned) {
-  const names = ["interrupt"];
+  const names = ["interrupt", "steer"];
   try {
     const [row, commands] = await Promise.all([modelRow($), $.command.list()]);
     if (row && !row.isLocked) names.push("model");
@@ -132,8 +132,12 @@ async function poll($) {
     if (!current && !pickingSession) await select($, id);
     const scope = current;
     if (!scope?.ready) return;
+    if (scope.steerAfterTurn && !scope.turn && !scope.submitting && !scope.configuring && !pickingSession) {
+      void submitHeld($, scope);
+    }
     const response = await post($, "/poll", scope, {
-      busy: Boolean(pickingSession || scope.turn || scope.submitting || scope.configuring || scope.tools.size),
+      busy: Boolean(pickingSession || scope.turn || scope.submitting || scope.configuring || scope.tools.size
+        || scope.steer || scope.steerAfterTurn),
       wait: true,
     });
     if (response === staleScope && current === scope) {
@@ -149,6 +153,7 @@ async function poll($) {
     if (response?.command?.kind === "prompt") void submit($, scope, response.command);
     else if (response?.command?.kind === "configure") void configure($, scope, response.command);
     else if (response?.command?.kind === "interrupt") void interrupt($, scope, response.command);
+    else if (response?.command?.kind === "steer") void steer($, scope, response.command);
   } catch {
     // The native terminal remains available when the mod API is unavailable.
   } finally {
@@ -177,7 +182,8 @@ async function submit($, scope, command) {
   let status = "undelivered";
   try {
     if (current === scope && scope.ready && !pickingSession && !scope.turn && !scope.submitting && !scope.configuring
-        && !scope.tools.size && typeof text === "string" && text.trim() && !text.trimStart().startsWith("/")
+        && !scope.tools.size && !scope.steer && !scope.steerAfterTurn
+        && typeof text === "string" && text.trim() && !text.trimStart().startsWith("/")
         && await $.session.id() === scope.id && current === scope && !pickingSession && !scope.turn) {
       scope.submitting = { id };
       status = "unknown";
@@ -247,6 +253,39 @@ async function interrupt($, scope, command) {
   } finally {
     await eventTail;
     await post($, "/result", scope, { id, status });
+  }
+}
+
+// Hold a prompt sent now. It joins the running turn after its next tool batch,
+// or goes in as a prompt once the turn ends (ADR 0059).
+async function steer($, scope, command) {
+  const { id, text } = command;
+  if (typeof id !== "string") return;
+  let status = "undelivered";
+  if (current === scope && scope.ready && scope.turn && scope.turn === command.turn_id && !scope.steer
+      && !scope.steerAfterTurn && typeof text === "string" && text.trim()) {
+    scope.steer = { id, text };
+    status = "accepted";
+  }
+  await eventTail;
+  await post($, "/result", scope, { id, status });
+}
+
+async function submitHeld($, scope) {
+  const held = scope.steerAfterTurn;
+  scope.steerAfterTurn = undefined;
+  scope.submitting = { id: held.id };
+  let entered = false;
+  try {
+    if (await $.session.id() === scope.id && current === scope) {
+      const submitted = await $.prompt.submit({ text: held.text, asUser: true });
+      entered = !submitted?.drop && typeof submitted?.text === "string";
+    }
+  } catch {
+    // The terminal stays usable; the host reports that the message did not go in.
+  } finally {
+    if (scope.submitting?.id === held.id) scope.submitting = undefined;
+    if (!entered) void event($, scope, "steer_dropped", { id: held.id });
   }
 }
 
@@ -398,6 +437,29 @@ export function register(on) {
     return stored;
   }).catch(($, e, next) => next(e));
 
+  // A prompt sent now joins the running turn as a user row after the tool
+  // results, where Claude puts a message typed mid-turn (ADR 0059).
+  on("classic.PostToolBatch", async ($, e, next) => {
+    const scope = current;
+    const held = scope?.steer;
+    if (held && scope.ready && scope.turn && !e.agent_id && e.session_id === scope.id) {
+      scope.steer = undefined;
+      try {
+        const stored = await $.session.append({ message: { type: "user", content: [{ type: "text", text: held.text }] } });
+        if (stored?.deny) {
+          scope.steer = held;
+        } else {
+          void event($, scope, "steered", { id: held.id });
+          // Claude shows the row to the model only; the terminal says where the reply's cue came from.
+          Promise.resolve($.ui.toast(`DeskHelm 已插入：${held.text.slice(0, 120)}`, { timeoutMs: 8000 })).catch(() => {});
+        }
+      } catch {
+        scope.steer = held;
+      }
+    }
+    return next(e);
+  }).catch(($, e, next) => next(e));
+
   // A switch from the terminal, the /config menu, a fallback or a resume.
   on("classic.PostModelSwitch", ($, e, next) => {
     const scope = current;
@@ -440,6 +502,11 @@ export function register(on) {
       for (const tool of scope.tools.values()) permissionEnded($, scope, tool, "cancelled");
       scope.tools.clear();
       scope.turn = undefined;
+      if (scope.steer) {
+        // No tool batch came after it; it goes in as a prompt once the turn ends.
+        scope.steerAfterTurn = scope.steer;
+        scope.steer = undefined;
+      }
       if (scope.rebindAfterTurn) {
         current = undefined;
       } else {

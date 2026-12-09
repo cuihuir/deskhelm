@@ -211,6 +211,16 @@ Hardware transport decisions remain open.
   vendor, and that approval stays pending. No receipt before the deadline is
   `dispatch_failed`. Approvals and rejections are never retried
   automatically.
+- A prompt sent while its session cannot start a turn waits in the Bridge's
+  bounded per-session queue (eight, in memory only) and is answered `queued`.
+  The Bridge sends the oldest under its own command id once a turn can start,
+  one at a time. `undelivered` puts a prompt back with bounded backoff; a
+  prompt that may have reached the vendor is never sent again, and a host
+  that leaves ends its waiting prompts as `undelivered`. The `steer`
+  capability and `submit_prompt` flag send a prompt into the running turn;
+  `steer_prompt` and `withdraw_prompt` name a waiting prompt's command id and
+  come only from the operator tier. `prompt_queued` and `prompt_unqueued` are
+  operator content; the console carries only the `queued` count (ADR 0059).
 - Focus changes only through an explicit `focus` command on an active session
   and clears when that session disconnects or ends. Nothing focuses
   implicitly, and a reopened session is not focused again.
@@ -319,6 +329,8 @@ Hardware transport decisions remain open.
   makes the adapter attach to that thread before later prompts are routed.
 - A steer rejected because no turn is active sends one `turn/start` with the
   same prompt (ADR 0041); any other rejected steer becomes a system notice.
+  A prompt without `steer` only starts a turn and is `undelivered` while one
+  runs or is being submitted, so the Bridge keeps it queued (ADR 0059).
   Keep token deltas opted out.
 - One host per directory: a second is refused, stale directory sockets are
   removed, and the sockets stay directory-scoped (`codex-<digest>-app.sock`,
@@ -355,7 +367,11 @@ Hardware transport decisions remain open.
   echo by origin. Publish each stored main-loop text block, tool use and tool
   result while the turn runs. Skip thinking, subagent rows and engine
   stand-ins, and mark a tool declined only after a DeskHelm refusal. Offer
-  model, effort and interrupt as the mod declares them. Apply a model or
+  model, effort, interrupt and steer as the mod declares them. The mod holds
+  one prompt sent now, appends it as a user row with `$.session.append` after
+  the next main-loop tool batch and names it in a toast, or submits it once
+  the turn ends; any other prompt waits in the Bridge's queue
+  ([ADR 0059](docs/decisions/0059-queued-prompts-and-send-now.md)). Apply a model or
   effort change only to an idle session, through the `/config` model row and
   `/effort`, which Claude also saves for new sessions; surfaces say so from
   the catalog's `settings_scope`. `CLAUDE_CODE_EFFORT_LEVEL` removes the
@@ -417,6 +433,10 @@ Hardware transport decisions remain open.
   page receives with each snapshot. Surfaces decide approvals by Bridge
   approval id from the console, so a reconnecting surface still sees pending
   approvals, including one its transcript does not hold.
+- Surfaces send while a turn runs: send queues the prompt, and send now joins
+  the running turn where the session declares `steer`. Waiting prompts sit by
+  the composer with send now and withdraw; a withdrawn prompt, or one that
+  was not sent, goes back to the composer (ADR 0059).
 - The web page (ADR 0036, ADR 0044) is a replaceable client: one process
   holds one operator connection and fans it out to browsers. A page opened
   later gets the Bridge's bounded recent window and pending approvals, which

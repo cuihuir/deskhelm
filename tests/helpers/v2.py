@@ -19,7 +19,6 @@ from deskhelm_protocol import (
     FrameDecoder,
     InputSupport,
     OpenRequest,
-    PromptWhileBusy,
     RuntimeIdentity,
     SessionKey,
     encode_frame,
@@ -111,7 +110,7 @@ class FakeDriver:
     runtime = RuntimeIdentity("deskhelm-fake", "1", "fake", "1")
     capabilities = CapabilityMatrix(
         version=1,
-        prompt_while_busy=PromptWhileBusy.QUEUE,
+        steer=True,
         interrupt=True,
         approvals=ApprovalSupport.ANSWERABLE,
         approval_overflow=ApprovalOverflow.DECLINE,

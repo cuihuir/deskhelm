@@ -31,6 +31,7 @@ export function createStore() {
     pending: new Map(), // session key -> prompts sent from this page
     unknown: new Set(), // sessions with a control response missing from this page
     deciding: new Set(), // approval ids in flight from this page
+    acting: new Set(), // queued prompt ids being withdrawn or sent now from this page
     catalogs: new Map(), // session key -> {status: "loading" | "ready" | "failed", data}
     seen: new Map(), // session key -> the updated_at the user last saw
     ui: { details: false, drawer: false, menu: false },
@@ -67,6 +68,7 @@ export function createStore() {
         }
       }
       state.deciding.clear();
+      state.acting.clear();
       state.catalogs.clear();
       // Another Bridge or web process: what is listed now counts as seen.
       state.seen.clear();
@@ -117,7 +119,7 @@ export function createStore() {
       if (payload.updated_at) session.updated_at = payload.updated_at;
       if (payload.key === state.selected) state.seen.set(payload.key, session.updated_at);
     }
-    if (payload.op === "upsert" && id.startsWith("m:")) settlePending(payload.key);
+    if (payload.op === "upsert" && (id.startsWith("m:") || id.startsWith("q:"))) settlePending(payload.key);
     emit("patch", { key: payload.key, op: payload.op, id });
     if (session && (typeof payload.preview === "string" || payload.updated_at)) emit("preview", payload.key);
   }
@@ -255,17 +257,18 @@ export function createStore() {
     emit("pending", key);
   }
 
-  function delivered(transcript, prompt) {
-    return [`m:${prompt.commandId}`, `m:user:${prompt.commandId}`]
+  function shown(transcript, prompt) {
+    return transcript.has(`q:${prompt.commandId}`) || [`m:${prompt.commandId}`, `m:user:${prompt.commandId}`]
       .some((id) => (transcript.get(id) || {}).role === "user");
   }
 
-  // A prompt settles only when its correlated user message arrives (ADR 0044).
+  // A prompt settles only when its correlated user message arrives (ADR 0044),
+  // or when the Bridge shows it waiting in the session's queue (ADR 0059).
   function settlePending(only) {
     for (const [key, prompts] of state.pending) {
       if (only && key !== only) continue;
       const transcript = items(key);
-      const left = prompts.filter((prompt) => !delivered(transcript, prompt));
+      const left = prompts.filter((prompt) => !shown(transcript, prompt));
       if (left.length !== prompts.length) savePending(key, left);
     }
   }
@@ -274,6 +277,12 @@ export function createStore() {
     if (on) state.deciding.add(approvalId);
     else state.deciding.delete(approvalId);
     emit("approvals");
+  }
+
+  function setActing(promptId, on) {
+    if (on) state.acting.add(promptId);
+    else state.acting.delete(promptId);
+    emit("acting");
   }
 
   function setUnknown(key, on) {
@@ -303,7 +312,7 @@ export function createStore() {
 
   return {
     state, on, emit, applySnapshot, applySessions, applyPatch, setStream, select, selected, canControl, items, unseen, retainsSession,
-    addPending, removePending, updatePending, setDeciding, setUnknown, setCatalog, setSearch, setUi,
+    addPending, removePending, updatePending, setDeciding, setActing, setUnknown, setCatalog, setSearch, setUi,
   };
 }
 

@@ -2,7 +2,7 @@
 // deskhelm_client/texts.py, so they have one copy; the page keeps only words
 // of its own. The server's message for a command result wins when it sends one.
 
-const words = { result: {}, activity: {}, outcome: {}, failure: {}, resolution: {}, tool: {}, tool_status: {} };
+const words = { result: {}, activity: {}, outcome: {}, failure: {}, resolution: {}, tool: {}, tool_status: {}, queue: {} };
 
 export function setWords(shared) {
   if (!shared || typeof shared !== "object") return;
@@ -47,6 +47,11 @@ export function toolStatusText(item) {
     return (said.exit || "").replace("{code}", String(item.exit_code));
   }
   return said[item.status] || item.status || "";
+}
+
+// A queued prompt waits for its turn, or says why it was not sent (ADR 0059).
+export function queueText(item) {
+  return words.queue[item.status === "failed" ? item.outcome : "queued"] || "";
 }
 
 export function toolIcon(kind) {
@@ -162,8 +167,7 @@ export function historyHint(session) {
 export function capabilityWords(matrix) {
   if (!matrix) return [];
   const words = [];
-  const busy = { steer: "工作中可追加指令", queue: "工作中的指令会排队", reject: "工作中不接收指令" };
-  if (busy[matrix.prompt_while_busy]) words.push(busy[matrix.prompt_while_busy]);
+  words.push(matrix.steer ? "工作中的指令会排队，也可立即发送" : "工作中的指令会排队");
   if (matrix.interrupt) words.push("可中断");
   const approvals = { answerable: "批准可在这里回答", notify_only: "批准只做提示" };
   if (approvals[matrix.approvals]) words.push(approvals[matrix.approvals]);

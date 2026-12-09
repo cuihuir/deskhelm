@@ -28,7 +28,6 @@ from deskhelm_protocol import (
     InputSupport,
     MessageType,
     OpenRequest,
-    PromptWhileBusy,
     ProtocolViolation,
     RequestKind,
     ResultCode,
@@ -72,6 +71,7 @@ class Lifecycle(StrEnum):
 
 
 _BUSY = frozenset({Activity.WORKING, Activity.WAITING_APPROVAL, Activity.WAITING_INPUT})
+_PROMPTS = frozenset({CommandKind.SUBMIT_PROMPT, CommandKind.STEER_PROMPT})
 
 _TIER_COMMANDS = {
     Tier.OPERATOR: frozenset(CommandKind),
@@ -98,6 +98,9 @@ class CoreLimits:
     max_tickets: int = 16
     max_observed_sessions: int = 12
     max_observed_hosts: int = 12
+    max_queued: int = 8
+    queue_retry_ms: int = 2_000
+    queue_attempts: int = 6
 
 
 class _Refused(Exception):
@@ -132,6 +135,18 @@ class Ticket:
         }
 
 
+@dataclass(slots=True, eq=False)
+class QueuedPrompt:
+    """A prompt that waits for its session's turn to end (ADR 0059)."""
+
+    command: Command
+    # Its prompt_queued event, replayed to every operator while it waits.
+    event: dict[str, Any]
+    retry_at: int = 0
+    attempts: int = 0
+    effect_id: str | None = None
+
+
 @dataclass(slots=True)
 class SessionRecord:
     key: SessionKey
@@ -157,6 +172,7 @@ class SessionRecord:
     window_bytes: int = 0
     # The view the console last carried, so an unchanged session sends no delta.
     sent_view: dict[str, Any] | None = None
+    queue: list[QueuedPrompt] = field(default_factory=list)
 
     def ticket_for(self, provider_ref: str) -> Ticket | None:
         return next(
@@ -177,6 +193,7 @@ class SessionRecord:
             "attention": self.attention,
             "opened_at": self.opened_at,
             "catalog_rev": self.catalog_rev,
+            "queued": len(self.queue),
         }
 
 
@@ -207,7 +224,9 @@ class _InFlight:
     session: SessionKey
     deadline: int
     approval_id: str | None
-    scope: tuple[str, str]
+    # None when the Bridge sends a queued prompt on its own.
+    scope: tuple[str, str] | None
+    queued: QueuedPrompt | None = None
 
 
 class Core:
@@ -253,13 +272,13 @@ class Core:
             self._refuse(state, "protocol_violation", str(error), now)
         except _Refused as error:
             self._refuse(state, error.code, str(error), now)
-        return self._finish()
+        return self._finish(now)
 
     def disconnect(self, connection: str, now: int) -> list[Output]:
         state = self._connections.pop(connection, None)
         if state is not None:
             self._forget(state, now)
-        return self._finish()
+        return self._finish(now)
 
     def tick(self, now: int) -> list[Output]:
         for flight in [flight for flight in self._in_flight.values() if flight.deadline <= now]:
@@ -291,7 +310,7 @@ class Core:
             if receipt.result is not None and receipt.retained_until <= now
         ]:
             del self._receipts[scope]
-        return self._finish()
+        return self._finish(now)
 
     # Inspection --------------------------------------------------------
 
@@ -436,6 +455,9 @@ class Core:
             record.ready = True
             record.turn_id = self._new_id("t")
             record.turn_correlation = meta.get("command_id") or record.turn_id
+            for item in record.queue:
+                # A running turn explains a refusal; only refusals while none runs count.
+                item.attempts, item.retry_at = 0, 0
         elif fact.kind is FactKind.MESSAGE:
             payload = {"role": meta["role"], "phase": meta["phase"], "text": content.get("text", "")}
             correlation = meta.get("command_id") or meta["message_ref"]
@@ -624,15 +646,13 @@ class Core:
             if not isinstance(raw, list) or len(raw) > self.limits.max_sessions:
                 raise ProtocolViolation("sessions must be a short list")
             state.interaction_filter = frozenset(SessionKey.from_dict(item) for item in raw)
-        window = sorted(
-            (
-                event
-                for record in self._sessions.values()
-                if _wanted(state, record.key)
-                for event in record.window
-            ),
-            key=lambda event: event["sequence"],
-        )
+        events: dict[str, dict[str, Any]] = {}
+        for record in self._sessions.values():
+            if _wanted(state, record.key):
+                # A waiting prompt's event is replayed even after the window lets it go.
+                for event in (*record.window, *(item.event for item in record.queue)):
+                    events[event["event_id"]] = event
+        window = sorted(events.values(), key=lambda event: event["sequence"])
         self._send(
             state.connection_id,
             {
@@ -709,25 +729,77 @@ class Core:
             self._receipts[scope] = _Receipt(fingerprint, retained_until, result=result)
             self._send(connection, {**result, "duplicate": False})
             return
-        plan = self._plan_effect(record, command, now)
+        if command.kind is CommandKind.WITHDRAW_PROMPT:
+            self._answer_now(connection, scope, command, self._withdraw(record, command.payload["prompt_id"], now),
+                             fingerprint, retained_until, keep=ResultCode.WITHDRAWN)
+            return
+        if command.kind is CommandKind.SUBMIT_PROMPT and not command.payload.get("steer") and (
+            record.queue or not self._turn_free(record)
+        ):
+            # A prompt that would interrupt nothing waits for the turn to end (ADR 0059).
+            self._answer_now(connection, scope, command, self._enqueue(record, command, now),
+                             fingerprint, retained_until, keep=ResultCode.QUEUED)
+            return
+        queued = None
+        if command.kind is CommandKind.STEER_PROMPT:
+            queued = self._queued(record, command.payload["prompt_id"])
+            plan = self._plan_steer(record, queued)
+        else:
+            plan = self._plan_effect(record, command, now)
         if isinstance(plan, ResultCode):
             self._result(connection, command.command_id, plan)
             return
         kind, payload, approval_id = plan
-        effect_id = self._new_id("e")
         self._receipts[scope] = _Receipt(fingerprint, retained_until, waiters=[connection])
+        self._dispatch(record, command, kind, payload, approval_id, scope, now, queued=queued)
+
+    def _answer_now(
+        self,
+        connection: str,
+        scope: tuple[str, str],
+        command: Command,
+        code: ResultCode,
+        fingerprint: str,
+        retained_until: int,
+        *,
+        keep: ResultCode,
+    ) -> None:
+        """Answer a command the Bridge settles itself; only its success is retained."""
+        result = _result_frame(command.command_id, code)
+        if code is keep:
+            self._receipts[scope] = _Receipt(fingerprint, retained_until, result=result)
+        self._send(connection, {**result, "duplicate": False})
+
+    def _dispatch(
+        self,
+        record: SessionRecord,
+        command: Command,
+        kind: EffectKind,
+        payload: dict[str, Any],
+        approval_id: str | None,
+        scope: tuple[str, str] | None,
+        now: int,
+        *,
+        queued: QueuedPrompt | None = None,
+    ) -> None:
+        effect_id = self._new_id("e")
         self._in_flight[effect_id] = _InFlight(
-            effect_id, command, record.key, now + self.limits.effect_deadline_ms, approval_id, scope
+            effect_id, command, record.key, now + self.limits.effect_deadline_ms, approval_id, scope, queued
         )
         if approval_id is not None:
             record.tickets[approval_id].reserved = True
+        prompt_id = command.command_id
+        if queued is not None:
+            # A queued prompt keeps the id it was submitted with, whichever command sends it.
+            queued.effect_id = effect_id
+            prompt_id = queued.command.command_id
         self._send(
             record.owner,
             {
                 "type": MessageType.EFFECT.value,
                 "effect_id": effect_id,
                 "kind": kind.value,
-                "payload": {"command_id": command.command_id, **payload},
+                "payload": {"command_id": prompt_id, **payload},
             },
         )
 
@@ -738,7 +810,8 @@ class Core:
         if command.kind is CommandKind.SUBMIT_PROMPT:
             if "attachment" in command.payload and not capabilities.prompt_attachment:
                 return ResultCode.UNSUPPORTED
-            if record.activity in _BUSY and capabilities.prompt_while_busy is PromptWhileBusy.REJECT:
+            # The payload names steer only when the prompt joins a running turn.
+            if command.payload.get("steer") and not capabilities.steer:
                 return ResultCode.UNSUPPORTED
             return EffectKind.SUBMIT, dict(command.payload), None
         if command.kind is CommandKind.INTERRUPT:
@@ -774,6 +847,110 @@ class Core:
             ticket.approval_id,
         )
 
+    def _plan_steer(
+        self, record: SessionRecord, queued: QueuedPrompt | None
+    ) -> tuple[EffectKind, dict[str, Any], None] | ResultCode:
+        if queued is None or queued.effect_id is not None:
+            return ResultCode.PROMPT_NOT_QUEUED
+        if not record.capabilities.steer:
+            return ResultCode.UNSUPPORTED
+        return EffectKind.SUBMIT, {**_waiting(queued.command), "steer": True}, None
+
+    # Queued prompts ----------------------------------------------------
+
+    def _turn_free(self, record: SessionRecord) -> bool:
+        """Whether a prompt would start a turn now rather than wait for one to end."""
+        if record.lifecycle is not Lifecycle.ACTIVE or record.owner is None or not record.ready:
+            return False
+        if record.turn_id is not None or record.attention:
+            return False
+        if any(ticket.kind is RequestKind.APPROVAL or ticket.blocking for ticket in record.tickets.values()):
+            return False
+        return not any(
+            flight.session == record.key and flight.command.kind in _PROMPTS for flight in self._in_flight.values()
+        )
+
+    def _queued(self, record: SessionRecord, prompt_id: str) -> QueuedPrompt | None:
+        return next((item for item in record.queue if item.command.command_id == prompt_id), None)
+
+    def _enqueue(self, record: SessionRecord, command: Command, now: int, *, refused: bool = False) -> ResultCode:
+        if len(record.queue) >= self.limits.max_queued:
+            return ResultCode.QUEUE_FULL
+        if "attachment" in command.payload and not record.capabilities.prompt_attachment:
+            return ResultCode.UNSUPPORTED
+        payload: dict[str, Any] = {"text": command.payload["text"]}
+        if "attachment" in command.payload:
+            payload["attachment"] = True
+        # The text is content; only the operator's interaction stream carries it.
+        event = self._interaction(record, "prompt_queued", payload, command.command_id, now)
+        item = QueuedPrompt(command, event)
+        if refused:
+            if self._turn_free(record):
+                # The Bridge saw nothing that would make the vendor wait, so it backs off.
+                item.attempts, item.retry_at = 1, now + self.limits.queue_retry_ms
+            # It was meant to go before whatever waits, so it keeps that place.
+            record.queue.insert(0, item)
+        else:
+            record.queue.append(item)
+        self._dirty.add(record.key)
+        return ResultCode.QUEUED
+
+    def _requeue(self, record: SessionRecord, flight: _InFlight, now: int) -> bool:
+        """Queue a prompt the vendor could not take, so it waits like one sent during a turn."""
+        if flight.command.kind is not CommandKind.SUBMIT_PROMPT:
+            return False
+        return self._enqueue(record, flight.command, now, refused=True) is ResultCode.QUEUED
+
+    def _withdraw(self, record: SessionRecord, prompt_id: str, now: int) -> ResultCode:
+        item = self._queued(record, prompt_id)
+        if item is None or item.effect_id is not None:
+            # It is on its way to the vendor, or has left the queue.
+            return ResultCode.PROMPT_NOT_QUEUED
+        self._unqueue(record, item, "withdrawn", now)
+        return ResultCode.WITHDRAWN
+
+    def _unqueue(self, record: SessionRecord, item: QueuedPrompt, outcome: str, now: int) -> None:
+        record.queue.remove(item)
+        self._interaction(record, "prompt_unqueued", {"outcome": outcome}, item.command.command_id, now)
+        self._dirty.add(record.key)
+
+    def _drain_all(self, now: int) -> None:
+        for record in self._sessions.values():
+            if record.queue:
+                self._drain(record, now)
+
+    def _drain(self, record: SessionRecord, now: int) -> None:
+        """Send the oldest queued prompt once its session can start a turn."""
+        head = record.queue[0]
+        if head.effect_id is not None or head.retry_at > now or not self._turn_free(record):
+            return
+        self._dispatch(record, head.command, EffectKind.SUBMIT, _waiting(head.command), None, None, now, queued=head)
+
+    def _settle_queued(self, record: SessionRecord, flight: _InFlight, code: ResultCode, now: int) -> None:
+        item = flight.queued
+        assert item is not None
+        item.effect_id = None
+        if item not in record.queue:
+            return
+        steered = flight.command.kind is CommandKind.STEER_PROMPT
+        if code is ResultCode.DISPATCHED:
+            self._unqueue(record, item, "steered" if steered else "delivered", now)
+        elif code is ResultCode.UNDELIVERED:
+            if steered:
+                return  # It waits in the queue as before.
+            # The vendor was busy after all; nothing reached it, so the Bridge tries again.
+            item.attempts += 1
+            if item.attempts >= self.limits.queue_attempts:
+                self._unqueue(record, item, "undelivered", now)
+            else:
+                item.retry_at = now + min(self.limits.queue_retry_ms * 2 ** (item.attempts - 1), 30_000)
+        elif code is ResultCode.UNSUPPORTED:
+            if not steered:
+                self._unqueue(record, item, "unsupported", now)
+        else:
+            # The prompt may have reached the vendor, so it is never sent again.
+            self._unqueue(record, item, "unknown", now)
+
     def _settle(self, flight: _InFlight, code: ResultCode, *, delivered: bool, now: int) -> None:
         """Answer a dispatched command. An undelivered one leaves no trace."""
         self._in_flight.pop(flight.effect_id, None)
@@ -797,6 +974,13 @@ class Core:
                 else:
                     ticket.reserved = False
                 self._recompute(record)
+        if flight.queued is not None and record is not None:
+            self._settle_queued(record, flight, code, now)
+        elif code is ResultCode.UNDELIVERED and record is not None and self._requeue(record, flight, now):
+            code, delivered = ResultCode.QUEUED, True
+        if flight.scope is None:
+            # The Bridge sent a queued prompt on its own; no client waits for it.
+            return
         result = _result_frame(flight.command.command_id, code)
         receipt = self._receipts.get(flight.scope)
         if receipt is None:
@@ -860,7 +1044,7 @@ class Core:
         payload: dict[str, Any],
         correlation: str,
         now: int,
-    ) -> None:
+    ) -> dict[str, Any]:
         self._interaction_seq += 1
         event = {
             "event_id": f"{self.instance_id}-{self._interaction_seq}",
@@ -888,6 +1072,7 @@ class Core:
         for state in self._connections.values():
             if Stream.INTERACTION in state.streams and _wanted(state, record.key):
                 self._send(state.connection_id, frame)
+        return event
 
     def _resolved(
         self,
@@ -958,6 +1143,9 @@ class Core:
         for flight in [flight for flight in self._in_flight.values() if flight.session == record.key]:
             # The effect may already have reached the vendor.
             self._settle(flight, ResultCode.DISPATCH_FAILED, delivered=True, now=now)
+        for item in list(record.queue):
+            # Nothing of a waiting prompt reached the vendor, and its host has gone.
+            self._unqueue(record, item, "undelivered", now)
         record.owner = None
         record.lifecycle = Lifecycle.DISCONNECTED
         record.disconnected_at = now
@@ -994,7 +1182,9 @@ class Core:
             "changes": changes,
         }
 
-    def _finish(self) -> list[Output]:
+    def _finish(self, now: int) -> list[Output]:
+        # Whatever this input changed may let a queued prompt go.
+        self._drain_all(now)
         changes: list[dict[str, Any]] = [
             {"op": "session_removed", **key.to_dict()} for key in self._removed
         ]
@@ -1024,6 +1214,11 @@ class Core:
 
 def _wanted(state: _Connection, key: SessionKey) -> bool:
     return state.interaction_filter is None or key in state.interaction_filter
+
+
+def _waiting(command: Command) -> dict[str, Any]:
+    """A queued prompt's payload; it starts a turn unless an operator steers it."""
+    return {name: value for name, value in command.payload.items() if name != "steer"}
 
 
 def _open_result(status: str, code: str) -> dict[str, Any]:

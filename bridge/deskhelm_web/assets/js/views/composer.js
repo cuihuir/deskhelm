@@ -1,5 +1,6 @@
 // The composer: prompt text and an optional file, send and stop, and the model menu for
-// sessions that can change their model for the next turn.
+// sessions that can change their model for the next turn. A prompt sent while a turn
+// runs waits for it in the Bridge's queue, or joins it with "send now" (ADR 0059).
 
 import { control, sessionFields } from "../api.js";
 import { h, icon, newId } from "../dom.js";
@@ -18,6 +19,8 @@ export function mountComposer(store, root, actions) {
   let draftKey = null;
   const prompt = h("textarea", { id: "prompt", rows: "1", autocomplete: "off", spellcheck: "false", enterkeyhint: "send", "aria-label": "给会话的指令" });
   const send = h("button", { class: "send", type: "submit", title: "发送（Enter）", "aria-label": "发送" }, icon("send"));
+  const sendNow = h("button", { class: "send-now", type: "button", title: "立即发送（Ctrl+Enter）：加入正在进行的这一轮",
+    text: "立即发送", on: { click: () => submit(true) } });
   const stop = h("button", { class: "stop", type: "button", title: "中断这一轮", "aria-label": "中断这一轮", on: { click: actions.interrupt } }, icon("stop"));
   let fileInput = h("input", { id: "prompt-file", type: "file", hidden: true });
   const attach = h("button", { class: "icon-button composer-attach", type: "button", title: "添加附件（最多 8 MiB）",
@@ -33,6 +36,7 @@ export function mountComposer(store, root, actions) {
     h("span", { text: "操作结果未知，请查看 Agent" }),
     h("button", { class: "icon-button", type: "button", "aria-label": "关闭操作提示",
       on: { click: () => store.setUnknown(store.state.selected, false) } }, icon("close")));
+  const hint = h("p", { class: "composer-hint" });
   root.replaceChildren(
     unknown,
     h(
@@ -42,10 +46,10 @@ export function mountComposer(store, root, actions) {
       fileInput,
       attachmentChip,
       attachmentStatus,
-      h("div", { class: "composer-row" }, h("div", { class: "composer-left" }, attach, chip), h("div", { class: "composer-right" }, stop, send)),
+      h("div", { class: "composer-row" }, h("div", { class: "composer-left" }, attach, chip), h("div", { class: "composer-right" }, sendNow, stop, send)),
       menu,
     ),
-    h("p", { class: "composer-hint", text: "Enter 发送，Shift+Enter 换行。" }),
+    hint,
   );
 
   root.addEventListener("submit", (event) => {
@@ -56,7 +60,7 @@ export function mountComposer(store, root, actions) {
     // keyCode 229 is a key that an input method is still composing.
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      submit();
+      submit(event.ctrlKey || event.metaKey);
     }
   });
   prompt.addEventListener("input", () => {
@@ -140,32 +144,46 @@ export function mountComposer(store, root, actions) {
     if (!prompt.disabled) prompt.focus();
   }
 
+  // Give a prompt back to its session's draft, after whatever is typed there.
+  function restore(key, text) {
+    const draft = key === draftKey ? prompt.value : drafts.get(key) || "";
+    const next = draft ? `${draft}${draft.endsWith("\n") ? "" : "\n"}${text}` : text;
+    saveDraft(key, next);
+    if (key !== draftKey) return;
+    prompt.value = next;
+    resize();
+    sync();
+    if (!prompt.disabled) prompt.focus();
+  }
+
   function state() {
     const session = store.selected();
     const ready = store.canControl(session);
     const busy = Boolean(session) && BUSY.has(session.activity);
-    const blocked = busy && session.capabilities.prompt_while_busy === "reject";
-    return { session, ready, busy, blocked };
+    // Only a running turn can take a prompt now; any other prompt waits for it.
+    const steerable = ready && busy && session.capabilities.steer === true;
+    return { session, ready, busy, steerable };
   }
 
-  async function submit() {
-    const { session, ready, blocked } = state();
+  async function submit(now = false) {
+    const { session, ready, steerable } = state();
+    const steer = now && steerable ? { steer: true } : {};
     const text = prompt.value;
-    if (ready && !blocked && attachments.has(session.key)) {
-      if (canAttach(session) && !upload) await submitWithAttachment(session, text, attachments.get(session.key));
+    if (ready && attachments.has(session.key)) {
+      if (canAttach(session) && !upload) await submitWithAttachment(session, text, attachments.get(session.key), steer);
       return;
     }
-    if (!ready || blocked || !text.trim()) return;
+    if (!ready || !text.trim()) return;
     const commandId = newId();
     store.addPending(session.key, { commandId, text, status: "sending" });
     prompt.value = "";
     saveDraft(session.key, "");
     resize();
     sync();
-    const result = await control({ kind: "submit_prompt", ...sessionFields(session), command_id: commandId, text });
+    const result = await control({ kind: "submit_prompt", ...sessionFields(session), command_id: commandId, text, ...steer });
     const code = result.payload.code || result.payload.error;
-    if (result.ok && code === "dispatched") {
-      store.updatePending(session.key, commandId, { status: "sent" });
+    if (result.ok && (code === "dispatched" || code === "queued")) {
+      store.updatePending(session.key, commandId, { status: code === "queued" ? "queued" : "sent" });
     } else if (UNKNOWN_OUTCOMES.has(code)) {
       store.updatePending(session.key, commandId, { status: "unknown" });
     } else {
@@ -183,7 +201,7 @@ export function mountComposer(store, root, actions) {
     actions.announce(resultText(result.payload, result.ok));
   }
 
-  async function submitWithAttachment(session, text, file) {
+  async function submitWithAttachment(session, text, file, steer) {
     const reader = new FileReader();
     const operation = { key: session.key, reader, epoch: store.state.epoch };
     upload = operation;
@@ -205,7 +223,7 @@ export function mountComposer(store, root, actions) {
       return;
     }
     const current = state();
-    if (upload !== operation || !current.ready || current.blocked || current.session.key !== operation.key
+    if (upload !== operation || !current.ready || current.session.key !== operation.key
         || !canAttach(current.session) || operation.epoch !== store.state.epoch) {
       if (upload === operation) {
         upload = null;
@@ -219,15 +237,15 @@ export function mountComposer(store, root, actions) {
     const commandId = newId();
     store.addPending(session.key, { commandId, text: text || file.name, status: "sending" });
     const result = await control({
-      kind: "submit_prompt", ...sessionFields(session), command_id: commandId, text,
+      kind: "submit_prompt", ...sessionFields(session), command_id: commandId, text, ...steer,
       attachment: { name: file.name, data },
     });
     const code = result.payload.code || result.payload.error;
-    const dispatched = result.ok && code === "dispatched";
+    const accepted = result.ok && (code === "dispatched" || code === "queued");
     const unclear = UNKNOWN_OUTCOMES.has(code);
-    store.updatePending(session.key, commandId, dispatched ? { status: "sent" } : unclear
+    store.updatePending(session.key, commandId, accepted ? { status: code === "queued" ? "queued" : "sent" } : unclear
       ? { status: "unknown" } : { status: "failed", reason: resultText(result.payload, result.ok) });
-    if ((dispatched || unclear) && attachments.get(session.key) === file) {
+    if ((accepted || unclear) && attachments.get(session.key) === file) {
       attachments.delete(session.key);
       if ((drafts.get(session.key) || "") === text) {
         saveDraft(session.key, "");
@@ -244,7 +262,7 @@ export function mountComposer(store, root, actions) {
   }
 
   function sync() {
-    const { session, ready, busy, blocked } = state();
+    const { session, ready, busy, steerable } = state();
     root.hidden = !session || presenceOnly(session);
     const key = session ? session.key : null;
     if (attachmentEpoch !== store.state.epoch) {
@@ -272,7 +290,7 @@ export function mountComposer(store, root, actions) {
     if (!session) prompt.placeholder = "先选择一个会话";
     else if (session.lifecycle !== "active") prompt.placeholder = "这个会话已断开";
     else if (!ready) prompt.placeholder = "正在连接…";
-    else if (blocked) prompt.placeholder = `${session.label} 正在工作，这一轮结束后再发送`;
+    else if (busy) prompt.placeholder = `${session.label} 正在工作，消息会排队到这一轮结束`;
     else prompt.placeholder = `给 ${session.label} 发送指令`;
     const file = attachments.get(key);
     attach.hidden = !canAttach(session);
@@ -281,8 +299,16 @@ export function mountComposer(store, root, actions) {
     attachmentName.textContent = file?.name || "";
     attachmentName.title = file?.name || "";
     remove.disabled = upload?.key === key;
-    send.disabled = !ready || blocked || upload?.key === key
-      || (file ? !canAttach(session) || Boolean(upload) : !prompt.value.trim());
+    const empty = file ? !canAttach(session) || Boolean(upload) : !prompt.value.trim();
+    send.disabled = !ready || upload?.key === key || empty;
+    const queues = ready && busy;
+    send.title = queues ? "排队（Enter）：这一轮结束后发送" : "发送（Enter）";
+    send.setAttribute("aria-label", queues ? "排队发送" : "发送");
+    sendNow.hidden = !steerable;
+    sendNow.disabled = upload?.key === key || empty;
+    if (steerable) hint.textContent = "Enter 排队，Ctrl+Enter 立即发送，Shift+Enter 换行。";
+    else if (queues) hint.textContent = "Enter 排队到这一轮结束，Shift+Enter 换行。";
+    else hint.textContent = "Enter 发送，Shift+Enter 换行。";
     stop.hidden = !(ready && busy && session.capabilities.interrupt);
     const configurable = Boolean(session) && Array.isArray(session.capabilities.configure) && session.capabilities.configure.length > 0;
     chip.hidden = !configurable;
@@ -377,5 +403,5 @@ export function mountComposer(store, root, actions) {
   for (const topic of ["selection", "connection", "ui", "catalog", "unknown"]) store.on(topic, sync);
   store.on("selection", () => store.setUi("menu", false));
   sync();
-  return { insert, focus: () => prompt.focus() };
+  return { insert, restore, focus: () => prompt.focus() };
 }

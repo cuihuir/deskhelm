@@ -100,8 +100,13 @@ encrypted between the phone and the workstation. [Relay trust model](deploy/rela
 | Agent | What you can do from Android or Web |
 | --- | --- |
 | **Codex** · alpha | Send prompts, review diffs, and answer supported approvals and questions. When the session supports them, you can also attach files or photos and change the model or reasoning effort. |
-| **Claude Code** | Send text when the foreground session is idle, answer supported one-time permissions, and interrupt a running turn. While it is idle you can switch the model and reasoning effort; like `/model` and `/effort` in the terminal, Claude also keeps the choice for new sessions. Use the native terminal for slash commands, attachments and questions. |
+| **Claude Code** | Send text, answer supported one-time permissions, and interrupt a running turn. While it is idle you can switch the model and reasoning effort; like `/model` and `/effort` in the terminal, Claude also keeps the choice for new sessions. Use the native terminal for slash commands, attachments and questions. |
 | **Grok CLI** · experimental | Use the ACP adapter through `deskhelm agent grok`. Native same-session resume is still being verified. |
+
+A message sent while an agent is working waits until the turn ends. With Codex
+and Claude Code, choose **立即发送** (send now) to add it to the running turn
+instead; Claude Code reads it after its next tool step. You can withdraw a
+waiting message, and it returns to the composer. [How queued messages work](docs/decisions/0059-queued-prompts-and-send-now.md)
 
 A terminal launched independently may appear under **仅查看的会话** (read-only sessions).
 Remote input requires a supported live connection. [Verified workflows](docs/architecture/mobile-native-sessions.md) · [Explicit Claude handoff](docs/decisions/0056-claude-native-session-handoff.md)

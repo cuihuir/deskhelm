@@ -343,7 +343,8 @@ with socket.socket(socket.AF_UNIX) as sock:
             self.assertEqual(permission.result(timeout=1), (200, {}))
             self._event("turn_complete", turn_id="tool-turn", reason="answer", answer="Native reply")
             self._wait_for_completed_turn(key)
-            self.assertEqual(self.client.command("submit_prompt", key, {"text": "Blocked"}).code, "undelivered")
+            # The fenced host refuses the prompt, which waits in the Bridge's bounded queue.
+            self.assertEqual(self.client.command("submit_prompt", key, {"text": "Blocked"}).code, "queued")
             self.assertEqual(self._post("/poll"), (200, {}))
             self._until(lambda: "Native reply" in self._messages())
             self.assertEqual(sum("Another Claude process" in text for text in self._messages()), 1)
@@ -434,6 +435,67 @@ with socket.socket(socket.AF_UNIX) as sock:
         self._event("turn_complete", turn_id="long-turn", reason="aborted", answer="")
         self._until(lambda: (self.client.console().session(key)["last_outcome"] or {}).get("status") == "interrupted")
         self.assertEqual(self.client.command("interrupt", key).code, "undelivered")
+
+    def test_a_message_sent_now_joins_the_running_turn_after_its_next_tool_batch(self):
+        key = self._select(controls=["interrupt", "steer"])
+        self.assertTrue(self.client.console().session(key)["capabilities"]["steer"])
+        self._event("turn_start", turn_id="long-turn")
+        self._until(lambda: self.client.console().session(key)["activity"] == "working")
+        self.assertEqual(self.client.command("submit_prompt", key, {"text": "Later"}, command_id="later-1").code, "queued")
+        steer = self.work.submit(self.client.command, "steer_prompt", key, {"prompt_id": "later-1"}, command_id="steer-1")
+        offered = self._until(lambda: self._post("/poll", busy=True)[1].get("command"))
+        self.assertEqual(offered, {"id": "later-1", "kind": "steer", "text": "Later", "turn_id": "long-turn"})
+        self.assertEqual(self._post("/result", id="later-1", status="accepted"), (200, {}))
+        self.assertEqual(steer.result(timeout=2).code, "dispatched")
+        # The mod holds one message at a time, so the next one waits for the turn to end.
+        more = self.client.command("submit_prompt", key, {"text": "More", "steer": True}, command_id="more-1")
+        self.assertEqual(more.code, "queued")
+        self._event("steered", id="later-1")
+        self._until(lambda: self._messages() == ["Later"])
+        self._event("turn_complete", turn_id="long-turn", reason="answer", answer="Done")
+        offered = self._until(lambda: self._post("/poll")[1].get("command"))
+        self.assertEqual(offered, {"id": "more-1", "kind": "prompt", "text": "More"})
+        self._until(lambda: self._messages() == ["Later", "Done"])
+
+    def test_a_message_held_past_its_turn_goes_in_as_the_next_prompt(self):
+        key = self._select(controls=["steer"])
+        self._event("turn_start", turn_id="short-turn")
+        self._until(lambda: self.client.console().session(key)["activity"] == "working")
+        sent = self.work.submit(self.client.command, "submit_prompt", key, {"text": "Next", "steer": True},
+                                command_id="next-1")
+        offered = self._until(lambda: self._post("/poll", busy=True)[1].get("command"))
+        self.assertEqual(offered, {"id": "next-1", "kind": "steer", "text": "Next", "turn_id": "short-turn"})
+        self.assertEqual(self._post("/result", id="next-1", status="accepted"), (200, {}))
+        self.assertEqual(sent.result(timeout=2).code, "dispatched")
+        self._event("turn_complete", turn_id="short-turn", reason="answer", answer="First")
+        self._wait_for_completed_turn(key)
+        # Claude is idle but the mod is about to send the held message, so a prompt waits.
+        self.assertEqual(self.client.command("submit_prompt", key, {"text": "Queued"}, command_id="queued-1").code,
+                         "queued")
+        self.assertEqual(self._post("/poll"), (200, {}))
+        self._event("user", text="Next", command_id="next-1")
+        self._event("turn_start", turn_id="held-turn", command_id="next-1")
+        self._until(lambda: self.client.console().session(key)["activity"] == "working")
+        self._event("turn_complete", turn_id="held-turn", reason="answer", answer="Second")
+        offered = self._until(lambda: self._post("/poll")[1].get("command"))
+        self.assertEqual(offered, {"id": "queued-1", "kind": "prompt", "text": "Queued"})
+        self._until(lambda: self._messages() == ["First", "Next", "Second"])
+
+    def test_a_held_message_claude_did_not_take_is_named_in_the_transcript(self):
+        key = self._select(controls=["steer"])
+        self._event("turn_start", turn_id="turn")
+        self._until(lambda: self.client.console().session(key)["activity"] == "working")
+        sent = self.work.submit(self.client.command, "submit_prompt", key, {"text": "Lost", "steer": True},
+                                command_id="lost-1")
+        self._until(lambda: self._post("/poll", busy=True)[1].get("command"))
+        self.assertEqual(self._post("/result", id="lost-1", status="accepted"), (200, {}))
+        self.assertEqual(sent.result(timeout=2).code, "dispatched")
+        self._event("turn_complete", turn_id="turn", reason="answer", answer="")
+        self._event("steer_dropped", id="lost-1")
+        self._until(lambda: any("Lost" in text for text in self._messages()))
+        self.assertIsNone(self.host._steer)
+        self.assertEqual([event["payload"]["role"] for event in self.interactions if event["kind"] == "message"],
+                         ["system"])
 
     def test_an_effort_pinned_by_the_environment_leaves_only_the_model_to_switch(self):
         # The mod offers no effort when CLAUDE_CODE_EFFORT_LEVEL overrides /effort.

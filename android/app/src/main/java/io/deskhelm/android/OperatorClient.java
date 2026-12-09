@@ -1003,6 +1003,8 @@ public final class OperatorClient {
                 case "focus":
                 case "interrupt":
                 case "submit_prompt":
+                case "withdraw_prompt":
+                case "steer_prompt":
                 case "configure_session":
                     approvalId = null;
                     break;

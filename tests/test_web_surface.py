@@ -23,6 +23,7 @@ from deskhelm_client.texts import (  # noqa: E402
     RESOLUTION_TEXT,
     RESULT_TEXT,
     TOOL_STATUS_TEXT,
+    QUEUE_TEXT,
     TOOL_TEXT,
 )
 from deskhelm_core.server import BridgeServer  # noqa: E402
@@ -194,7 +195,7 @@ class WebSurfaceTests(unittest.TestCase):
         words = self._get(web, "/api/snapshot")[1]["words"]
 
         self.assertEqual(words, {"result": RESULT_TEXT, "activity": ACTIVITY_TEXT, "outcome": OUTCOME_TEXT,
-                                 "failure": FAILURE_TEXT, "resolution": RESOLUTION_TEXT, "tool": TOOL_TEXT,
+                                 "failure": FAILURE_TEXT, "resolution": RESOLUTION_TEXT, "tool": TOOL_TEXT, "queue": QUEUE_TEXT,
                                  "tool_status": TOOL_STATUS_TEXT})
 
     def test_a_pending_approval_is_listed_and_decided_by_its_approval_id(self) -> None:
@@ -337,6 +338,30 @@ class WebSurfaceTests(unittest.TestCase):
         self.assertEqual((interrupt[1]["code"], interrupt[1]["message"]), ("undelivered", "Agent 当前无法接收这个操作"))
         self.assertEqual(invalid, (400, {"error": "invalid_control_request"}))
         self.assertEqual(configure[1]["code"], "unsupported")
+
+    def test_a_prompt_during_a_turn_waits_and_can_be_sent_now_or_withdrawn(self) -> None:
+        web = self._web()
+        self.driver.emit(FactKind.TURN_STARTED, {"turn_ref": "t1"})
+        _wait(lambda: self._session(web)["activity"] == "working")
+        first = self._post(web, {"kind": "submit_prompt", **KEY.to_dict(), "text": "later", "command_id": "page-queued-1"})
+        second = self._post(web, {"kind": "submit_prompt", **KEY.to_dict(), "text": "again", "command_id": "page-queued-2"})
+        _wait(lambda: self._session(web)["queued"] == 2)
+        waiting = [item["id"] for item in self._get(web, "/api/snapshot")[1]["transcripts"][PAGE_KEY]]
+        withdrawn = self._post(web, {"kind": "withdraw_prompt", **KEY.to_dict(), "prompt_id": "page-queued-2"})
+        steered = self._post(web, {"kind": "steer_prompt", **KEY.to_dict(), "prompt_id": "page-queued-1"})
+        kind, payload = self.driver.performed.get(timeout=2)
+        _wait(lambda: self._session(web)["queued"] == 0)
+        bad_id = self._post(web, {"kind": "steer_prompt", **KEY.to_dict(), "prompt_id": "x"})
+        bad_steer = self._post(web, {"kind": "submit_prompt", **KEY.to_dict(), "text": "now", "steer": "yes"})
+
+        self.assertEqual((first[1]["code"], first[1]["message"]), ("queued", RESULT_TEXT["queued"]))
+        self.assertEqual(second[1]["code"], "queued")
+        self.assertEqual(waiting, ["q:page-queued-1", "q:page-queued-2"])
+        self.assertEqual((withdrawn[1]["status"], withdrawn[1]["code"]), ("accepted", "withdrawn"))
+        self.assertEqual(steered[1]["code"], "dispatched")
+        self.assertEqual((kind, payload), (EffectKind.SUBMIT, {"command_id": "page-queued-1", "text": "later", "steer": True}))
+        self.assertEqual((bad_id, bad_steer), ((400, {"error": "invalid_control_request"}),) * 2)
+        self.assertEqual(self.driver.performed.qsize(), 0)
 
     def test_the_catalog_comes_from_the_bridge_cache(self) -> None:
         self.driver.emit(FactKind.CATALOG, content={"catalog": {"model": "example-model", "models": [], "skills": [],

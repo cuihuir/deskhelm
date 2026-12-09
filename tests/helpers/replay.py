@@ -301,7 +301,10 @@ class _DriverReplay(_ReplayRun):
                 self._effects.append(frame)
             elif output.connection == "replay" and frame["type"] == "interaction":
                 event = frame["event"]
-                self.record_event(event["kind"], event["payload"].get("error_code"))
+                # Whether a prompt queues depends on when the Bridge saw the session
+                # ready; the queue is the Bridge's, and test_core covers it.
+                if event["kind"] not in ("prompt_queued", "prompt_unqueued"):
+                    self.record_event(event["kind"], event["payload"].get("error_code"))
             elif output.connection == "replay" and frame["type"] == "command_result":
                 self._results[frame["command_id"]] = frame
                 self._results_ready.notify_all()
@@ -321,10 +324,19 @@ class _DriverReplay(_ReplayRun):
         self.vendor.batches.put([frame])
 
     def receive(self, where: str) -> dict[str, Any]:
-        try:
-            return self.vendor.written.get(timeout=STEP_TIMEOUT_SECONDS)
-        except Empty as error:
-            raise ReplayMismatch(f"{where}: the driver sent nothing") from error
+        return self._await_output(self.vendor.written, f"{where}: the driver sent nothing")
+
+    def _await_output(self, outputs: Any, failure: str) -> dict[str, Any]:
+        # A prompt that waited in the Bridge queue goes out once the session is
+        # ready, which can happen while the harness waits here (ADR 0059).
+        deadline = time.monotonic() + STEP_TIMEOUT_SECONDS
+        while True:
+            self._drain()
+            try:
+                return outputs.get(timeout=0.05)
+            except Empty:
+                if time.monotonic() >= deadline:
+                    raise ReplayMismatch(failure) from None
 
     def pending_outbound(self) -> dict[str, Any] | None:
         try:
@@ -378,7 +390,9 @@ class _DriverReplay(_ReplayRun):
             if code != "undelivered" or time.monotonic() >= deadline:
                 break
             time.sleep(0.01)
-        if code != "dispatched":
+        # A prompt sent before the Bridge saw the session ready waits in its
+        # queue and goes out once it is (ADR 0059).
+        if code not in ("dispatched", "queued"):
             raise ReplayMismatch(f"{where}: control answered {code}")
 
     def close(self) -> None:
@@ -462,10 +476,7 @@ class _CodexDriverReplay(_DriverReplay):
             raise ReplayMismatch(f"{where}: the adapter did not handle earlier frames")
 
     def receive(self, where: str) -> dict[str, Any]:
-        try:
-            return self._transport.outgoing.get(timeout=STEP_TIMEOUT_SECONDS)
-        except Empty as error:
-            raise ReplayMismatch(f"{where}: the adapter sent nothing") from error
+        return self._await_output(self._transport.outgoing, f"{where}: the adapter sent nothing")
 
     def pending_outbound(self) -> dict[str, Any] | None:
         try:

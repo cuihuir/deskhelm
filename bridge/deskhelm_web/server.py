@@ -26,6 +26,7 @@ from deskhelm_client.texts import (
     ACTIVITY_TEXT,
     FAILURE_TEXT,
     OUTCOME_TEXT,
+    QUEUE_TEXT,
     RESOLUTION_TEXT,
     RESULT_TEXT,
     TOOL_STATUS_TEXT,
@@ -48,6 +49,7 @@ WORDS = {
     "failure": FAILURE_TEXT,
     "resolution": RESOLUTION_TEXT,
     "tool": TOOL_TEXT,
+    "queue": QUEUE_TEXT,
     "tool_status": TOOL_STATUS_TEXT,
 }
 _SEPARATOR = "\u001f"
@@ -338,7 +340,15 @@ def _control(value: object) -> tuple[str, SessionKey, dict[str, Any], str | None
         text = value.get("text")
         if not isinstance(text, str) or (not text.strip() and not attached) or len(text) > MAX_TEXT_CHARS:
             raise ValueError("prompt is invalid")
-        return kind, key, {"text": text}, command_id
+        steer = value.get("steer", False)
+        if not isinstance(steer, bool):
+            raise ValueError("steer must be a boolean")
+        return kind, key, {"text": text, **({"steer": True} if steer else {})}, command_id
+    if kind in ("withdraw_prompt", "steer_prompt"):
+        prompt_id = value.get("prompt_id")
+        if not isinstance(prompt_id, str) or not _COMMAND_ID.fullmatch(prompt_id):
+            raise ValueError("prompt_id is invalid")
+        return kind, key, {"prompt_id": prompt_id}, command_id
     if kind in ("approve", "reject"):
         return kind, key, {"approval_id": _identity(value.get("approval_id"))}, command_id
     if kind == "answer":
@@ -381,6 +391,7 @@ def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, previe
         "opened_at": int(view.get("opened_at") or 0),
         "updated_at": max(updated_at, int(view.get("opened_at") or 0)),
         "catalog_rev": int(view.get("catalog_rev") or 0),
+        "queued": int(view.get("queued") or 0),
         "preview": preview,
     }
     if key.agent_id == "claude" and capabilities.get("presence_only") is True and view.get("lifecycle") == "active":

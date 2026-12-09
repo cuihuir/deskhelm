@@ -33,7 +33,7 @@ from deskhelm_client import (
     tool_text,
 )
 from deskhelm_client.transcript import Transcript
-from deskhelm_client.texts import presence_only
+from deskhelm_client.texts import QUEUE_TEXT, presence_only
 from deskhelm_protocol import SessionKey
 
 MAX_DETAIL_EVENTS = 8
@@ -79,6 +79,9 @@ def item_line(item: dict[str, Any], speaker: str) -> str:
         answers = "；".join(" ".join(answer.split()) for items in (item.get("answers") or {}).values() for answer in items)
         return (f"提问：{asked or item['prompt']}" + (f" · {ended}" if ended else "")
                 + (f"：{answers}" if ended and answers else ""))
+    if kind == "queued":
+        state = QUEUE_TEXT.get(item["outcome"] if item["status"] == "failed" else "queued", "")
+        return f"你：{' '.join(item['text'].split())} · {state}"
     return outcome_text({"status": item["status"], "failure": item["code"] or None})
 
 

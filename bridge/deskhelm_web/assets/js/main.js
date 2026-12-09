@@ -52,6 +52,23 @@ const actions = {
     if (store.canControl(session)) await run("interrupt", session);
   },
   respond,
+  // A withdrawn prompt goes back to the composer, so it can be changed and sent again.
+  async withdraw(session, item) {
+    if (!store.canControl(session) || store.state.acting.has(item.command_id)) return;
+    store.setActing(item.command_id, true);
+    const result = await run("withdraw_prompt", session, { prompt_id: item.command_id });
+    store.setActing(item.command_id, false);
+    if (result.ok && result.payload.code === "withdrawn" && composer) composer.restore(session.key, item.text);
+  },
+  async steerQueued(session, item) {
+    if (!store.canControl(session) || store.state.acting.has(item.command_id)) return;
+    store.setActing(item.command_id, true);
+    await run("steer_prompt", session, { prompt_id: item.command_id });
+    store.setActing(item.command_id, false);
+  },
+  putBack(key, text) {
+    if (composer) composer.restore(key, text);
+  },
   async loadCatalog(session) {
     if (!store.canControl(session)) return;
     const rev = session.catalog_rev;

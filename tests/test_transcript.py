@@ -243,6 +243,50 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(trimmed[-1], {"op": "remove", "id": "m:m1"})
         self.assertEqual([item["id"] for item in by_size.items()], ["m:m2"])
 
+    def test_a_queued_prompt_waits_apart_and_leaves_when_it_is_sent(self) -> None:
+        transcript = Transcript()
+        queued = transcript.apply(_event("prompt_queued", {"text": "later", "attachment": True}, correlation="cmd-1"))
+        again = transcript.apply(_event("prompt_queued", {"text": "later"}, correlation="cmd-1", at=2000))
+        transcript.apply(_event("prompt_queued", {"text": "kept"}, correlation="cmd-2"))
+        sent = transcript.apply(_event("prompt_unqueued", {"outcome": "delivered"}, correlation="cmd-1"))
+        message = transcript.apply(_message("cmd-1", "user", "complete", "later"))
+
+        self.assertEqual(queued, [{"op": "upsert", "item": {
+            "id": "q:cmd-1", "type": "queued", "seq": 1, "at": 1000, "command_id": "cmd-1", "text": "later",
+            "attachment": True, "status": "queued", "outcome": ""}}])
+        self.assertEqual(again, [])
+        self.assertEqual(sent, [{"op": "remove", "id": "q:cmd-1"}])
+        self.assertEqual(message[0]["item"]["id"], "m:cmd-1")
+        self.assertEqual([item["id"] for item in transcript.items()], ["q:cmd-2", "m:cmd-1"])
+
+    def test_a_queued_prompt_that_was_not_sent_says_why(self) -> None:
+        transcript = Transcript()
+        for index, outcome in enumerate(("undelivered", "unsupported", "unknown", "garbled", "withdrawn")):
+            transcript.apply(_event("prompt_queued", {"text": outcome}, correlation=f"cmd-{index}"))
+            transcript.apply(_event("prompt_unqueued", {"outcome": outcome}, correlation=f"cmd-{index}"))
+        late = transcript.apply(_event("prompt_unqueued", {"outcome": "delivered"}, correlation="cmd-0"))
+
+        self.assertEqual([(item["text"], item["status"], item["outcome"]) for item in transcript.items()], [
+            ("undelivered", "failed", "undelivered"),
+            ("unsupported", "failed", "unsupported"),
+            ("unknown", "failed", "unknown"),
+            ("garbled", "failed", "unknown"),
+        ])
+        self.assertEqual(late, [])
+
+    def test_a_waiting_prompt_outlasts_the_bounds_until_it_leaves_the_queue(self) -> None:
+        transcript = Transcript(max_items=2)
+        transcript.apply(_event("prompt_queued", {"text": "later"}, correlation="cmd-1"))
+        for ref in ("m1", "m2", "m3"):
+            transcript.apply(_message(ref, "assistant", "complete", ref))
+        waiting = [item["id"] for item in transcript.items()]
+        transcript.apply(_event("prompt_unqueued", {"outcome": "unknown"}, correlation="cmd-1"))
+        dropped = transcript.apply(_message("m4", "assistant", "complete", "m4"))
+
+        self.assertEqual(waiting, ["q:cmd-1", "m:m3"])
+        self.assertEqual(dropped[-1], {"op": "remove", "id": "q:cmd-1"})
+        self.assertEqual([item["id"] for item in transcript.items()], ["m:m3", "m:m4"])
+
     def test_the_preview_is_the_latest_message_or_tool(self) -> None:
         transcript = Transcript()
         self.assertEqual(transcript.preview(), "")
