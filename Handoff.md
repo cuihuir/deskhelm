@@ -10,6 +10,9 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 DeskHelm v0.5.0 (Android version code 3) releases the two Claude changes
 below with the v0.4.0 installer layout and Android signing identity.
+[v0.5.0 is published as Latest](https://github.com/cuihuir/deskhelm/releases/tag/v0.5.0)
+at `6998665`. Its APK signer matches v0.4.0's, so it upgrades that release
+in place. The development Xiaomi keeps its debug build.
 
 Android and Web follow a running turn of the
 foreground Claude route. The session mod forwards each stored main-loop
@@ -510,6 +513,14 @@ produced. Final no-hardware regression: 407 tests passed.
 
 ## Validation
 
+- v0.5.0 release: all 504 no-hardware tests and 113 Chrome page checks
+  passed on the release commit. Android release lint reported no errors and
+  12 warnings. The signed APK passed alignment and v2/v3 verification with
+  signer SHA-256 `869ca359…f83a`, application ID `io.deskhelm.android`,
+  debuggable false and version 3 / 0.5.0. The public assets matched
+  `SHA256SUMS`. From an empty Linux home, the public installer installed
+  0.5.0, ran a second time, and its Bridge served a simulated session.
+
 - 2026-12-08 Claude operator settings and interrupt: all 504 no-hardware
   tests passed in the voice-runtime environment, including five new live-host
   tests. The Chrome page check passed, and every page and mod module passed
@@ -606,6 +617,9 @@ produced. Final no-hardware regression: 407 tests passed.
   text block does not stream line by line: Claude Code 2.1.312
   `MessageDisplay` deltas carry ids that match neither the turn nor the
   stored row.
+- An in-place upgrade from the v0.4.0 APK to v0.5.0 was not run on a
+  device; only the matching signer, package and higher version code were
+  checked.
 - Claude model switching and interrupt on Android: the APK, link and
   sessions are updated, but no switch or interrupt has been checked on the
   phone yet. Building needs JDK 17 or 21; this machine has only a JDK 25
