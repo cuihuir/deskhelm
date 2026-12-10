@@ -1,12 +1,36 @@
 # Handoff
 
-Date: 2026-12-09
+Date: 2026-12-10
 
 Project: DeskHelm
 
 Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
+
+DeskHelm 0.6.1 (2026-12-10) ships three Linux-side fixes after v0.6.0. The
+Android app is unchanged and keeps version code 4 / 0.6.0. The release attaches
+v0.6.0's signed `DeskHelm.apk` byte for byte so the README's latest-download
+link keeps working, and its notes say that the app is unchanged.
+
+- The Bridge no longer counts a subscription's replay against its 512-frame
+  outbound queue. With six sessions the replay reached 599 events, so the
+  Bridge closed every new Web and Android subscription before it finished, and
+  `deskhelm web` reported the Bridge unavailable while sessions kept working.
+  The user's Bridge restarted with this fix; hosts, the web page and the link
+  reconnected.
+- A foreground Claude approval stays open while the terminal dialog waits, up
+  to 30 minutes, instead of expiring after 25 seconds while the terminal still
+  asked. A card answered in the terminal still closes only when its tool ends.
+- The visible text of a Claude thinking block is shown with the replies.
+  Through the Magpie gateway, the agent's notes between tool calls arrive as
+  such blocks, so Android and Web showed only tool rows between replies.
+  [ADR 0060](docs/decisions/0060-claude-open-approvals-and-visible-thinking.md)
+
+The last two take effect in a Claude terminal only after it restarts; the
+user's terminals still run the earlier host and mod, and the user restarts
+them when convenient. The user's Bridge already runs the first fix. The user
+chose not to restart any session for this release.
 
 DeskHelm 0.6.0 (Android version code 4) lets Android and Web send while an
 agent works. The Bridge queues a prompt until the turn ends, at most eight per
@@ -28,11 +52,9 @@ same debug signer, pairings kept). The user's Bridge, discovery and
 Claude terminals were not restarted. Their older hosts reconnected: prompts to
 those sessions queue, but send now appears only after each terminal is
 restarted by hand. NovaSlicer was working and reconnected under a new Bridge
-key. For trying the feature from the phone, a test session runs in
-`tmux -L deskhelm-test` (session `queue-test`) on `/tmp/deskhelm-queue-test`.
-`sleep`, `echo` and `date` are pre-approved there, and it uses the user's
-Claude account at max effort. Stop it with `tmux -L deskhelm-test kill-server`,
-then remove the directory.
+key. The phone test session in `tmux -L deskhelm-test` on
+`/tmp/deskhelm-queue-test` exited at 10:09 on 2026-12-10; remove its directory
+and tmux server when they are no longer wanted.
 
 DeskHelm v0.5.0 (Android version code 3) released the two Claude changes
 below with the v0.4.0 installer layout and Android signing identity.
@@ -543,6 +565,17 @@ produced. Final no-hardware regression: 407 tests passed.
 
 ## Validation
 
+- 2026-12-10 fixes after v0.6.0: all 533 no-hardware tests passed in the
+  voice-runtime environment, including two server tests (a 30-event replay
+  through a 4-frame live queue, and live frames past the bound still closing
+  the connection) and two Claude host tests (repeated exchanges, a request
+  the mod stopped asking about, and the limit). The new replay test failed
+  against the previous `server.py`. The mod passed the Node syntax check. An
+  isolated Claude Code 2.1.312 with a scripted fixture showed thinking text
+  before and after a tool as assistant messages, approved a request held for
+  50 seconds from the operator, and closed a card answered in the terminal as
+  native when its command ended 12 seconds later.
+
 - 2026-12-10, on the phone: the user tried queued prompts and send now from
   the 0.6.0 debug app on the Claude test session and reported that they
   worked. The user declined a live Codex check. The phone's debug build and
@@ -680,6 +713,11 @@ produced. Final no-hardware regression: 407 tests passed.
   sessions are updated, but no switch or interrupt has been checked on the
   phone yet. Building needs JDK 17 or 21; this machine has only a JDK 25
   runtime, and each build so far used a temporary download.
+- ADR 0060 was checked against a scripted fixture, not a live Magpie session
+  or the phone. The mod API reports no event when the terminal answers a
+  dialog, so such a card stays open until its tool finishes; an operator
+  decision in that time arrives after the terminal's and changes nothing. The
+  stream-json route still skips thinking.
 - Queued prompts and send now were not checked with a live Codex session
   (codex-cli 0.174.0 is installed; the latest recorded Codex check is 0.172)
   or with Grok. Old hosts reconnect to a 0.6.0 Bridge without `steer`, so
@@ -728,4 +766,8 @@ produced. Final no-hardware regression: 407 tests passed.
 - `deskhelm codex --voice` needs the configured USB microphone; without it,
   add `--default-source`. The voice host logs to `codex-<digest>-voice.log`
   and the Bridge to `bridge.log`, both in `$XDG_RUNTIME_DIR/deskhelm/`.
+- Through the user's remote Magpie gateway (0.1.3533), a long Claude session
+  in auto mode fails every request with `argument list too long`; leave auto
+  mode or resume with `--dangerously-skip-permissions`. Details are in
+  `~/Documents/fedora_enhance/docs/terminal/claude-magpie-ssh.md`.
 - `t.sh` is a local script and stays untracked.

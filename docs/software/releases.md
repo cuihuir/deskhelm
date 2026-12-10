@@ -50,3 +50,10 @@ provide the public signer certificate SHA-256 for verification.
    the signed APK from the same release. Mark a stable release as latest
    when it should serve the default installer URL. Download the published
    assets, check their hashes and run the public installer in a clean account.
+
+A release that changes nothing under `android/` keeps `versionCode` and
+`versionName` and skips step 2. Download the previous release's
+`DeskHelm.apk`, check it against that release's `SHA256SUMS` and signer, and
+attach it unchanged, so `releases/latest/download/DeskHelm.apk` still serves
+the app. The release notes say that the app is unchanged and link to the
+release that built it.
