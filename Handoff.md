@@ -20,10 +20,19 @@ withdrawn from the composer. The capability `steer` replaces
 `prompt_while_busy`, so every process and the Android app must be upgraded
 together. [ADR 0059](docs/decisions/0059-queued-prompts-and-send-now.md)
 [v0.6.0 is published as Latest](https://github.com/cuihuir/deskhelm/releases/tag/v0.6.0)
-at `46994ba`, signed with the v0.4.0 and v0.5.0 identity. The user's own
-Bridge, `deskhelm link` and terminals still run 0.5.0 code, and the phone
-keeps its debug build, which cannot send prompts to a 0.6.0 Bridge. Restart
-them only after the phone has the 0.6.0 debug APK.
+at `46994ba`, signed with the v0.4.0 and v0.5.0 identity. On 2026-12-10 the
+0.6.0 debug APK was installed on the Xiaomi over USB adb (version code 4, the
+same debug signer, pairings kept). The user's Bridge, discovery and
+`deskhelm link` then restarted with 0.6.0, and the link again runs from
+`deskhelm relay` in its kitty window. At the user's request, their foreground
+Claude terminals were not restarted. Their older hosts reconnected: prompts to
+those sessions queue, but send now appears only after each terminal is
+restarted by hand. NovaSlicer was working and reconnected under a new Bridge
+key. For trying the feature from the phone, a test session runs in
+`tmux -L deskhelm-test` (session `queue-test`) on `/tmp/deskhelm-queue-test`.
+`sleep`, `echo` and `date` are pre-approved there, and it uses the user's
+Claude account at max effort. Stop it with `tmux -L deskhelm-test kill-server`,
+then remove the directory.
 
 DeskHelm v0.5.0 (Android version code 3) released the two Claude changes
 below with the v0.4.0 installer layout and Android signing identity.
