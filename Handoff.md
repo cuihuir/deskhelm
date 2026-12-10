@@ -543,6 +543,12 @@ produced. Final no-hardware regression: 407 tests passed.
 
 ## Validation
 
+- 2026-12-10, on the phone: the user tried queued prompts and send now from
+  the 0.6.0 debug app on the Claude test session and reported that they
+  worked. The user declined a live Codex check. The phone's debug build and
+  the workstation run the v0.6.0 sources; only Handoff.md changed since the
+  tag.
+
 - v0.6.0 release: all 529 no-hardware tests passed on the release commit.
   Android release lint reported no errors and 12 warnings. The signed APK
   passed alignment and v2/v3 verification with signer SHA-256
@@ -674,10 +680,11 @@ produced. Final no-hardware regression: 407 tests passed.
   sessions are updated, but no switch or interrupt has been checked on the
   phone yet. Building needs JDK 17 or 21; this machine has only a JDK 25
   runtime, and each build so far used a temporary download.
-- Queued prompts and send now were not checked on the phone, with a live
-  Codex session or with Grok. Old hosts reconnect to a 0.6.0 Bridge without
-  `steer`, so send now appears only after each terminal restarts with 0.6.0.
-  An older Android build cannot send prompts to a 0.6.0 Bridge.
+- Queued prompts and send now were not checked with a live Codex session
+  (codex-cli 0.174.0 is installed; the latest recorded Codex check is 0.172)
+  or with Grok. Old hosts reconnect to a 0.6.0 Bridge without `steer`, so
+  send now appears only after each terminal restarts with 0.6.0. An older
+  Android build cannot send prompts to a 0.6.0 Bridge.
 - Left from the review: a streamed reply still redraws its whole message,
   throttled by its length; the 5 s SSE send timeout may cut a large snapshot
   to a slow remote browser; `tests.test_host_link` leaves a ResourceWarning;
