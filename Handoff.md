@@ -12,6 +12,8 @@ DeskHelm 0.6.1 (2026-12-10) ships three Linux-side fixes after v0.6.0. The
 Android app is unchanged and keeps version code 4 / 0.6.0. The release attaches
 v0.6.0's signed `DeskHelm.apk` byte for byte so the README's latest-download
 link keeps working, and its notes say that the app is unchanged.
+[v0.6.1 is published as Latest](https://github.com/cuihuir/deskhelm/releases/tag/v0.6.1)
+at `4e310c3`, with bilingual notes.
 
 - The Bridge no longer counts a subscription's replay against its 512-frame
   outbound queue. With six sessions the replay reached 599 events, so the
@@ -564,6 +566,15 @@ produced. Final no-hardware regression: 407 tests passed.
   user's shell configuration at their request.
 
 ## Validation
+
+- v0.6.1 release: all 533 no-hardware tests and 122 Chrome page checks passed
+  on the release commit. Nothing under `android/` changed since v0.6.0, so no
+  APK was built: v0.6.0's published `DeskHelm.apk` matched its `SHA256SUMS`,
+  signer `869ca359…f83a`, version 4 / 0.6.0 and debuggable false, and was
+  attached unchanged. The public assets matched `SHA256SUMS`, and the latest
+  APK link served the v0.6.0 file. From an empty Linux home, the public
+  installer installed 0.6.1 and ran a second time; its Bridge served a
+  simulated session to an interaction subscriber and took a prompt.
 
 - 2026-12-10 fixes after v0.6.0: all 533 no-hardware tests passed in the
   voice-runtime environment, including two server tests (a 30-event replay
