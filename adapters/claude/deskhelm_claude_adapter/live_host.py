@@ -37,7 +37,12 @@ _HEARTBEAT_SECONDS = 12
 _POLL_WAIT_SECONDS = 4
 _OFFER_SECONDS = 2
 _ACK_SECONDS = 4
-_APPROVAL_SECONDS = 25  # The mod's HTTP API gives one call 30 seconds.
+# A remote approval stays open while the terminal's dialog waits, up to this
+# long. The mod's HTTP API gives one call 30 seconds, so the mod asks again
+# after each exchange; a request it stops asking about has left its dialog.
+_APPROVAL_SECONDS = 30 * 60
+_PERMISSION_EXCHANGE_SECONDS = 20
+_PERMISSION_GRACE_SECONDS = 10
 _MAX_APPROVALS = 8
 _MAX_PER_TURN_APPROVALS = 64
 _MAX_RUNNING_TOOLS = 64
@@ -88,6 +93,9 @@ class _Permission:
     result: Future[EffectOutcome] | None = None
     ack_deadline: float = 0
     offered: bool = False
+    # Whether the mod is in an exchange about it, and when its last one ended.
+    asking: bool = False
+    asked: float = 0
 
 
 def _capabilities(approvals: bool = False, controls: frozenset[str] = frozenset()) -> CapabilityMatrix:
@@ -290,6 +298,8 @@ class LiveClaude:
                     self._end_permission(provider_ref, "cancelled", "unknown")
                 elif now >= permit.deadline:
                     self._end_permission(provider_ref, "expired")
+                elif not permit.offered and not permit.asking and now - permit.asked >= _PERMISSION_GRACE_SECONDS:
+                    self._end_permission(provider_ref, "cancelled")
             if self.link.connected_session() != self._key:
                 self._close_marker()
                 return
@@ -696,16 +706,53 @@ class LiveClaude:
 
     def _open_permission(self, message: dict[str, Any], connection: socket.socket) -> dict[str, Any]:
         provider_ref = identity_field(message.get("id"), "permission id")
+        permit = self._permissions.get(provider_ref)
+        if permit is None:
+            permit = self._new_permission(provider_ref, message)
+            if permit is None:
+                return {}
+        elif permit.asking or permit.offered:
+            return {}
+        permit.asking = True
+        exchange_end = time.monotonic() + _PERMISSION_EXCHANGE_SECONDS
+        try:
+            while self._permissions.get(provider_ref) is permit:
+                # EOF or unexpected additional bytes means the native hook has
+                # already left this exchange. No response can answer its dialog.
+                now = time.monotonic()
+                disconnected = _peer_left(connection)
+                if disconnected or now >= permit.deadline:
+                    self._end_permission(provider_ref, "cancelled" if disconnected else "expired")
+                    break
+                if permit.decision is not None:
+                    if self._writer_conflict.detected:
+                        break
+                    if not self._foreground():
+                        self._retire()
+                        break
+                    permit.offered = True
+                    permit.ack_deadline = now + _ACK_SECONDS
+                    return {"decision": permit.decision}
+                if now >= exchange_end:
+                    # The dialog still waits; the mod asks again and the card stays open.
+                    return {"wait": True}
+                self._changed.wait(min(0.1, permit.deadline - now, exchange_end - now))
+            return {}
+        finally:
+            permit.asking = False
+            permit.asked = time.monotonic()
+
+    def _new_permission(self, provider_ref: str, message: dict[str, Any]) -> _Permission | None:
         tool = _label(message.get("tool"))
         if (self._turn is None or tool == "AskUserQuestion" or tool == "tool"
                 or self.capabilities.approvals is not ApprovalSupport.ANSWERABLE
                 or self._writer_conflict.detected
                 or provider_ref in self._seen_permissions or len(self._permissions) >= _MAX_APPROVALS
                 or len(self._seen_permissions) >= _MAX_PER_TURN_APPROVALS):
-            return {}
+            return None
         detail = message.get("detail")
         if not isinstance(detail, str) or not detail or len(detail) > MAX_DETAIL_CHARS:
-            return {}
+            return None
         detail = _text(detail, MAX_DETAIL_CHARS)
         expires = int((time.time() + _APPROVAL_SECONDS) * 1000)
         request = OpenRequest(provider_ref, RequestKind.APPROVAL, f"Allow {tool}?", expires, True, detail)
@@ -716,25 +763,7 @@ class LiveClaude:
             "provider_ref": provider_ref, "kind": request.kind.value, "summary": request.summary,
             "expires_at": expires, "answerable": True,
         }, {"detail": detail})
-        while self._permissions.get(provider_ref) is permit:
-            # EOF or unexpected additional bytes means the native hook has
-            # already left this exchange. No response can answer its dialog.
-            now = time.monotonic()
-            disconnected = _peer_left(connection)
-            if disconnected or now >= permit.deadline:
-                self._end_permission(provider_ref, "cancelled" if disconnected else "expired")
-                break
-            if permit.decision is not None:
-                if self._writer_conflict.detected:
-                    break
-                if not self._foreground():
-                    self._retire()
-                    break
-                permit.offered = True
-                permit.ack_deadline = now + _ACK_SECONDS
-                return {"decision": permit.decision}
-            self._changed.wait(min(0.1, permit.deadline - now))
-        return {}
+        return permit
 
     def _permission_result(self, message: dict[str, Any]) -> None:
         provider_ref = identity_field(message.get("id"), "permission id")

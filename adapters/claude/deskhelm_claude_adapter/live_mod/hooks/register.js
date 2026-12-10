@@ -328,11 +328,16 @@ async function offerPermission($, next, scope, tool) {
   next.signal.addEventListener("abort", cancelled, { once: true });
   try {
     await eventTail;
-    if (tool.ticket !== ticket || current !== scope || next.signal.aborted) return;
-    const response = await Promise.race([
-      post($, "/permission", scope, { id: ticket.id, tool: tool.name, detail: tool.detail }),
-      ended,
-    ]);
+    let response;
+    // One exchange stays within the HTTP call's limit. While the terminal's
+    // dialog waits, the host keeps the card open and the mod asks again.
+    do {
+      if (tool.ticket !== ticket || current !== scope || next.signal.aborted) return;
+      response = await Promise.race([
+        post($, "/permission", scope, { id: ticket.id, tool: tool.name, detail: tool.detail }),
+        ended,
+      ]);
+    } while (response?.wait === true);
     if (response?.decision !== "approve" && response?.decision !== "reject") return;
     const valid = await $.session.id() === scope.id
       && current === scope && tool.ticket === ticket && !next.signal.aborted;
@@ -412,6 +417,11 @@ export function register(on) {
       for (const block of message.content) {
         if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
           show($, scope, "reply", { text: block.text.slice(0, maxText) });
+        } else if (block?.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) {
+          // Visible thinking text, such as the notes a gateway like Magpie
+          // relays between tool calls, goes with the replies. Hidden thinking
+          // and signatures stay with Claude (ADR 0060).
+          show($, scope, "reply", { text: block.thinking.slice(0, maxText) });
         } else if (block?.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
           show($, scope, "tool_start", { id: block.id, tool: block.name, title: toolTitle(block.input) });
         }

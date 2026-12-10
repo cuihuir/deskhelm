@@ -270,7 +270,8 @@ Hardware transport decisions remain open.
   complete fact states `completed`, `failed`, or `declined` (refused before
   it ran), and an exit code comes only from the vendor. Do not publish
   reasoning, working directories, image bytes, local image paths, or vendor
-  error text.
+  error text. The Claude foreground route shows the visible text of a thinking
+  block, never hidden thinking or signatures (ADR 0060).
 - Publish each accepted prompt once as a complete user message correlated by
   its command id; one matching vendor echo is not published again (ADR 0042).
 - Never place prompts in process arguments. Prefer bounded stdin, suppress
@@ -365,8 +366,9 @@ Hardware transport decisions remain open.
   selection, preserve a surviving key across a Bridge-only restart, and
   leave unbound verified terminals discoverable. Send idle-session text
   once with `$.prompt.submit({ text, asUser: true })` and correlate its vendor
-  echo by origin. Publish each stored main-loop text block, tool use and tool
-  result while the turn runs. Skip thinking, subagent rows and engine
+  echo by origin. Publish each stored main-loop text block, the visible text
+  of a thinking block, tool use and tool result while the turn runs. Skip
+  empty or redacted thinking, signatures, subagent rows and engine
   stand-ins, and mark a tool declined only after a DeskHelm refusal. Offer
   model, effort, interrupt and steer as the mod declares them. The mod holds
   one prompt sent now, appends it as a user row with `$.session.append` after
@@ -382,6 +384,9 @@ Hardware transport decisions remain open.
   from the current main turn. Claude arbitrates with the terminal. Close the
   Bridge card on native resolution and keep uncertain delivery explicit.
   Observe and reconnect without submitting a turn. [ADR 0057](docs/decisions/0057-claude-native-terminal-bridge.md)
+  Keep the card open while the terminal dialog waits, up to 30 minutes: one
+  exchange lasts at most 20 seconds and the mod asks again; a request it
+  stops asking about for 10 seconds is cancelled. [ADR 0060](docs/decisions/0060-claude-open-approvals-and-visible-thinking.md)
 - Respect the native UUID writer reservation when a shell-routed launch
   explicitly selects an existing session. Before remote prompts and approval
   decisions, a verified second live Claude writer for that UUID fences the

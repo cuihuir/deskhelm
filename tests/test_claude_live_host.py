@@ -331,6 +331,44 @@ with socket.socket(socket.AF_UNIX) as sock:
         self.assertEqual(self._post("/permission", id="remote-request", tool="Bash", detail="remote"), (200, {}))
         self._until(lambda: not self.client.console().approvals(key))
 
+    def test_an_approval_stays_open_across_exchanges_while_the_dialog_waits(self):
+        key = self._select(approvals=True)
+        self._event("turn_start", turn_id="edit-turn")
+        ask = {"id": "slow-request", "tool": "Edit", "detail": "/work/notes.md"}
+        with patch.object(live_host, "_PERMISSION_EXCHANGE_SECONDS", 0.2):
+            self.assertEqual(self._post("/permission", **ask), (200, {"wait": True}))
+            ticket = self._until(lambda: self.client.console().approvals(key))[0]
+            self.assertGreater(ticket["expires_at"] - time.time() * 1000, 25 * 60 * 1000)
+            self.assertEqual(self._post("/permission", **ask), (200, {"wait": True}))
+            self.assertEqual([item["approval_id"] for item in self.client.console().approvals(key)],
+                             [ticket["approval_id"]])
+            decision = self.work.submit(self.client.command, "approve", key, {"approval_id": ticket["approval_id"]})
+            self._until(lambda: getattr(self.host._permissions.get("slow-request"), "decision", None))
+            self.assertEqual(self._post("/permission", **ask), (200, {"decision": "approve"}))
+        self.assertEqual(self._post("/permission-result", id="slow-request", status="accepted"), (200, {}))
+        self.assertEqual(decision.result(timeout=2).code, "dispatched")
+        self._until(lambda: not self.client.console().approvals(key))
+
+    def test_an_approval_ends_when_the_mod_stops_asking_or_its_limit_passes(self):
+        key = self._select(approvals=True)
+        self._event("turn_start", turn_id="tool-turn")
+
+        def resolutions():
+            return [event["payload"]["by"] for event in self.interactions if event["kind"] == "approval_resolved"]
+
+        with patch.object(live_host, "_PERMISSION_EXCHANGE_SECONDS", 0.1), \
+                patch.object(live_host, "_PERMISSION_GRACE_SECONDS", 0.3):
+            self.assertEqual(self._post("/permission", id="left", tool="Bash", detail="make"), (200, {"wait": True}))
+            left = self._until(lambda: self.client.console().approvals(key))[0]
+            # Nobody asks again: the mod's hook has left the dialog.
+            self._until(lambda: not self.client.console().approvals(key))
+        with patch.object(live_host, "_APPROVAL_SECONDS", 0.3):
+            self.assertEqual(self._post("/permission", id="old", tool="Bash", detail="make"), (200, {}))
+        self._until(lambda: len(resolutions()) == 2)
+        self.assertEqual(resolutions(), ["cancelled", "expired"])
+        self.assertEqual(self.client.command("approve", key, {"approval_id": left["approval_id"]}).code,
+                         "approval_already_decided")
+
     def test_competing_writer_fences_remote_decisions_and_leaves_native_terminal_usable(self):
         self.host._executable = "claude"
         key = self._select(approvals=True)

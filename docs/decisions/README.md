@@ -195,3 +195,7 @@ turn, with the choice saved as Claude saves its own.
 [0059 · Queued prompts and send now](0059-queued-prompts-and-send-now.md)
 queues a prompt sent during a turn in the Bridge until the turn ends, and lets
 the operator send it into the running turn or withdraw it.
+
+[0060 · Open Claude approvals and visible thinking](0060-claude-open-approvals-and-visible-thinking.md)
+keeps a foreground Claude approval open while its terminal dialog waits, and
+shows the visible text of thinking blocks with the replies.

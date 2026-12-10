@@ -1,6 +1,8 @@
 # ADR 0057. Connect the foreground Claude Code terminal at launch
 
-Status: Accepted
+Status: Accepted. ADR 0058 moves model, effort and interrupt to the operator;
+ADR 0060 keeps approvals open while the dialog waits and shows visible
+thinking text.
 
 The operator should be able to continue work while the original Claude Code
 terminal remains open. Claude Code owns its conversation, permissions, and
