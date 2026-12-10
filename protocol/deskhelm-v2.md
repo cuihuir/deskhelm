@@ -311,5 +311,6 @@ sessions; without it, a choice applies to the session's later turns only.
 - Defaults: 32 managed sessions, 12 observed sessions, 32 managed host
   connections, 12 observed host connections, 16 clients, 64 total connections, 1024
   receipts, 16 approvals per session, 8 waiting prompts per session, 512 queued
-  frames per connection. A full outbound queue closes that connection; the
-  client resubscribes.
+  live frames per connection. A subscription's replay does not count, since the
+  interaction window bounds it. A full outbound queue closes that connection;
+  the client resubscribes.

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import contextlib
+import io
 from pathlib import Path
+from queue import Queue
 import select
 import socket
 import tempfile
@@ -8,7 +11,7 @@ import time
 from typing import Any
 import unittest
 
-from deskhelm_core.server import BridgeServer
+from deskhelm_core.server import BridgeServer, _Peer as ServerPeer
 from deskhelm_protocol import FrameDecoder, encode_frame
 
 
@@ -161,6 +164,53 @@ class BridgeServerTests(unittest.TestCase):
 
     def test_socket_is_private_to_the_user(self) -> None:
         self.assertEqual(self.path.stat().st_mode & 0o077, 0)
+
+    def test_a_late_operator_gets_a_replay_larger_than_the_live_queue(self) -> None:
+        path = self.path.with_name("small-queue.sock")
+        server = BridgeServer(path, instance_id="small-queue", writer_queue_frames=4, tick_seconds=0.05)
+        server.start()
+        self.addCleanup(server.close)
+        host = _Peer(path)
+        self.addCleanup(host.close)
+        host.send({"type": "hello", "protocol_version": 2, "role": "host", "client_id": "host"})
+        host.next("hello_ok")
+        host.send({"type": "session_open", "session": SESSION, "runtime": RUNTIME, "capabilities": CAPS})
+        host.next("session_open_result")
+        for seq in range(1, 31):
+            host.send({"type": "fact", "seq": seq, "kind": "message",
+                       "meta": {"message_ref": f"m{seq}", "role": "assistant", "phase": "complete"},
+                       "content": {"text": f"reply {seq}"}})
+        time.sleep(0.3)
+        client = _Peer(path)
+        self.addCleanup(client.close)
+        client.send({"type": "hello", "protocol_version": 2, "role": "client", "client_id": "web", "tier": "operator"})
+        client.send({"type": "subscribe", "stream": "interaction", "confirm": True})
+        snapshot = client.next("snapshot")
+        replayed = [client.next("interaction") for _ in range(snapshot["events"])]
+        client.next("subscribed")
+
+        self.assertEqual(snapshot["events"], 30)
+        self.assertTrue(all(frame["replay"] for frame in replayed))
+        self.assertEqual(replayed[-1]["event"]["payload"]["text"], "reply 30")
+
+    def test_live_frames_past_the_queue_bound_close_the_connection(self) -> None:
+        server = BridgeServer(self.path.with_name("unused.sock"), writer_queue_frames=2)
+        mine, theirs = socket.socketpair()
+        self.addCleanup(mine.close)
+        self.addCleanup(theirs.close)
+        peer = ServerPeer("peer-1", mine, Queue())
+        for _ in range(5):
+            server._enqueue(peer, b"replay\n", counted=False)
+        server._enqueue(peer, b"live\n")
+        server._enqueue(peer, b"live\n")
+        within = peer.closing.is_set()
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            server._enqueue(peer, b"live\n")
+
+        self.assertFalse(within)
+        self.assertTrue(peer.closing.is_set())
+        self.assertEqual(theirs.recv(16), b"")
+        self.assertIn("outbound queue was full", log.getvalue())
 
 
 if __name__ == "__main__":

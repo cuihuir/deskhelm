@@ -11,9 +11,10 @@ from dataclasses import dataclass, field
 import fcntl
 import os
 from pathlib import Path
-from queue import Empty, Full, Queue
+from queue import Empty, Queue
 import select
 import socket
+import sys
 from threading import Event, Lock, Thread
 import time
 from typing import Any
@@ -39,6 +40,9 @@ class _Peer:
     sock: socket.socket
     outbox: Queue[Any]
     closing: Event = field(default_factory=Event)
+    # Queued frames that count against the writer bound; a replay does not.
+    live: int = 0
+    lock: Lock = field(default_factory=Lock)
 
 
 class BridgeServer:
@@ -132,7 +136,7 @@ class BridgeServer:
             with self._peers_lock:
                 full = len(self._peers) >= self.max_connections
                 if not full:
-                    peer = _Peer(uuid.uuid4().hex[:12], sock, Queue(maxsize=self.writer_queue_frames))
+                    peer = _Peer(uuid.uuid4().hex[:12], sock, Queue())
                     self._peers[peer.connection_id] = peer
             if full:
                 sock.close()
@@ -166,18 +170,21 @@ class BridgeServer:
             return
         finally:
             peer.closing.set()
-            self._enqueue(peer, _CLOSE)
+            self._enqueue(peer, _CLOSE, counted=False)
             self._inbox.put(("disconnect", peer.connection_id))
 
     def _write_loop(self, peer: _Peer) -> None:
         try:
             while not self._stop.is_set():
                 try:
-                    item = peer.outbox.get(timeout=_POLL_SECONDS)
+                    item, counted = peer.outbox.get(timeout=_POLL_SECONDS)
                 except Empty:
                     if peer.closing.is_set() and peer.outbox.empty():
                         return
                     continue
+                if counted:
+                    with peer.lock:
+                        peer.live -= 1
                 if item is _CLOSE:
                     return
                 peer.sock.sendall(item)
@@ -221,7 +228,7 @@ class BridgeServer:
             if peer is None:
                 continue
             if isinstance(output, Close):
-                self._enqueue(peer, _CLOSE)
+                self._enqueue(peer, _CLOSE, counted=False)
                 peer.closing.set()
                 continue
             assert isinstance(output, Send)
@@ -230,20 +237,33 @@ class BridgeServer:
             except WireError:
                 self._fail(peer, "frame_too_large", "a frame exceeded the size limit")
                 continue
-            self._enqueue(peer, data)
+            self._enqueue(peer, data, counted=output.frame.get("replay") is not True)
 
-    def _enqueue(self, peer: _Peer, item: Any) -> None:
-        try:
-            peer.outbox.put_nowait(item)
-        except Full:
+    def _enqueue(self, peer: _Peer, item: Any, *, counted: bool = True) -> None:
+        """Queue one frame for the peer's writer.
+
+        Live frames are bounded per peer. A subscription replays every
+        session's interaction window at once; the window bounds that replay,
+        so its frames do not count, and a late operator receives all of it.
+        """
+        with peer.lock:
+            full = counted and peer.live >= self.writer_queue_frames
+            if not full:
+                if counted:
+                    peer.live += 1
+                peer.outbox.put_nowait((item, counted))
+        if full:
             # A full queue is terminal; the peer must reconnect and resubscribe.
+            if not peer.closing.is_set():
+                print(f"deskhelm bridge v2: closed connection {peer.connection_id}: its outbound queue was full",
+                      file=sys.stderr, flush=True)
             peer.closing.set()
             _shutdown(peer.sock)
 
     def _fail(self, peer: _Peer, code: str, message: str) -> None:
         frame = {"type": MessageType.ERROR.value, "code": code, "message": message}
         self._enqueue(peer, encode_frame(frame))
-        self._enqueue(peer, _CLOSE)
+        self._enqueue(peer, _CLOSE, counted=False)
         peer.closing.set()
 
 

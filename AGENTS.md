@@ -227,7 +227,8 @@ Hardware transport decisions remain open.
 - Bound everything: 1 MiB UTF-8 NDJSON frames, the handshake time,
   connections, sessions, receipts, approvals, outbound queues, and the
   interaction window. A full outbound queue closes that connection, and the
-  client resubscribes.
+  client resubscribes. A subscription's replay, which the interaction window
+  bounds, does not count against the outbound queue.
 - A console delta carries a session only when its view changed, so
   streaming content never resends the session list (ADR 0044).
 - The interaction window (D1) is bounded per session, held in memory only,
