@@ -74,6 +74,30 @@ to continue the saved conversation. [Claude terminal integration](docs/decisions
 Pair each computer separately. Switching computers in Android opens that machine's
 session list and restores its drafts. [Android operator guide](android/README.md#browse-sessions-and-switch-computers)
 
+### Start a session from Android or Web
+
+On a Linux desktop with Kitty and the desired Agent installed, start loopback
+Web, LAN pairing and your configured public relay in one terminal.
+
+```sh
+deskhelm serve --launch-root work="$HOME/project"
+```
+
+Exit any standalone listeners first. Keep the Agent terminals running.
+If prompted, choose the network shared with the phone. DeskHelm remembers
+the address. Open the printed Web link or enter `2` for a LAN pairing QR or
+`3` for a public pairing QR. Enter `1` for the overview and `q` to quit.
+
+**Each grant applies to authenticated operators on all enabled listeners,
+including the configured public relay.** Add `--no-relay` for local use.
+Repeat `--launch-root` for multiple roots. Use `--launch-project` for one exact
+directory. With no grants, launching is disabled. The standalone `web`,
+`pair` and `link` commands still support separate grants.
+
+Choose **新建会话** in the sidebar or Android header, browse from **work**,
+confirm **使用当前目录** on Android, choose an Agent and press **创建会话**.
+Send the first prompt after the session opens. [Launch scope and limits](docs/decisions/0061-operator-directory-browser.md)
+
 ## How a session travels
 
 <p align="center">

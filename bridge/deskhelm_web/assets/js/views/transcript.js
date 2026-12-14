@@ -478,7 +478,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       { class: "hero" },
       h("img", { src: "/assets/icon.svg", alt: "", width: "40", height: "40" }),
       h("h2", { text: "还没有可交互的会话" }),
-      h("p", { text: "在项目目录里用 DeskHelm 启动一个会话。" }),
+      h("p", { text: "从会话菜单新建会话，或在电脑的项目目录启动 Agent。" }),
       h("div", { class: "commands" }, commands.map((command) => h("code", { text: command }))),
     );
   }

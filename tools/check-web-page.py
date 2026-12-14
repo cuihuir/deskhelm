@@ -1113,6 +1113,65 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     check("the rebuilt approval reaches the vendor request", (decision["provider_ref"], decision["decision"]) == ("r2", "approve"))
 
 
+def check_launch(desktop: Page, mobile: Page, path: Path, links: list[BridgeLink], check: Check, shots: Path | None) -> None:
+    def open_picker(page):
+        if not page.locator("#new-session").is_visible():
+            page.locator(".topbar button.only-narrow").click()
+        page.locator("#new-session").click()
+        picker = page.get_by_role("dialog", name="新建会话")
+        picker.get_by_role("button", name="workspace").click()
+        picker.get_by_role("button", name="应用开发").click()
+        picker.get_by_role("button", name="上一级").click()
+        picker.get_by_role("button", name="应用开发").click()
+        picker.get_by_role("button", name="demo project").wait_for()
+        return picker
+
+    picker = open_picker(mobile)
+    check("the phone layout browses only directories and fits the screen",
+          picker.locator(".launch-path").text_content() == "workspace / 应用开发"
+          and picker.locator(".launch-folder").count() == 1
+          and picker.evaluate("node => node.scrollWidth <= node.clientWidth"))
+    if shots:
+        mobile.screenshot(path=str(shots / "mobile-launch.png"))
+    picker.get_by_role("button", name="关闭").click()
+    check("closing the picker does not start a host", not (path.parent / "started").exists())
+
+    picker = open_picker(desktop)
+    picker.get_by_role("button", name="demo project").click()
+    picker.get_by_text("没有子目录", exact=False).wait_for()
+    create = picker.get_by_role("button", name="创建会话")
+    check("launch requires an explicit agent", create.is_disabled())
+    picker.get_by_label("Agent").select_option("claude")
+    if shots:
+        desktop.screenshot(path=str(shots / "desktop-launch.png"))
+    writes = []
+
+    def lose_reply(route: Route):
+        writes.append(route.request.post_data_json)
+        route.fetch()
+        route.abort()
+
+    desktop.route("**/api/launch", lose_reply)
+    create.click()
+    picker.get_by_text("正在创建…").wait_for()
+    record = path.parent / "started"
+    deadline = time.monotonic() + 4
+    while not record.exists() and time.monotonic() < deadline:
+        desktop.wait_for_timeout(30)
+    argv = record.read_text().splitlines()
+    check("the host starts in the chosen nested project, without a prompt",
+          Path(argv[0]) == path.parent / "应用开发" / "demo project" and argv[argv.index("deskhelm_host") + 1] == "claude"
+          and argv[-2] == "--session-id" and picker.locator(".primary").is_disabled())
+    driver = ScriptedDriver(capabilities())
+    key = SessionKey("claude", argv[-1] + "-" + "a" * 32, Path(argv[0]).name)
+    links.append(host(path, key, driver))
+    picker.wait_for(state="hidden", timeout=5000)
+    desktop.locator("#topbar .subtitle", has_text=key.project_id).wait_for(timeout=5000)
+    check("a lost launch reply is recovered by receipt, with one POST and no prompt",
+          len(writes) == 1 and writes[0]["project_id"].startswith("d-") and driver.performed.empty())
+    desktop.unroute("**/api/launch", lose_reply)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--chrome", default="/usr/bin/google-chrome")
@@ -1151,7 +1210,17 @@ def main() -> int:
         codex.emit(FactKind.TURN_TERMINAL, {"status": "completed", "reusable": True, "turn_ref": "x1"}, {})
         claude.emit(FactKind.MESSAGE, {"message_ref": "c1", "role": "user", "phase": "complete"},
                     {"text": "Summarize the pricing page"})
-        web = WebSurface(path, host="127.0.0.1", port=0, access_token=TOKEN)
+        # Only this test listener sees the stand-in terminal and vendor.
+        project = path.parent / "应用开发" / "demo project"
+        project.mkdir(parents=True)
+        (project.parent / "not a directory").touch()
+        executable = path.parent / "kitty"
+        executable.write_text('#!/bin/sh\nprintf "%s\\n" "$(pwd)" "$@" > "${0%/*}/started"\n')
+        executable.chmod(0o700)
+        (path.parent / "claude").symlink_to(executable)
+        with patch.dict("os.environ", {"PATH": directory}):
+            web = WebSurface(path, host="127.0.0.1", port=0, access_token=TOKEN,
+                             launch_roots=[f"workspace={directory}"])
         web.client.reconnect_initial, web.client.reconnect_max = 0.05, 0.2
         web.start()
         try:
@@ -1173,6 +1242,7 @@ def main() -> int:
                         ))
                         links.append(host(path, key, native_driver))
                     check_presence(page, mobile, links, check, args.screenshots)
+                    check_launch(page, mobile, path, links, check, args.screenshots)
                 finally:
                     if args.screenshots:
                         page.screenshot(path=str(args.screenshots / "last.png"))

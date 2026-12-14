@@ -33,6 +33,7 @@ MAX_SSE_CLIENTS = 8
 MAX_SSE_QUEUE_EVENTS = 512
 WEB_COOKIE_NAME = "deskhelm_web"
 WEB_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+COMMAND_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{16,256}")
 _UNAUTHORIZED_BODY = (
     "请打开 deskhelm web 启动时打印的链接。\n"

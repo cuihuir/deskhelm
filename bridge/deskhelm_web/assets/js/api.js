@@ -1,4 +1,4 @@
-// The page's only network code: one event stream and two JSON requests.
+// The page's only network code: one event stream and JSON requests.
 
 import { setWords } from "./text.js";
 
@@ -108,4 +108,41 @@ export async function catalog(session) {
   } catch (error) {
     return { ok: false, payload: { error: "request_lost" } };
   }
+}
+
+// A launch is written once. If its reply is lost only the receipt is read.
+async function launchRequest(path, body = null) {
+  try {
+    const response = await fetch(path, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+      ...(body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+    });
+    if (response.status === 401) return { error: "unauthorized" };
+    const result = await response.json();
+    if (response.ok || typeof result.error === "string") return result;
+  } catch (error) {
+    // The host might have started even if this request timed out.
+  }
+  return { error: "request_lost" };
+}
+
+export function launchCatalog(epoch, directory, page) {
+  const query = directory ? "?" + new URLSearchParams({ epoch, directory, page }) : "";
+  return launchRequest("/api/launch/catalog" + query);
+}
+
+export async function launchSession(command) {
+  const { epoch, command_id } = command;
+  const path = "/api/launch?" + new URLSearchParams({ epoch, command_id });
+  const deadline = Date.now() + 55000;
+  let result = await launchRequest("/api/launch", command);
+  if (result.error && result.error !== "request_lost") return result;
+  while (Date.now() < deadline) {
+    if (result.command_id === command_id && ["opened", "failed", "unknown"].includes(result.status)) return result;
+    if (result.error && !["request_lost", "launch_not_found"].includes(result.error)) break;
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    result = await launchRequest(path);
+  }
+  return { status: "unknown" };
 }

@@ -8,34 +8,95 @@ from contextlib import contextmanager
 import ctypes
 import ctypes.util
 import json
+import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
 
 from deskhelm_protocol.paths import default_socket_path
+from deskhelm_web.directories import launch_arguments
 from deskhelm_web.lan import LanSurface, PAIR_CODE_LIFETIME_SECONDS, normalize_lan_host
+from deskhelm_web.preferences import save_preference, web_port_path
 
 
-def _default_host() -> str:
+def menu(*labels: str, first: int = 1, back: str = "") -> str:
+    """All connection menus use one choice per row, with exit last."""
+    rows = [f" {number:2}  {label}" for number, label in enumerate(labels, first)]
+    if back:
+        rows.append(f"  0  {back}")
+    rows.append("  q  退出")
+    return "\n".join(rows)
+
+
+PAIR_ACTIONS = ("配对链接", "管理设备", "刷新二维码")
+PAIR_CONTROLS = menu(*PAIR_ACTIONS)
+
+
+def _lan_addresses() -> dict[str, str]:
     try:
         raw = subprocess.check_output(
             ["ip", "-j", "-4", "route", "show"], stderr=subprocess.DEVNULL, timeout=3,
         )
         routes = json.loads(raw)
-        defaults = {r.get("dev") for r in routes if r.get("dst") == "default"}
-        candidates = set()
+        defaults = {r.get("dev") for r in routes if r.get("dst") == "default" and r.get("dev")}
+        candidates = {}
         for route in routes:
             if route.get("dev") in defaults and route.get("prefsrc"):
                 try:
-                    candidates.add(normalize_lan_host(route["prefsrc"]))
+                    candidates[normalize_lan_host(route["prefsrc"])] = route["dev"]
                 except ValueError:
                     pass
-        if len(candidates) == 1:
-            return candidates.pop()
+        return candidates
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
-    raise ValueError("could not choose a LAN address; pass --host with the computer's Wi-Fi or Ethernet IPv4")
+    return {}
+
+
+def _choose_host(path: Path) -> tuple[str | None, bool]:
+    addresses = _lan_addresses()
+    if not addresses:
+        raise ValueError("could not find a LAN address; pass --host with the computer's Wi-Fi or Ethernet IPv4")
+    try:
+        with path.open(encoding="ascii") as saved:
+            previous = saved.read(17).strip()
+    except (OSError, UnicodeError):
+        previous = ""
+    if previous in addresses:
+        return previous, False
+    if len(addresses) == 1 and not previous:
+        return next(iter(addresses)), False
+    print("选择与手机同一网络的地址，成功后会记住选择。")
+    options = list(addresses)[:99]
+    print(menu(*(f"{address}  {addresses[address]!r}" for address in options), back="跳过"))
+    while True:
+        choice = input("选择编号 > ").strip()
+        if choice == "q":
+            raise EOFError
+        if choice == "0":
+            return None, False
+        if _number(choice, len(options)):
+            return options[int(choice) - 1], True
+
+
+def start_lan(socket_path: Path, host: str | None, port: int, projects: list[str],
+              roots: list[str]) -> LanSurface | None:
+    preference = web_port_path(socket_path).with_name("lan-host")
+    if host is None:
+        host, remember = _choose_host(preference)
+        if host is None:
+            return None
+    else:
+        host, remember = normalize_lan_host(host), False
+    web = LanSurface(socket_path, host=host, port=port, launch_projects=projects, launch_roots=roots)
+    web.start()
+    if remember:
+        try:
+            save_preference(preference, host)
+        except OSError:
+            print("未能保存 LAN 地址，本次仍可使用。", file=sys.stderr)
+    return web
 
 
 class _QRcode(ctypes.Structure):
@@ -79,32 +140,74 @@ def _qr_data(uri: bytes) -> tuple[int, bytes]:
         lib.QRcode_free(code)
 
 
-def _qr_rows(uri: str) -> list[str]:
+def _octants() -> str:
+    # Unicode 16 block octants use a 2×4, row-major bitmap. The contiguous
+    # range U+1CD00..U+1CDE5 skips shapes already encoded in other blocks.
+    existing = {
+        0x00: " ", 0x01: "\U0001cea8", 0x02: "\U0001ceab", 0x03: "\U0001fb82",
+        0x05: "▘", 0x0a: "▝", 0x0f: "▀", 0x14: "\U0001fbe6", 0x28: "\U0001fbe7",
+        0x3f: "\U0001fb85", 0x40: "\U0001cea3", 0x50: "▖", 0x55: "▌", 0x5a: "▞",
+        0x5f: "▛", 0x80: "\U0001cea0", 0xa0: "▗", 0xa5: "▚", 0xaa: "▐", 0xaf: "▜",
+        0xc0: "▂", 0xf0: "▄", 0xf5: "▙", 0xfa: "▟", 0xfc: "▆", 0xff: "█",
+    }
+    remaining = iter(range(0x1cd00, 0x1cde6))
+    return "".join(existing[bits] if bits in existing else chr(next(remaining)) for bits in range(256))
+
+
+_OCTANTS = _octants()
+
+
+def _qr_rows(uri: str, *, compact: bool = True) -> list[str]:
     width, data = _qr_data(uri.encode("ascii"))
 
     def ink(x: int, y: int) -> int:
         return data[y * width + x] & 1 if 0 <= x < width and 0 <= y < width else 0
 
-    # A half block gives square modules in a typical terminal. Keep a four-module quiet zone.
-    glyphs = " ▀▄█"
+    # Pack the original modules losslessly, including the four-module quiet
+    # zone. Unused bits in the final cell are white.
+    columns, lines, glyphs = (2, 4, _OCTANTS) if compact else (1, 2, " ▀▄█")
+
+    def cell(x: int, y: int) -> str:
+        bits = sum(ink(x + dx, y + dy) << (columns * dy + dx)
+                   for dy in range(lines) for dx in range(columns))
+        return glyphs[bits]
+
     return [
-        "".join(glyphs[ink(x, y) + 2 * ink(x, y + 1)] for x in range(-4, width + 4))
-        for y in range(-4, width + 4, 2)
+        "".join(cell(x, y) for x in range(-4, width + 4, columns))
+        for y in range(-4, width + 4, lines)
     ]
 
 
-def _display(uri: str, host: str, port: int, status: str = "") -> None:
-    rows = _qr_rows(uri)
+def _display(uri: str, host: str, port: int, status: str = "", *, controls: str = PAIR_CONTROLS,
+             overlay: str = "") -> None:
+    # Kitty draws octants itself. Retain half blocks for terminals whose
+    # fonts may lack these Unicode 16 characters.
+    compact = os.environ.get("TERM") == "xterm-kitty" or bool(os.environ.get("KITTY_WINDOW_ID"))
+    rows = _qr_rows(uri, compact=compact)
     size = shutil.get_terminal_size()
     print("\033[2J\033[H", end="")
     label = f"  ·  {status}" if status else ""
-    print(f"DeskHelm  {host}:{port}  ·  scan within {PAIR_CODE_LIFETIME_SECONDS}s{label}")
-    if size.columns < len(rows[0]) + 1 or size.lines < len(rows) + 3:
-        print(f"Enlarge the terminal to {len(rows[0]) + 1} columns × {len(rows) + 3} rows and press Enter.")
+    hint = "按回车刷新" if overlay else f"{PAIR_CODE_LIFETIME_SECONDS} 秒内扫码"
+    heading = f"DeskHelm{label}  ·  {host}:{port}  ·  {hint}"
+    if size.columns < 64:
+        heading = f"{status or '局域网'}配对  ·  {hint}"
+    print(heading)
+    lines = len(rows) + 3 + controls.count("\n")
+    if size.columns < len(rows[0]) + 1 or size.lines < lines:
+        print(f"{overlay}  请将终端放大到至少 {len(rows[0]) + 1} 列 × {lines} 行，再按回车。")
     else:
-        for row in rows:
-            print(f"\033[38;2;0;0;0;48;2;255;255;255m{row}\033[0m")
-    print("Enter: new QR | link: show pairing URI | list | revoke ID | q")
+        middle = len(rows) // 2
+        ink = "160;160;160" if overlay else "0;0;0"
+        for index, row in enumerate(rows):
+            if overlay and abs(index - middle) <= 1:
+                # The status labels are full-width Chinese characters.
+                text = overlay if index == middle else ""
+                space = len(row) - 2 * len(text)
+                banner = " " * (space // 2) + text + " " * (space - space // 2)
+                print(f"\033[1;38;2;255;255;255;48;2;80;80;80m{banner}\033[0m")
+            else:
+                print(f"\033[38;2;{ink};48;2;255;255;255m{row}\033[0m")
+    print(controls)
 
 
 @contextmanager
@@ -116,26 +219,75 @@ def _pairing_screen() -> Iterator[None]:
         print("\033[0m\033[?1049l", end="", flush=True)
 
 
-def _new_qr(web: LanSurface, status: str = "") -> str:
-    uri = web.issue_pairing()
-    _display(uri, *web.pairing_address, status=status)
-    return uri
+class PairingView:
+    """Redraw a spent or expired offer once, without issuing a replacement."""
+
+    def __init__(self, web: LanSurface, label: str, controls: str = PAIR_CONTROLS) -> None:
+        self.web = web
+        self.label = label
+        self.controls = controls
+        self.uri = web.issue_pairing()
+        self.overlay = ""
+        self._draw()
+
+    def _draw(self) -> None:
+        try:
+            _display(self.uri, *self.web.pairing_address, self.label, controls=self.controls, overlay=self.overlay)
+        except (OSError, RuntimeError, ValueError):
+            print("\033[2J\033[H" + (self.overlay or "二维码不可用，请选择配对链接。"))
+            print(self.controls)
+
+    def update(self) -> None:
+        if self.overlay:
+            return
+        state = self.web.pairing_status()
+        if state != "pending":
+            self.overlay = "已过期" if state == "expired" else "已失效"
+            self._draw()
+            print("> ", end="", flush=True)
+
+    def show_link(self) -> None:
+        self.update()
+        print(f"配对码{self.overlay}，按回车刷新。" if self.overlay else self.uri)
 
 
-def _pairing_command(web: LanSurface, command: str, uri: str | None) -> None:
-    if command == "link":
-        print(uri if uri is not None else "Pairing is unavailable.")
-    elif command == "list":
-        print("\n".join(web.list_devices()) or "No paired devices.")
-    elif command.startswith("revoke "):
-        print("Revoked." if web.revoke(command[7:].strip()) else "Unknown device ID.")
-    else:
-        print("Enter: new QR | link | list | revoke ID | q")
+def _number(choice: str, count: int) -> bool:
+    return len(choice) <= 2 and choice.isascii() and choice.isdigit() and 1 <= int(choice) <= count
 
 
-def _launch_projects_argument(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--launch-project", action="append", default=[], metavar="ID=/ABSOLUTE/DIRECTORY",
-                        help="allow paired devices to start a native host here (repeatable)")
+class DeviceMenu:
+    """Keep selections tied to the device IDs actually displayed."""
+
+    def __init__(self, web: LanSurface) -> None:
+        self.web = web
+        self.devices = web.list_devices()
+        self.selected: str | None = None
+        print("\033[2J\033[H已配对设备")
+        if self.devices:
+            print("输入要取消配对的设备编号。")
+        else:
+            print("暂无已配对设备。")
+        print(menu(*self.devices, back="返回"))
+
+    def finished(self, command: str) -> bool:
+        if command == "0" or not command:
+            return True
+        if self.selected is not None:
+            if command == "1":
+                result = "已取消配对。" if self.web.revoke(self.selected) else "该设备已不在列表中。"
+                print(f"\033[2J\033[H{result}")
+                self.selected = None
+                self.devices = []
+                print(menu(back="返回"))
+                return False
+            print("请选择列表中的编号。")
+        elif _number(command, len(self.devices)):
+            self.selected = self.devices[int(command) - 1]
+            print(f"\033[2J\033[H取消设备 {self.selected} 的配对？")
+            print(menu("确认取消配对", back="返回"))
+        else:
+            print("请选择列表中的编号。")
+        return False
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -143,27 +295,48 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", help="LAN IPv4 address of this computer (defaults to the default route)")
     parser.add_argument("--port", type=int, default=8767, help="LAN HTTPS port (default 8767)")
     parser.add_argument("--socket", type=Path, help="Bridge socket")
-    _launch_projects_argument(parser)
+    launch_arguments(parser)
     args = parser.parse_args(argv)
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         parser.error("open an interactive terminal to show the pairing QR")
     try:
-        host = _default_host() if args.host is None else normalize_lan_host(args.host)
-        web = LanSurface(args.socket or default_socket_path(), host=host, port=args.port,
-                         launch_projects=args.launch_project)
-        web.start()
+        web = start_lan(args.socket or default_socket_path(), args.host, args.port,
+                        args.launch_project, args.launch_root)
+        if web is None:
+            return 0
         try:
             with _pairing_screen():
-                uri = _new_qr(web)
-                while (command := input("> ").strip()) != "q":
-                    if not command:
-                        uri = _new_qr(web)
+                qr = PairingView(web, "局域网")
+                devices = None
+                print("> ", end="", flush=True)
+                while True:
+                    if devices is None:
+                        qr.update()
+                    if not select.select([sys.stdin], [], [], 0.2)[0]:
+                        continue
+                    command = input().strip()
+                    if command == "q":
+                        break
+                    if devices is not None:
+                        if devices.finished(command):
+                            devices = None
+                            qr = PairingView(web, "局域网")
+                    elif command in ("", "3"):
+                        qr = PairingView(web, "局域网")
+                    elif command == "1":
+                        qr.show_link()
+                    elif command == "2":
+                        web.clear_pairing()
+                        devices = DeviceMenu(web)
                     else:
-                        _pairing_command(web, command, uri)
+                        print(PAIR_CONTROLS)
+                    print("> ", end="", flush=True)
         except (EOFError, KeyboardInterrupt):
             pass
         finally:
             web.close()
+    except (EOFError, KeyboardInterrupt):
+        return 0
     except (OSError, RuntimeError, ValueError) as error:
         print(f"deskhelm pair: {error}", file=sys.stderr)
         return 1

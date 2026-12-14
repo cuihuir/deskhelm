@@ -57,6 +57,20 @@ Claude Code 也可以在普通终端直接用 `deskhelm agent claude` 启动。�
 
 每台电脑首次连接都要单独扫码。之后在 App 里切换电脑，就能看到那台机器的会话和暂存在手机上的草稿。[Android 多电脑配对](android/README.md#browse-sessions-and-switch-computers)
 
+### 从手机或 Web 新建会话
+
+在 Linux 桌面上用一条命令启动本机 Web、局域网配对和已配置的公网中继。以下示例假设项目放在 `~/project`，电脑已安装 Kitty 和相应的 Agent。
+
+```sh
+deskhelm serve --launch-root work="$HOME/project"
+```
+
+首次遇到多个网络地址时，选择和手机同一网络的地址，之后会记住。保持这个终端开启。浏览器打开显示的链接。手机配对时在终端输入 `2`（局域网）或 `3`（公网）再回车。`1` 回到 Web 总览，`q` 退出。若已有单独运行的入口，先退出对应的旧命令，Agent 终端可保留。
+
+**这些目录对所有启用入口的已认证用户开放，包括已配置的公网中继。** 只在本地使用时加 `--no-relay`。重复指定 `--launch-root` 可开放多个根目录。只开放一个目录且不允许浏览其下级时，用 `--launch-project`。不指定目录时关闭新建功能。需要为各入口分别授权时，仍可单独运行 `web`、`pair` 或 `link`。
+
+在手机顶栏或 Web 侧栏点「新建会话」，从 `work` 逐层进入工作目录。手机点「使用当前目录」。选好 Agent 后点「创建会话」，等新会话打开再发第一条消息。[目录权限与启动限制](docs/decisions/0061-operator-directory-browser.md)
+
 ## 会话如何同步
 
 <p align="center">

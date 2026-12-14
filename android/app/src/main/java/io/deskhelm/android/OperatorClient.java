@@ -360,17 +360,18 @@ public final class OperatorClient {
         }
     }
 
-    public void loadLaunchCatalog(String requestedHost, long requestedGeneration, LaunchListener listener) {
-        startLaunch(requestedHost, requestedGeneration, null, null, null, null, listener);
+    void loadLaunchCatalog(String requestedHost, long requestedGeneration, String epoch,
+                           OperatorLaunch.Folder folder, LaunchListener listener) {
+        startLaunch(requestedHost, requestedGeneration, epoch, null, null, null, folder, listener);
     }
 
-    public void launchSession(String requestedHost, long requestedGeneration, String launchEpoch, String project,
-                              String vendor, String id, LaunchListener listener) {
+    void launchSession(String requestedHost, long requestedGeneration, String launchEpoch, String project,
+                       String vendor, String id, OperatorLaunch.Folder folder, LaunchListener listener) {
         if (!OperatorLaunch.validTarget(project, vendor) || !validLaunchId(launchEpoch, id)) {
             main.post(() -> { if (!closed) listener.onReply(null, "invalid_launch_request"); });
             return;
         }
-        startLaunch(requestedHost, requestedGeneration, launchEpoch, project, vendor, id, listener);
+        startLaunch(requestedHost, requestedGeneration, launchEpoch, project, vendor, id, folder, listener);
     }
 
     private static boolean validLaunchId(String epoch, String id) {
@@ -378,13 +379,12 @@ public final class OperatorClient {
     }
 
     private void startLaunch(String requestedHost, long requestedGeneration, String launchEpoch, String project,
-                             String vendor, String id, LaunchListener listener) {
+                             String vendor, String id, OperatorLaunch.Folder folder, LaunchListener listener) {
         if (closed) return;
         Attempt attempt = visibleAttempt;
         boolean catalog = id == null;
         String error = null;
         if (!inScope(requestedHost, requestedGeneration) || attempt == null) error = "command_not_sent";
-        else if (!attempt.source.endpoint.isPaired()) error = "launch_disabled";
         else if ((catalog ? pendingCatalog : pendingLaunch) != null) error = "client_busy";
         if (error != null) {
             String failure = error;
@@ -392,7 +392,7 @@ public final class OperatorClient {
             return;
         }
         LaunchRequest request = new LaunchRequest(attempt, view.snapshot.optString("epoch"),
-                launchEpoch, project, vendor, id, listener);
+                launchEpoch, project, vendor, id, folder, listener);
         if (!attempt.reserve(request)) {
             main.post(() -> { if (!closed) listener.onReply(null, "command_not_sent"); });
             return;
@@ -1155,6 +1155,7 @@ public final class OperatorClient {
         final long generation;
         final String bridgeEpoch;
         final String launchEpoch;
+        final OperatorLaunch.Folder folder;
         final String project;
         final String vendor;
         final String id;
@@ -1166,11 +1167,12 @@ public final class OperatorClient {
         private boolean delivered;
 
         LaunchRequest(Attempt attempt, String bridgeEpoch, String launchEpoch, String project,
-                      String vendor, String id, LaunchListener listener) {
+                      String vendor, String id, OperatorLaunch.Folder folder, LaunchListener listener) {
             this.attempt = attempt;
             generation = view.generation;
             this.bridgeEpoch = bridgeEpoch;
             this.launchEpoch = launchEpoch;
+            this.folder = folder;
             this.project = project;
             this.vendor = vendor;
             this.id = id;
@@ -1179,7 +1181,7 @@ public final class OperatorClient {
 
         @Override public void run() {
             try {
-                if (id == null) complete(request("/api/launch/catalog", null));
+                if (id == null) complete(request(folder == null ? "/api/launch/catalog" : folder.catalogPath(launchEpoch), null));
                 else submit();
             } catch (IOException | JSONException | RuntimeException error) {
                 complete(OperatorLaunch.failure(id == null ? "launch_catalog_unavailable" : "request_lost"));
@@ -1253,7 +1255,7 @@ public final class OperatorClient {
                         output.write(payload);
                     }
                 }
-                return OperatorLaunch.read(connection, id, project, vendor);
+                return OperatorLaunch.read(connection, id, project, vendor, launchEpoch, folder);
             } catch (IOException error) {
                 if (PairingEndpoint.tlsFailure(error)) reportTlsFailure(attempt, generation, error);
                 throw error;

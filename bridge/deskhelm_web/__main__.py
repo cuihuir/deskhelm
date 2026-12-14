@@ -9,6 +9,7 @@ import time
 
 from deskhelm_protocol.paths import default_socket_path
 
+from .directories import launch_arguments
 from .http import default_web_token_path, load_web_token, normalize_web_host, normalize_web_port
 from .preferences import DEFAULT_PORT, load_web_port, web_port_path
 from .server import WebSurface
@@ -21,16 +22,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, help=f"override the Bridge's saved web port (default {DEFAULT_PORT})")
     parser.add_argument("--allow-remote", action="store_true", help="bind beyond loopback; the token still guards it")
     parser.add_argument("--token-path", type=Path, default=None)
+    launch_arguments(parser)
     args = parser.parse_args(argv)
     socket_path = args.socket or default_socket_path()
     try:
         host = normalize_web_host(args.host, allow_remote=args.allow_remote)
         port = (load_web_port(web_port_path(socket_path)) if args.port is None
                 else normalize_web_port(args.port))
+        token = load_web_token(args.token_path or default_web_token_path())
+        web = WebSurface(socket_path, host=host, port=port, access_token=token,
+                         launch_projects=args.launch_project, launch_roots=args.launch_root)
     except (OSError, RuntimeError, ValueError) as error:
         parser.error(str(error))
-    token = load_web_token(args.token_path or default_web_token_path())
-    web = WebSurface(socket_path, host=host, port=port, access_token=token)
     web.start()
     print(f"deskhelm web reading {socket_path}", file=sys.stderr)
     print(f"deskhelm web listening on http://{web.host}:{web.port}", file=sys.stderr)

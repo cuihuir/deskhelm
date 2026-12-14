@@ -1,4 +1,4 @@
-"""The web launch preference for each local Bridge socket."""
+"""Listener preferences for each local Bridge socket."""
 
 from __future__ import annotations
 
@@ -33,13 +33,16 @@ def load_web_port(path: Path) -> int:
 
 
 def save_web_port(path: Path, port: int) -> None:
-    port = normalize_web_port(port)
+    save_preference(path, str(normalize_web_port(port)))
+
+
+def save_preference(path: Path, value: str) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     handle = NamedTemporaryFile(mode="w", encoding="ascii", dir=path.parent, delete=False)
     temporary = Path(handle.name)
     try:
         with handle:
-            handle.write(f"{port}\n")
+            handle.write(f"{value}\n")
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)

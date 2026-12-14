@@ -3,6 +3,8 @@
 Date: 2026-12-02
 
 Status: Accepted for the first Android launch flow. Extends ADR 0047–0050.
+[ADR 0061](0061-operator-directory-browser.md) extends the launch grants
+to browsable roots and the authenticated Web listener.
 
 ## Local opt-in
 

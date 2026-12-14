@@ -415,7 +415,8 @@ Hardware transport decisions remain open.
 
 ### Surfaces
 
-- Desktop sessions start from the terminal. Use terminal shortcuts for the
+- Sessions start from the terminal or an explicitly enabled Android/Web
+  launch catalog (ADR 0061). Use terminal shortcuts for the
   TUI dashboard and settings. Keep the desktop footprint to CLI, TUI, and
   an optional browser. The native Android App and desktop Web share the operator projection.
   Each owns its controls and layout. Mobile browser checks cover Web
@@ -446,8 +447,8 @@ Hardware transport decisions remain open.
 - The web page (ADR 0036, ADR 0044) is a replaceable client: one process
   holds one operator connection and fans it out to browsers. A page opened
   later gets the Bridge's bounded recent window and pending approvals, which
-  is not durable history. It does not create sessions, read transcript
-  files, or focus a browsed session. It serves on port 8766 and binds
+  is not durable history. It never reads transcript files or focuses a
+  browsed or newly created session. It serves on port 8766 and binds
   `127.0.0.1` unless `--allow-remote` is explicit.
 - The web server folds each session's interaction events with
   `deskhelm_client.transcript`, which applies each event once by its
@@ -647,6 +648,16 @@ Run these from the Agent project directory; every Bridge command takes
   session in its original project. Stop that host before running
   `claude --resume <UUID>` there. Check startup, writer exclusion and
   fallback with `uv run --locked python -m unittest tests.test_claude_resume`.
+- `deskhelm serve [--launch-root work="$HOME/project"]`: start or reuse the
+  Bridge and run loopback Web, LAN and the configured public relay in one
+  terminal. Grants apply to every enabled listener. `--no-relay` skips the
+  saved launcher entirely. Keep authentication, TLS identities and receipts
+  separate. List one action per line in a single column. Use at most two
+  digits for connection and pairing actions. Keep `q` for exit. Select
+  devices from a snapshot and confirm before revocation. Overlay expired
+  pairing codes in place and wait for an explicit refresh. `serve` and
+  `pair` remember a LAN choice per Bridge and only
+  reuse it while offered by the current routes. Run `tests.test_serve`.
 - `deskhelm web [--port 8766] [--allow-remote]`: serve the page. Open the
   printed `http://127.0.0.1:8766/?token=…` link once per browser.
 - `deskhelm settings [--socket PATH]`: save the next Web port for this
@@ -694,16 +705,22 @@ SDK and JDK (ADR 0050).
 
 `deskhelm relay` executes the workstation's saved `deskhelm/relay/connect`
 launcher under the user's XDG config directory (default `~/.config`) in the
-current terminal. Deployment-specific endpoints and keys stay outside Git.
+current terminal. `serve` resolves that launcher's `link` options through a
+private inherited Unix socket. Its own socket and launch options take
+precedence. Deployment-specific endpoints and keys stay outside Git.
 
 Android keeps an encrypted, bounded set of paired computers and one active
 connection. Fence drafts, requests, callbacks and receipts by host and
 connection generation. Migrate a single saved pairing before deleting the
-old format. A paired operator may create a session only for a project
-explicitly offered with `--launch-project ID=/absolute/directory` on
-`deskhelm pair` or `deskhelm link`. The host opens a local Kitty terminal
-and reports the actual ready Bridge key (ADR 0051). Do not send a prompt
-to initialize an empty native session.
+old format. On `deskhelm web`, `pair` and `link`, `--launch-project ID=/absolute/directory`
+grants one exact directory and `--launch-root ID=/absolute/directory`
+also grants directory browsing and nested launches. Both are repeatable
+and opt-in per listener. Accept only catalog IDs, recheck directory
+identity without following symlinks, and keep paths out of Bridge frames.
+The local Kitty host reports the actual ready Bridge key (ADRs 0051, 0061).
+Do not send a prompt to initialize an empty session. Run
+`uv run --locked python -m unittest tests.test_native_launch tests.test_settings`
+and the Chrome and installed APK checks after launch changes.
 
 The Android settings page contains Appearance and About. Apply the persisted
 system/light/dark choice to both the operator and scanner Activity resources;

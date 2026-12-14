@@ -47,7 +47,7 @@
 
 每台电脑都有独立授权。首次连第二台电脑要单独扫码。Android 同时保存多个配对档案，当前只连接选中的一个；切换后先同步，再允许发送。已有草稿和迟到回执属于原电脑、原会话。现行配对以端点及证书区分，同一台电脑的 LAN 与公网入口也不会自动合并。[Android 配对](../../android/README.md) · [TLS 与撤销](../decisions/0050-public-operator-relay.md)
 
-手机上的「新建」走配对监听器的独立入口：工作站须预先用 `--launch-project` 开放项目，收到请求后在指定目录打开本机终端。手机等新宿主公布真实会话键，再由用户发出第一条提示。[远程启动契约](../decisions/0051-native-operator-session-launch.md)
+手机和 Web 的「新建会话」共用工作站的启动接口。`deskhelm serve` 可为本机 Web、局域网和已配置的公网中继统一授权，也可单独启动 `web`、`pair` 和 `link`。用 `--launch-root` 开放可浏览的目录树，用 `--launch-project` 开放单个目录。用户选择工作目录和 Agent 后，电脑打开 Kitty 终端。客户端等新宿主公布真实会话键，再由用户发出第一条提示。[远程启动契约](../decisions/0061-operator-directory-browser.md)
 
 ## 断开哪一层，有什么后果
 

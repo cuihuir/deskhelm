@@ -286,6 +286,8 @@ public final class MainActivity extends Activity {
         String selected = "";
         SettingsLookup settingsLookup;
         JSONObject launchCatalog;
+        OperatorLaunch.Folder launchFolder;
+        long catalogRequest;
         long catalogGeneration = -1;
         String catalogFailure = "";
         String launchProject = "";
@@ -1918,40 +1920,54 @@ public final class MainActivity extends Activity {
     private void openNewSession() {
         HostState host = model.host();
         if (host.pendingLaunch.isEmpty() && host.expectedSession.isEmpty()) {
-            host.launchProject = "";
             host.launchAgent = "";
+            host.launchNotice = "";
             host.catalogGeneration = -1;
         }
         openScreen(Screen.NEW_SESSION);
     }
 
     private void maybeLoadLaunchCatalog() {
-        if (!model.view.ready || !model.view.paired) return;
+        if (model.view.ready && model.host().catalogGeneration != model.view.generation) {
+            browse(null);
+        }
+    }
+
+    private void browse(OperatorLaunch.Folder folder) {
         HostState host = model.host();
         long generation = model.view.generation;
-        if (host.catalogGeneration == generation) return;
         String hostId = model.hostId();
         State state = model;
+        String epoch = string(host.launchCatalog, "epoch");
+        long serial = ++host.catalogRequest;
         host.catalogGeneration = generation;
         host.catalogFailure = "";
         host.launchCatalog = null;
-        model.client.loadLaunchCatalog(hostId, generation, (body, failure) -> {
+        host.launchFolder = null;
+        host.launchProject = "";
+        model.client.loadLaunchCatalog(hostId, generation, epoch, folder, (body, failure) -> {
             OperatorClient.View view = state.view;
             if (view == null || !hostId.equals(view.hostId) || generation != view.generation
-                    || host != state.host()) return;
+                    || host != state.host() || host.catalogRequest != serial) return;
             if (body == null) {
                 host.catalogFailure = first(failure == null ? "" : failure, "catalog_unavailable");
             } else {
                 host.launchCatalog = body;
+                host.launchFolder = folder;
             }
             state.repaint();
         });
     }
 
+    private void navigateFolder(OperatorLaunch.Folder folder) {
+        browse(folder);
+        render();
+    }
+
     private void renderNewSession() {
         HostState host = model.host();
         JSONObject catalog = host.catalogGeneration == model.view.generation ? host.launchCatalog : null;
-        String signature = hostLabel() + status() + model.view.ready + model.view.paired
+        String signature = hostLabel() + status() + model.view.ready
                 + catalog + host.catalogFailure + host.launchProject + host.launchAgent
                 + host.pendingLaunch + host.launchNotice + host.expectedSession;
         if (signature.equals(secondarySignature)) return;
@@ -1963,51 +1979,123 @@ public final class MainActivity extends Activity {
             message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             ui.add(secondaryBody, message, 12);
         }
-        if (!model.view.paired || !model.view.ready) {
-            ui.add(secondaryBody, ui.label(model.view.paired
-                    ? "连接并同步这台电脑后，可以新建会话。"
-                    : "扫码配对后，可以从手机新建会话。", 16, ui.secondary), 16);
+        if (!model.view.ready) {
+            ui.add(secondaryBody, ui.label("连接并同步这台电脑后，可以新建会话。", 16, ui.secondary), 16);
             return;
         }
         if (catalog == null) {
             boolean waiting = host.catalogFailure.isEmpty();
-            String message = waiting ? "正在读取主机的项目与 Agent…"
-                    : launchMessage(host.catalogFailure, "读取项目与 Agent 失败。");
+            String message = waiting ? "正在读取工作目录…"
+                    : launchMessage(host.catalogFailure, "读取工作目录失败。");
             ui.add(secondaryBody, ui.label(message, 16, ui.secondary), 16);
-            if (!waiting && !"launch_disabled".equals(host.catalogFailure)
-                    && !"launch_catalog_unavailable".equals(host.catalogFailure)) {
-                Button retry = ui.button("重试读取", false);
-                retry.setOnClickListener(view -> {
-                    host.catalogGeneration = -1;
-                    render();
-                });
+            if (!waiting) {
+                Button retry = ui.button("重新读取", false);
+                retry.setOnClickListener(view -> navigateFolder(null));
                 ui.add(secondaryBody, retry, 12);
             }
             return;
         }
         JSONArray projects = array(catalog, "projects");
         JSONArray agents = array(catalog, "vendors");
-        if (!catalog.optBoolean("enabled") || projects.length() == 0 || agents.length() == 0) {
-            ui.add(secondaryBody, ui.label(
-                    "这台电脑暂未提供可从手机新建的项目和 Agent。仍可在电脑的项目目录启动 Agent。",
+        OperatorLaunch.Folder folder = host.launchFolder;
+        if (folder == null && projects.length() == 0) {
+            ui.add(secondaryBody, ui.label("电脑尚未开放工作目录。请在电脑启动连接服务时添加 --launch-root 名称=/绝对路径。",
                     16, ui.secondary), 16);
             return;
         }
+        if (!catalog.optBoolean("enabled") || agents.length() == 0) {
+            ui.add(secondaryBody, ui.label("请确认电脑已安装 Kitty 和至少一个受支持的 Agent。", 16, ui.secondary), 16);
+            return;
+        }
         boolean working = !host.pendingLaunch.isEmpty() || !host.expectedSession.isEmpty();
-        ui.add(secondaryBody, ui.heading("主机项目", 16), 16);
-        addLaunchChoice("选择项目", projects, host.launchProject, !working, true);
+        if (host.launchProject.isEmpty()) {
+            if (working) ui.add(secondaryBody, ui.label("正在等待主机…", 16, ui.secondary), 16);
+            else renderFolders(host, catalog, projects, folder);
+            return;
+        }
+        ui.add(secondaryBody, ui.heading("工作目录", 16), 16);
+        String selected = folder == null ? optionLabel(projects, host.launchProject) : folder.trail();
+        Button location = ui.button(selected, false);
+        location.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        ui.endIcon(location, OperatorUi.Icon.CHEVRON, ui.secondary);
+        ui.enable(location, !working);
+        location.setOnClickListener(view -> {
+            host.launchProject = "";
+            host.launchNotice = "";
+            render();
+        });
+        ui.add(secondaryBody, location, 8);
         ui.add(secondaryBody, ui.heading("Agent", 16), 16);
-        addLaunchChoice("选择 Agent", agents, host.launchAgent, !working, false);
+        addAgentChoice(agents, host.launchAgent, !working);
+        ui.add(secondaryBody, ui.label(working ? "如需登录或确认，请查看电脑上的终端。" : "将在这台电脑上打开一个新的 Kitty 终端。",
+                14, ui.secondary), 16);
         Button create = ui.button(working ? "正在等待主机…" : "创建会话", true);
-        ui.enable(create, !working && !optionLabel(projects, host.launchProject).isEmpty()
-                && !optionLabel(agents, host.launchAgent).isEmpty());
+        ui.enable(create, !working && !selected.isEmpty() && !optionLabel(agents, host.launchAgent).isEmpty());
         create.setOnClickListener(view -> startNewSession(catalog, host));
         ui.add(secondaryBody, create, 20);
     }
 
-    private void addLaunchChoice(String heading, JSONArray options, String selected, boolean enabled, boolean project) {
+    private void renderFolders(HostState host, JSONObject catalog, JSONArray entries, OperatorLaunch.Folder current) {
+        LinearLayout row = ui.row();
+        row.addView(ui.heading("选择工作目录", 16), new LinearLayout.LayoutParams(0, WRAP, 1));
+        if (current != null) {
+            Button up = ui.button("上一级", false);
+            up.setBackground(ui.touch(0, 0, 10));
+            ui.startIcon(up, OperatorUi.Icon.BACK, ui.accent);
+            up.setOnClickListener(view -> navigateFolder(current.parent));
+            ui.action(row, up, 8);
+        }
+        ui.add(secondaryBody, row, 12);
+        if (current != null) {
+            ui.add(secondaryBody, ui.label(current.trail(), 15, ui.text), 4);
+            Button choose = ui.button("使用当前目录", true);
+            choose.setOnClickListener(view -> {
+                host.launchProject = current.id;
+                render();
+            });
+            ui.add(secondaryBody, choose, 12);
+            ui.add(secondaryBody, ui.label(entries.length() == 0 ? "没有子目录" : "子目录", 14, ui.secondary), 20);
+        }
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject entry = entries.optJSONObject(i);
+            String id = string(entry, "id");
+            String label = string(entry, "label");
+            boolean browse = entry.optBoolean("browse");
+            Button item = ui.button(label, false);
+            item.setTextColor(ui.text);
+            item.setBackground(ui.touch(0, 0, 8));
+            item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            ui.pad(item, 0, 8, 8, 8);
+            if (browse) ui.endIcon(item, OperatorUi.Icon.CHEVRON, ui.secondary);
+            item.setOnClickListener(view -> {
+                if (host != model.host() || host.launchCatalog != catalog) return;
+                if (browse) navigateFolder(new OperatorLaunch.Folder(current, id, label, 0));
+                else {
+                    host.launchProject = id;
+                    render();
+                }
+            });
+            ui.add(secondaryBody, item, 2);
+            secondaryBody.addView(ui.divider());
+        }
+        if (current != null && (current.page > 0 || catalog.optBoolean("more"))) {
+            LinearLayout pages = ui.row();
+            for (int step : new int[]{-1, 1}) {
+                Button turn = ui.button(step < 0 ? "上一页" : "下一页", false);
+                ui.enable(turn, step < 0 ? current.page > 0 : catalog.optBoolean("more"));
+                turn.setOnClickListener(view -> navigateFolder(new OperatorLaunch.Folder(
+                        current.parent, current.id, current.label, current.page + step)));
+                ui.action(pages, turn, step < 0 ? 0 : 12);
+            }
+            ui.add(secondaryBody, pages, 8);
+        }
+    }
+
+    private void addAgentChoice(JSONArray options, String selected, boolean enabled) {
+        String heading = "选择 Agent";
         Button button = ui.button(first(optionLabel(options, selected), heading), false);
         button.setContentDescription(heading + " · " + button.getText());
+        ui.endIcon(button, OperatorUi.Icon.CHEVRON_DOWN, ui.secondary);
         button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         ui.enable(button, enabled);
         HostState host = model.host();
@@ -2025,8 +2113,7 @@ public final class MainActivity extends Activity {
             dialog().setTitle(heading).setItems(labels.toArray(new String[0]), (dialog, which) -> {
                 if (model.screen != Screen.NEW_SESSION || host != model.host()
                         || generation != model.view.generation) return;
-                if (project) host.launchProject = ids.get(which);
-                else host.launchAgent = ids.get(which);
+                host.launchAgent = ids.get(which);
                 render();
             }).setNegativeButton("取消", null).show();
         });
@@ -2043,11 +2130,14 @@ public final class MainActivity extends Activity {
     }
 
     private void startNewSession(JSONObject catalog, HostState host) {
-        if (model.screen != Screen.NEW_SESSION || !model.view.ready || !model.view.paired
+        if (model.screen != Screen.NEW_SESSION || !model.view.ready
                 || host != model.host() || host.launchCatalog != catalog || !host.pendingLaunch.isEmpty()
                 || !host.expectedSession.isEmpty() || host.catalogGeneration != model.view.generation) return;
         String launchEpoch = string(catalog, "epoch");
-        if (launchEpoch.isEmpty() || optionLabel(array(catalog, "projects"), host.launchProject).isEmpty()
+        boolean validDirectory = host.launchFolder == null
+                ? !optionLabel(array(catalog, "projects"), host.launchProject).isEmpty()
+                : host.launchProject.equals(string(catalog, "directory"));
+        if (launchEpoch.isEmpty() || !validDirectory
                 || optionLabel(array(catalog, "vendors"), host.launchAgent).isEmpty()) return;
         String id = UUID.randomUUID().toString();
         State state = model;
@@ -2059,7 +2149,7 @@ public final class MainActivity extends Activity {
         host.launchNotice = "";
         host.launchUnknown = false;
         state.client.launchSession(hostId, generation, launchEpoch, host.launchProject, host.launchAgent,
-                id, (body, failure) -> {
+                id, host.launchFolder, (body, failure) -> {
                     if (state.workspaces.get(hostId) != host || !id.equals(host.pendingLaunch)) return;
                     host.pendingLaunch = "";
                     if ("opened".equals(string(body, "status")) && id.equals(string(body, "command_id"))) {
@@ -2131,8 +2221,11 @@ public final class MainActivity extends Activity {
             case "launch_catalog_unavailable": return "这台电脑暂未提供可从手机新建会话的目录。";
             case "launch_not_found": return "主机找不到这次新建的回执。";
             case "client_busy": return "手机正在处理另一个新建请求，请稍后再试。";
-            case "launch_not_allowed": return "电脑不允许创建所选项目或 Agent 的会话。";
-            case "launch_busy": return "电脑正在创建会话，请稍后再试。";
+            case "launch_not_allowed": return "工作目录或 Agent 已不可用，请重新选择。";
+            case "launch_directory_changed": return "无法读取这个目录，请检查电脑上的目录和权限。";
+            case "launch_directory_limit": return "目录过深或项目过多，请在电脑上指定更小的根目录。";
+            case "launch_failed": return "启动失败，请在电脑上检查工作目录和 Kitty。";
+            case "launch_busy": return "此目录已有该 Agent 的启动窗口，或电脑正忙。请先检查会话列表。";
             case "launch_epoch_changed":
             case "bridge_unavailable": return "电脑正在重新同步，请稍后再试。";
             case "command_not_sent": return "连接不可用，新建请求未发送。";

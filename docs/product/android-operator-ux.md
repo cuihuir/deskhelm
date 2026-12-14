@@ -19,7 +19,7 @@
 | 抽屉底部 | 固定显示当前电脑的名称与连接状态。点这里可切换已配对电脑、扫码添加另一台或重新连接。「设置」包含「外观」和「关于 DeskHelm」。外观可选跟随系统、亮色或暗色，关于页显示已安装版本。 |
 | 回到当前工作 | 设置、电脑选择和新建页从右侧滑入。在页内向右拖，手指下方的页面随之移开，露出原来的抽屉或对话。短拖松手留在本页，继续拖动松手即返回。退出「配对另一台电脑」回到电脑列表，再退一层才回抽屉。顶栏箭头与系统返回都退一层。在抽屉内向左滑或点遮罩可收起抽屉。 |
 
-离线原型添加可输入和切换的本地样例会话。在 APK 中，主机需通过 `deskhelm pair` 或 `deskhelm link` 的 `--launch-project ID=/绝对目录` 启用新建。手机从当前电脑提供的目录中选择项目和 Agent，点「创建会话」后，主机在 Kitty 终端启动对应的会话。手机等到该会话出现在同步列表后进入对话，首次提示由用户发送。手机新建的 Codex 会话使用只读沙箱。未提供目录时，可在电脑终端启动 Agent。打开新建页面只读取目录。[Android 新建会话说明](../../android/README.md#enable-new-sessions-from-a-paired-phone)
+手机从当前电脑开放的根目录逐层进入子目录，点「使用当前目录」，也可以直接选择单独开放的项目。选好 Agent 后点「创建会话」，主机在 Kitty 终端启动对应的会话。手机等到该会话出现在同步列表后进入对话，首次提示由用户发送。手机新建的 Codex 会话使用只读沙箱。未提供目录时，可在电脑终端启动 Agent。打开新建页面只读取目录。[Android 新建会话说明](../../android/README.md#enable-new-sessions-from-a-paired-phone)
 
 Paseo 的侧栏将新建入口放在导航顶部，工作区列表和底部设置分别占据独立区域。这一版沿用这些位置，让 DeskHelm 的底部状态行直达局域网主机。[Paseo 侧栏](https://github.com/getpaseo/paseo/blob/5a6e6d19188fd4b5c6800ea44a2e3ea0c6065c23/packages/app/src/components/left-sidebar.tsx) · [Paseo 新建入口](https://github.com/getpaseo/paseo/blob/5a6e6d19188fd4b5c6800ea44a2e3ea0c6065c23/packages/app/src/components/sidebar/sidebar-nav-rows.tsx)
 

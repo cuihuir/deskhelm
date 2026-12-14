@@ -46,12 +46,12 @@ invitation parsing, saved pairing modes, and the relay TLS socket policy.
 3. In the Android app, tap **扫描配对二维码**, allow camera access and scan the
    terminal. The QR grants operator access to the selected Bridge for the
    device that redeems it first. Press Enter in the terminal to replace an
-   expired code. For manual entry, type `link` in the pairing terminal and
+   expired code. For manual entry, enter `1` in the pairing terminal and
    use **粘贴配对码** in the app.
 4. Keep the agent and pairing terminal running while using the app. The
    phone can reconnect after a restart at the same address and port. Use
-   `list` in the pairing terminal to see device IDs and `revoke <id>` to
-   disconnect a device and invalidate its credential. Type `q` to close
+   `2` in the pairing terminal to see devices. Choose the device by number
+   and confirm with `1` to disconnect it and invalidate its credential. Type `q` to close
    the listener.
 
 ## Pair through a public relay
@@ -133,22 +133,27 @@ pairing as the first and current profile, then removes the old record after
 the new record can be read. Pairing again replaces a profile's credential
 when its HTTPS origin and certificate fingerprint both match. A fresh QR
 for a different fingerprint creates a separate profile. **忘记这台电脑**
-removes that profile and its local state. Use `revoke <id>` in the pairing
+removes that profile and its local state. Use the device management menu in the pairing
 terminal to invalidate the device credential on the host.
 
 ## Enable new sessions from a paired phone
 
 On a Linux desktop with Kitty and the desired vendor command on `PATH`,
-add `--launch-project ID=/ABSOLUTE/DIRECTORY` when running `deskhelm pair`
-or `deskhelm link`. Repeat the flag to expose multiple projects.
+run `deskhelm serve` for loopback Web, LAN and the configured relay. Enter
+`2` for LAN or `3` for public pairing. On either QR screen, `4` shows the
+link, `5` manages devices and `6` refreshes the code.
+Each authenticated operator on these listeners can browse and launch under
+the selected roots. Add `--no-relay` for local use or run `deskhelm pair`
+for LAN alone. Use `--launch-project` for one exact directory.
 
 ```sh
-deskhelm pair --launch-project example=/home/alex/projects/example
+deskhelm serve --launch-root work=/home/alex/projects --launch-root labs=/home/alex/labs
 ```
 
 This opt-in lets paired devices start an available Codex, Claude Code, or
 Grok session in an approved project. Keep the selected Bridge running.
-In the app, tap **新建**, select the project and Agent, then tap
+In the app, tap **新建会话**, choose a root and enter a folder. Use **上一级**
+to go back. Tap **使用当前目录**, choose an Agent, then tap
 **创建会话**. The host opens the session in Kitty and the app waits until
 that session appears in the synced list. Send the first prompt when ready.
 Codex sessions created from the phone start with a read-only sandbox.

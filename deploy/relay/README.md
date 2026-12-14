@@ -127,6 +127,14 @@ with your assigned address, ports and key paths. Set the file mode to 0700.
 Run `deskhelm relay` in a terminal to display the QR. Enter refreshes the
 code and `q` closes the workstation link.
 
+`deskhelm serve` uses this same launcher automatically
+alongside Web and LAN. Keep the executable private and owned by your user.
+The launcher runs with no terminal and must invoke the current installation's
+`deskhelm link` within five seconds. It resolves the endpoint and SSH file
+paths through a private inherited Unix socket. Only the Bridge and directory
+options on `serve` apply to the combined service. Use `--no-relay` to skip
+the launcher, or enter `3` in the running terminal to pair over the tunnel.
+
 ## Add, revoke or retire a route
 
 For each additional workstation, choose a unique port and generate a

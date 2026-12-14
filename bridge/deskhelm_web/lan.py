@@ -12,13 +12,9 @@ import socket
 import ssl
 from threading import BoundedSemaphore, Event, Lock
 from typing import Any
-from urllib.parse import urlsplit
-
-from deskhelm_client import ConsoleChange
 
 from .http import normalize_web_port
 from .lan_credentials import LanCredentials, PAIR_CODE_LIFETIME_SECONDS as PAIR_CODE_LIFETIME_SECONDS
-from .launch import NativeLaunch
 from .server import WebSurface
 
 _PRIVATE_IPV4 = tuple(IPv4Network(block) for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -143,6 +139,7 @@ class LanSurface(WebSurface):
     def __init__(
         self, socket_path: Path, *, host: str, port: int,
         state_dir: Path | None = None, public: bool = False, launch_projects: Iterable[str] = (),
+        launch_roots: Iterable[str] = (),
     ) -> None:
         endpoint: tuple[str, int] | None = None
         profile_key = os.fsencode(socket_path.resolve()) + b"\0"
@@ -160,8 +157,8 @@ class LanSurface(WebSurface):
         self._tls_context: ssl.SSLContext | None = None
         self._pin = ""
         transport = "link" if public else "lan"
-        super().__init__(socket_path, host=host, port=port, client_id=f"deskhelm-{transport}-{profile[:16]}")
-        self._launch = NativeLaunch(socket_path, launch_projects, self.stop_event)
+        super().__init__(socket_path, host=host, port=port, client_id=f"deskhelm-{transport}-{profile[:16]}",
+                         launch_projects=launch_projects, launch_roots=launch_roots)
 
     @property
     def pairing_address(self) -> tuple[str, int]:
@@ -175,7 +172,6 @@ class LanSurface(WebSurface):
             if self._public_endpoint is not None:
                 self._tls_context.minimum_version = ssl.TLSVersion.TLSv1_3
             super().start()
-            self._launch.start()
         except BaseException:
             self.close()
             raise
@@ -184,7 +180,6 @@ class LanSurface(WebSurface):
         try:
             super().close()
         finally:
-            self._launch.close()
             self._credentials.close()
 
     def issue_pairing(self) -> str:
@@ -197,6 +192,9 @@ class LanSurface(WebSurface):
 
     def clear_pairing(self) -> None:
         self._credentials.clear_pairing()
+
+    def pairing_status(self) -> str:
+        return self._credentials.pairing_status()
 
     def list_devices(self) -> list[str]:
         return self._credentials.list_devices()
@@ -274,14 +272,8 @@ class LanSurface(WebSurface):
                 device_id = self._credentials.device_id(self._credential(request))
                 if device_id is None:
                     return 401, {"error": "unauthorized"}
-                if path == "/api/launch/catalog":
-                    return 200, self._launch.catalog()
-                return self._launch.read(device_id, urlsplit(request.path).query)
+                return self._launch_get(request, path, device_id)
         return super().api_get(request, path)
-
-    def _on_console(self, change: ConsoleChange) -> None:
-        self._launch.observe(change.state.sessions)
-        super()._on_console(change)
 
     def _get(self, request: BaseHTTPRequestHandler, cancelled: Event | None = None) -> None:
         revoked = Event()

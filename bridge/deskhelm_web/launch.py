@@ -1,4 +1,4 @@
-"""Allow a paired device to open an approved local project in a native host."""
+"""Allow an authenticated operator to open an approved local project in a native host."""
 
 from __future__ import annotations
 
@@ -18,12 +18,11 @@ import uuid
 
 from deskhelm_protocol import SessionKey
 
-from .server import _COMMAND_ID
+from .directories import LaunchDirectories
+from .http import COMMAND_ID
 
 _VENDORS = {"codex": "Codex", "claude": "Claude Code", "grok": "Grok"}
-_PROJECT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _LEASE_SUFFIX = re.compile(r"[0-9a-f]{32}")
-_MAX_PROJECTS = 32
 _MAX_PENDING = 4
 _MAX_TERMINALS = 8
 _MAX_RECEIPTS = 1024
@@ -32,6 +31,7 @@ _STARTUP_SECONDS = 45
 
 @dataclass(slots=True)
 class _Receipt:
+    directory_id: str
     project_id: str
     agent_id: str
     launch_id: str
@@ -58,22 +58,10 @@ class _Receipt:
         return key.session_id.startswith(prefix) and bool(_LEASE_SUFFIX.fullmatch(key.session_id[len(prefix):]))
 
 
-def _projects(entries: Iterable[str]) -> dict[str, Path]:
-    projects: dict[str, Path] = {}
-    for entry in entries:
-        name, _, directory = entry.partition("=")
-        if not _PROJECT_ID.fullmatch(name) or name in projects or len(projects) >= _MAX_PROJECTS:
-            raise ValueError(f"use up to {_MAX_PROJECTS} unique --launch-project IDs (letters, numbers, _ or -)")
-        path = Path(directory)
-        if not path.is_absolute() or not path.is_dir():
-            raise ValueError(f"--launch-project {name} needs an existing absolute directory")
-        projects[name] = path.resolve(strict=True)
-    return projects
-
-
 class NativeLaunch:
-    def __init__(self, socket_path: Path, entries: Iterable[str], stop: Event) -> None:
-        self._projects = _projects(entries)
+    def __init__(self, socket_path: Path, entries: Iterable[str], stop: Event, *, roots: Iterable[str] = ()) -> None:
+        self._directories = LaunchDirectories(entries, roots)
+        self._projects = self._directories.grants
         if self._projects and not socket_path.is_absolute():
             raise ValueError("native launch requires an absolute Bridge socket")
         self._socket_path = socket_path
@@ -119,16 +107,43 @@ class NativeLaunch:
         return {
             "enabled": bool(vendors),
             "epoch": self._epoch,
-            "projects": [{"id": name, "label": name} for name in self._projects],
+            "projects": [
+                {"id": name, "label": name, **({"browse": True} if grant.browse else {})}
+                for name, grant in self._projects.items()
+            ],
             "vendors": vendors,
         }
+
+    def browse(self, query: str) -> tuple[int, dict[str, Any]]:
+        if not query:
+            return 200, self.catalog()
+        try:
+            fields = parse_qs(query, keep_blank_values=True, max_num_fields=3, strict_parsing=True)
+            if fields.keys() != {"epoch", "directory", "page"}:
+                raise ValueError
+            name, page = fields["directory"][0], fields["page"][0]
+            if not re.fullmatch(r"[0-9]{1,3}", page):
+                raise ValueError
+        except ValueError:
+            return 400, {"error": "invalid_launch_request"}
+        if fields["epoch"][0] != self._epoch:
+            return 409, {"error": "launch_epoch_changed"}
+        try:
+            items, more = self._directories.entries(name, int(page))
+        except KeyError:
+            return 403, {"error": "launch_not_allowed"}
+        except OverflowError:
+            return 422, {"error": "launch_directory_limit"}
+        except OSError:
+            return 409, {"error": "launch_directory_changed"}
+        return 200, {**self.catalog(), "directory": name, "page": int(page), "projects": items, "more": more}
 
     def submit(self, device_id: str, value: object, *, connected: bool) -> tuple[int, dict[str, Any]]:
         if (not isinstance(value, dict) or value.keys() != {"epoch", "command_id", "project_id", "agent_id"}
                 or any(not isinstance(item, str) for item in value.values())
-                or not _COMMAND_ID.fullmatch(value["command_id"])):
+                or not COMMAND_ID.fullmatch(value["command_id"])):
             return 400, {"error": "invalid_launch_request"}
-        command_id, project_id, agent_id = value["command_id"], value["project_id"], value["agent_id"]
+        command_id, directory_id, agent_id = value["command_id"], value["project_id"], value["agent_id"]
         if value["epoch"] != self._epoch:
             return 409, {"error": "launch_epoch_changed"}
         if not self._projects:
@@ -138,41 +153,44 @@ class NativeLaunch:
             key = device_id, command_id
             prior = self._receipts.get(key)
             if prior is not None:
-                if (prior.project_id, prior.agent_id) != (project_id, agent_id):
+                if (prior.directory_id, prior.agent_id) != (directory_id, agent_id):
                     return 409, {"error": "launch_command_conflict"}
                 return prior.reply(command_id)
-            cwd = self._projects.get(project_id)
-            if cwd is None or agent_id not in _VENDORS:
+            directory = self._directories.get(directory_id)
+            if directory is None or agent_id not in _VENDORS:
                 return 403, {"error": "launch_not_allowed"}
             kitty = shutil.which("kitty", path=self._path)
             if not kitty or not shutil.which(agent_id, path=self._path):
                 return 403, {"error": "launch_not_allowed"}
             if not connected or self._stop.is_set():
                 return 503, {"error": "bridge_unavailable"}
-            terminal = agent_id, cwd
+            terminal = agent_id, directory.path
             if (len(self._receipts) >= _MAX_RECEIPTS or len(self._terminals) >= _MAX_TERMINALS
                     or terminal in self._terminals
                     or sum(r.status == "pending" for r in self._receipts.values()) >= _MAX_PENDING):
                 return 503, {"error": "launch_busy"}
             launch_id = f"mobile-{uuid.uuid4().hex}"
+            project_id = directory_id if directory.parent is None else directory.path.name
             receipt = self._receipts[key] = _Receipt(
-                project_id, agent_id, launch_id, time.monotonic() + _STARTUP_SECONDS,
+                directory_id, project_id, agent_id, launch_id, time.monotonic() + _STARTUP_SECONDS,
             )
             try:
-                if not cwd.is_dir() or cwd.resolve(strict=True) != cwd:
-                    raise OSError("the approved directory is no longer available")
                 argv = [
                     kitty, "--session=none", "--hold", sys.executable, "-I", "-m", "deskhelm_host", agent_id,
-                    "--socket", str(self._socket_path), "--no-start-bridge", "--project-id", project_id,
+                    "--socket", str(self._socket_path), "--no-start-bridge",
                     "--session-id", launch_id,
                 ]
+                if directory.parent is None:
+                    argv.extend(("--project-id", project_id))
                 if agent_id == "codex":
                     argv.extend(("--codex-sandbox", "read-only", "--prepare-empty-thread"))
-                self._terminals[terminal] = subprocess.Popen(
-                    argv,
-                    cwd=cwd, env={**os.environ, "PATH": self._path}, start_new_session=True,
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
+                with directory.opened() as fd:
+                    # Linux chdir takes place before Popen closes inherited fds.
+                    self._terminals[terminal] = subprocess.Popen(
+                        argv, cwd=f"/proc/self/fd/{fd}",
+                        env={**os.environ, "PATH": self._path}, start_new_session=True,
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
             except OSError:
                 receipt.status, receipt.code = "failed", "launch_failed"
             return receipt.reply(command_id)
@@ -183,7 +201,7 @@ class NativeLaunch:
             if fields.keys() != {"epoch", "command_id"} or any(len(v) != 1 for v in fields.values()):
                 raise ValueError
             epoch, command_id = fields["epoch"][0], fields["command_id"][0]
-            if not _COMMAND_ID.fullmatch(command_id):
+            if not COMMAND_ID.fullmatch(command_id):
                 raise ValueError
         except ValueError:
             return 400, {"error": "invalid_launch_request"}

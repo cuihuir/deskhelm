@@ -7,6 +7,7 @@ import { UNKNOWN_OUTCOMES, countdown, relativeTime, resultText } from "./text.js
 import { mountComposer } from "./views/composer.js";
 import { mountDetails } from "./views/details.js";
 import { mountHeader } from "./views/header.js";
+import { mountLaunch } from "./views/launch.js";
 import { mountSidebar } from "./views/sidebar.js";
 import { mountTranscript } from "./views/transcript.js";
 
@@ -134,6 +135,7 @@ const stored = storageGet(THEME_KEY);
 applyTheme(stored || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"), false);
 
 mountSidebar(store, document.getElementById("sidebar"), actions);
+mountLaunch(store, document.getElementById("new-session"), actions);
 mountHeader(store, document.getElementById("topbar"), document.getElementById("banner"), actions);
 mountTranscript(store, {
   scroller: document.getElementById("scroller"),
@@ -159,7 +161,7 @@ document.getElementById("scrim").addEventListener("click", () => {
   store.setUi("details", false);
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
   for (const name of ["menu", "drawer", "details"]) {
     if (store.state.ui[name]) {
       store.setUi(name, false);

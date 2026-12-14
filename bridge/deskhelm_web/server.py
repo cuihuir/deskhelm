@@ -12,6 +12,7 @@ recent activity and a reconnecting page still sees pending approvals.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from http.server import BaseHTTPRequestHandler
 import re
 from pathlib import Path
@@ -37,7 +38,8 @@ from deskhelm_host.attachments import MAX_FILE_BYTES, AttachmentError, stage_att
 from deskhelm_protocol import SessionKey
 from deskhelm_protocol.model import MAX_IDENTITY_CHARS, MAX_LABEL_CHARS, MAX_TEXT_CHARS, answers_field
 
-from .http import WebHttp
+from .http import COMMAND_ID, WebHttp
+from .launch import NativeLaunch
 
 # More than the Bridge's session limit, so a session that just left still fits.
 MAX_TRANSCRIPTS = 64
@@ -53,7 +55,6 @@ WORDS = {
     "tool_status": TOOL_STATUS_TEXT,
 }
 _SEPARATOR = "\u001f"
-_COMMAND_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 _CLAUDE_NATIVE_ID = re.compile(r"native-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})")
 _CATALOG_FIELDS = (
     "agent_capabilities",
@@ -79,8 +80,11 @@ class WebSurface(WebHttp):
         port: int,
         client_id: str = "deskhelm-web",
         access_token: str | None = None,
+        launch_projects: Iterable[str] = (),
+        launch_roots: Iterable[str] = (),
     ) -> None:
         super().__init__(host=host, port=port, access_token=access_token)
+        self._launch = NativeLaunch(socket_path, launch_projects, self.stop_event, roots=launch_roots)
         self.socket_path = socket_path
         self._lock = Lock()
         self._epoch = uuid.uuid4().hex
@@ -101,14 +105,17 @@ class WebSurface(WebHttp):
     def start(self) -> None:
         self.client.start()
         self.start_http()
+        self._launch.start()
 
     def close(self) -> None:
         self.close_http()
         self.client.close()
+        self._launch.close()
 
     # Bridge to browsers ------------------------------------------------
 
     def _on_console(self, change: ConsoleChange) -> None:
+        self._launch.observe(change.state.sessions)
         with self._lock:
             if change.restarted:
                 # A new Bridge holds none of the old activity.
@@ -219,6 +226,8 @@ class WebSurface(WebHttp):
     # Browser to Bridge -------------------------------------------------
 
     def api_post(self, request: BaseHTTPRequestHandler, path: str, value: object) -> tuple[int, dict[str, Any]] | None:
+        if path == "/api/launch":
+            return self._launch.submit("web", value, connected=self.client.connected)
         if path != "/api/control":
             return None
         try:
@@ -256,7 +265,15 @@ class WebSurface(WebHttp):
             "message": result_text(result.code),
         }
 
+    def _launch_get(self, request: BaseHTTPRequestHandler, path: str, operator: str) -> tuple[int, dict[str, Any]]:
+        query = urlsplit(request.path).query
+        if path == "/api/launch/catalog":
+            return self._launch.browse(query)
+        return self._launch.read(operator, query)
+
     def api_get(self, request: BaseHTTPRequestHandler, path: str) -> tuple[int, dict[str, Any]] | None:
+        if path in ("/api/launch", "/api/launch/catalog"):
+            return self._launch_get(request, path, "web")
         if path == "/api/ping":
             # A cheap answer that tells a page whether its sign-in still holds.
             return 200, {"ok": True}
@@ -329,7 +346,7 @@ def _control(value: object) -> tuple[str, SessionKey, dict[str, Any], str | None
     kind = value.get("kind")
     key = _session(value.get("agent_id"), value.get("session_id"), value.get("project_id"))
     command_id = value.get("command_id")
-    if command_id is not None and (not isinstance(command_id, str) or not _COMMAND_ID.fullmatch(command_id)):
+    if command_id is not None and (not isinstance(command_id, str) or not COMMAND_ID.fullmatch(command_id)):
         raise ValueError("command_id is invalid")
     attached = "attachment" in value
     if attached and (kind != "submit_prompt" or command_id is None):
@@ -346,7 +363,7 @@ def _control(value: object) -> tuple[str, SessionKey, dict[str, Any], str | None
         return kind, key, {"text": text, **({"steer": True} if steer else {})}, command_id
     if kind in ("withdraw_prompt", "steer_prompt"):
         prompt_id = value.get("prompt_id")
-        if not isinstance(prompt_id, str) or not _COMMAND_ID.fullmatch(prompt_id):
+        if not isinstance(prompt_id, str) or not COMMAND_ID.fullmatch(prompt_id):
             raise ValueError("prompt_id is invalid")
         return kind, key, {"prompt_id": prompt_id}, command_id
     if kind in ("approve", "reject"):

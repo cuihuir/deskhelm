@@ -199,3 +199,6 @@ the operator send it into the running turn or withdraw it.
 [0060 · Open Claude approvals and visible thinking](0060-claude-open-approvals-and-visible-thinking.md)
 keeps a foreground Claude approval open while its terminal dialog waits, and
 shows the visible text of thinking blocks with the replies.
+
+[0061 · Working directories for Android and Web](0061-operator-directory-browser.md)
+defines opt-in roots, directory browsing and verified session selection.

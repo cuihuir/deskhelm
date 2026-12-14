@@ -17,6 +17,7 @@ public final class PairingChecks {
         invalidInvitations();
         savedRecordModes();
         hostProfiles();
+        launchDirectoryPaths();
         relayTlsPolicy();
         System.out.println("Android pairing contract checks passed");
     }
@@ -106,6 +107,24 @@ public final class PairingChecks {
                     token, sameDeviceId));
         }
         check(hosted.canAdd(first.host) && !hosted.canAdd(second.host), "profile limit still permits re-pairing");
+    }
+
+    private static void launchDirectoryPaths() throws Exception {
+        String base = "/api/launch/catalog?epoch=" + "a".repeat(32) + "&directory=";
+        OperatorWire.Endpoint direct = OperatorWire.parseEntry("http://127.0.0.1:8766/?token=" + "t".repeat(32));
+        OperatorWire.Endpoint paired = new OperatorWire.Endpoint(new PairedHost(
+                new PairingEndpoint(LAN, "192.168.0.1", 8767, PIN), "t".repeat(43), "d".repeat(16)));
+        for (OperatorWire.Endpoint endpoint : new OperatorWire.Endpoint[]{direct, paired}) {
+            endpoint.open(base + "work&page=0", 5000).disconnect();
+            for (String invalid : new String[]{"..", "/home", "a%2fb", "x&extra=1", "x".repeat(65)}) {
+                try {
+                    endpoint.open(base + invalid + "&page=0", 5000).disconnect();
+                    throw new AssertionError("Invalid directory handle was accepted");
+                } catch (IllegalArgumentException expected) {
+                    // Rejected before opening a connection.
+                }
+            }
+        }
     }
 
     private static void relayTlsPolicy() throws Exception {

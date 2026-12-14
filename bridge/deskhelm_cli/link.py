@@ -5,9 +5,14 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
+import json
+import os
 from pathlib import Path
 import select
 import signal
+import socket
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -15,14 +20,66 @@ from threading import Event
 import time
 
 from deskhelm_protocol.paths import default_socket_path
+from deskhelm_web.directories import launch_arguments
 from deskhelm_web.lan import LanSurface, normalize_public_host, normalize_public_port
 
-from .pair import _launch_projects_argument, _new_qr, _pairing_command, _pairing_screen
+from .pair import DeviceMenu, PAIR_CONTROLS, PairingView, _pairing_screen, menu
 
 _POLL_SECONDS = 0.2
 _STARTUP_SECONDS = 12
 _MAX_RETRY_SECONDS = 30
 _SSH_USER = "deskhelm-relay"
+_CONFIG_FD = "_DESKHELM_SERVE_RELAY_FD"
+
+
+def relay_launcher() -> Path:
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    if not config_home.is_absolute():
+        config_home = Path.home() / ".config"
+    return config_home / "deskhelm" / "relay" / "connect"
+
+
+@dataclass(frozen=True)
+class RelayConfig:
+    relay: str
+    port: int
+    ssh_port: int
+    identity: str
+    known_hosts: str
+
+
+def saved_relay() -> RelayConfig | None:
+    """Let the existing launcher resolve its options, without parsing shell code.
+
+    Only the endpoint and file names cross this private socket. The caller
+    controls the Bridge and directory grants, even if the launcher sets them.
+    """
+    launcher = relay_launcher()
+    try:
+        info = launcher.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise RuntimeError("check owner and permissions of deskhelm/relay/connect")
+    reader, writer = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    with reader, writer:
+        fd = writer.fileno()
+        try:
+            subprocess.run([str(launcher)], env={**os.environ, _CONFIG_FD: str(fd)}, pass_fds=(fd,),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=5, check=True)
+            reader.setblocking(False)
+            return RelayConfig(*json.loads(reader.recv(16384)))
+        except (OSError, subprocess.SubprocessError, TypeError, ValueError):
+            raise RuntimeError("check that deskhelm/relay/connect runs this installation's deskhelm link") from None
+
+
+def _send_configuration(fd: str, args: argparse.Namespace) -> None:
+    with socket.socket(fileno=int(fd)) as channel:
+        if channel.family != socket.AF_UNIX or channel.type != socket.SOCK_SEQPACKET:
+            raise ValueError("invalid configuration channel")
+        channel.sendall(json.dumps([args.relay, args.port, args.ssh_port, str(args.identity.expanduser().resolve()),
+                                    str(args.known_hosts.expanduser().resolve())]).encode())
 
 
 class SshTunnel:
@@ -135,40 +192,60 @@ def _stop_signals() -> Iterator[Event]:
 
 def _link_screen(web: LanSurface, tunnel: SshTunnel, stop: Event) -> None:
     with _pairing_screen():
-        uri: str | None = _new_qr(web, "Public link connected")
+        qr: PairingView | None = PairingView(web, "公网")
+        devices = None
         retry_delay = 1
         retry_at = 0.0
         print("> ", end="", flush=True)
         while not stop.is_set():
             if not tunnel.connected:
-                if uri is not None:
+                if qr is not None:
                     web.clear_pairing()
-                    uri = None
+                    qr = None
                     retry_at = time.monotonic() + retry_delay
-                    print("\033[2J\033[HPublic link disconnected. Reconnecting…\nList | revoke ID | q\n> ",
-                          end="", flush=True)
+                    devices = None
+                    print("\033[2J\033[H公网已断开，正在重连…")
+                    print(menu("管理设备", first=2), end="\n> ", flush=True)
                 if time.monotonic() >= retry_at:
                     if tunnel.connect(stop):
-                        uri = _new_qr(web, "Public link reconnected")
+                        devices = None
+                        qr = PairingView(web, "公网")
                         retry_delay = 1
                         print("> ", end="", flush=True)
                     elif not stop.is_set():
                         retry_delay = min(retry_delay * 2, _MAX_RETRY_SECONDS)
                         retry_at = time.monotonic() + retry_delay
                         print(f"Relay unavailable. Retrying in {retry_delay}s.\n> ", end="", flush=True)
+            if qr is not None and devices is None:
+                qr.update()
             readable, _, _ = select.select([sys.stdin], [], [], _POLL_SECONDS)
             if not readable or stop.is_set():
                 continue
             command = input().strip()
             if command == "q":
                 return
-            if not command:
-                if uri is not None and tunnel.connected:
-                    uri = _new_qr(web, "Public link connected")
+            if devices is not None:
+                if devices.finished(command):
+                    devices = None
+                    if tunnel.connected:
+                        qr = PairingView(web, "公网")
+                    else:
+                        print(menu("管理设备", first=2))
+            elif command in ("", "3"):
+                if tunnel.connected:
+                    qr = PairingView(web, "公网")
                 else:
-                    print("Pairing is unavailable while the SSH relay reconnects.")
+                    print("公网重连后可扫码。")
+            elif command == "1":
+                if qr is not None and tunnel.connected:
+                    qr.show_link()
+                else:
+                    print("公网重连后可配对。")
+            elif command == "2":
+                web.clear_pairing()
+                devices = DeviceMenu(web)
             else:
-                _pairing_command(web, command, uri if tunnel.connected else None)
+                print(PAIR_CONTROLS)
             print("> ", end="", flush=True)
 
 
@@ -180,14 +257,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--identity", required=True, type=Path, help="dedicated relay SSH identity file")
     parser.add_argument("--known-hosts", required=True, type=Path, help="verified relay SSH host keys file")
     parser.add_argument("--socket", type=Path, help="Bridge socket")
-    _launch_projects_argument(parser)
+    launch_arguments(parser)
     args = parser.parse_args(argv)
+    if (fd := os.environ.pop(_CONFIG_FD, None)) is not None:
+        _send_configuration(fd, args)
+        return 0
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         parser.error("open an interactive terminal to show the pairing QR")
     try:
         with _stop_signals() as stop:
             web = LanSurface(args.socket or default_socket_path(), host=args.relay, port=args.port, public=True,
-                             launch_projects=args.launch_project)
+                             launch_projects=args.launch_project, launch_roots=args.launch_root)
             web.start()
             try:
                 tunnel = SshTunnel(args.relay, args.ssh_port, args.port, web.port, args.identity, args.known_hosts)

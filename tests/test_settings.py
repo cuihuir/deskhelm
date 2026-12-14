@@ -113,9 +113,13 @@ class SettingsTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()):
             surface.return_value.serving = False
             self.assertEqual(main(["web", "--socket", str(self.socket)]), 0)
-            surface.assert_called_with(self.socket, host="127.0.0.1", port=9234, access_token="fixture-token")
-            self.assertEqual(main(["web", "--socket", str(self.socket), "--port", "0"]), 0)
-            surface.assert_called_with(self.socket, host="127.0.0.1", port=0, access_token="fixture-token")
+            surface.assert_called_with(self.socket, host="127.0.0.1", port=9234, access_token="fixture-token",
+                                       launch_projects=[], launch_roots=[])
+            roots = [f"code={self.directory}", f"vendor={self.vendor_config.parent}"]
+            self.assertEqual(main(["web", "--socket", str(self.socket), "--port", "0",
+                                   "--launch-root", roots[0], "--launch-root", roots[1]]), 0)
+            surface.assert_called_with(self.socket, host="127.0.0.1", port=0, access_token="fixture-token",
+                                       launch_projects=[], launch_roots=roots)
 
     def test_open_and_close_both_surfaces_without_affecting_the_pending_turn(self) -> None:
         bridge = BridgeServer(self.socket, tick_seconds=0.05)

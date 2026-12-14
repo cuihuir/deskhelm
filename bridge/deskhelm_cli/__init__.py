@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable
 import os
-from pathlib import Path
 import sys
 
 USAGE = """usage: deskhelm [command] [options]
@@ -22,6 +21,7 @@ commands:
   shell-init  enable interactive Codex and Claude launches in Bash or Zsh
   codex       run the managed Codex TUI here as one session (--voice adds voice)
   agent       run the Claude TUI or a Grok host, or hand off a Claude session by UUID
+  serve       run local Web, Android LAN and the configured relay in one terminal
   web         serve the Bridge's web page (default http://127.0.0.1:8766)
   pair        pair an Android phone over local Wi-Fi using a terminal QR code
   relay       show the public pairing QR using this workstation's saved launcher
@@ -98,6 +98,12 @@ def _web(rest: list[str]) -> int:
     return web_main(rest)
 
 
+def _serve(rest: list[str]) -> int:
+    from .serve import main as serve_main
+
+    return serve_main(rest)
+
+
 def _dashboard(rest: list[str]) -> int:
     from deskhelm_dashboard.__main__ import main as dashboard_main
 
@@ -117,13 +123,12 @@ def _link(rest: list[str]) -> int:
 
 
 def _relay(rest: list[str]) -> int:
+    from .link import relay_launcher
+
     parser = argparse.ArgumentParser(prog="deskhelm relay",
                                      description="Start the configured public link and display its pairing QR.")
     parser.parse_args(rest)
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME", ""))
-    if not config_home.is_absolute():
-        config_home = Path.home() / ".config"
-    launcher = config_home / "deskhelm" / "relay" / "connect"
+    launcher = relay_launcher()
     try:
         os.execv(launcher, [str(launcher)])
     except FileNotFoundError:
@@ -207,6 +212,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "codex": _codex,
     "alpha": _codex,
     "agent": _agent,
+    "serve": _serve,
     "web": _web,
     "pair": _pair,
     "relay": _relay,

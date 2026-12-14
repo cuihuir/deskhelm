@@ -212,6 +212,48 @@ button:disabled { cursor: default; opacity: 0.5; }
 #theme-toggle .theme-dark { display: none; }
 :root[data-theme="light"] #theme-toggle .theme-dark { display: block; }
 :root[data-theme="light"] #theme-toggle .theme-light { display: none; }
+#new-session { margin: 0 12px 4px; min-height: 38px; padding: 0 9px; color: var(--text); }
+
+/* New session ----------------------------------------------------------- */
+
+.launch {
+  width: min(440px, calc(100% - 24px)); max-height: calc(100dvh - 32px); padding: 20px;
+  color: var(--text); background: var(--panel); border: 0; border-radius: 16px; box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+.launch::backdrop { background: rgba(0, 0, 0, 0.48); }
+.launch h2 { margin: 0; font-size: 18px; }
+.launch-row, .launch-pages, .launch-actions {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.launch-actions { justify-content: flex-end; }
+.launch fieldset { min-width: 0; padding: 0; margin: 16px 0; border: 0; }
+.launch fieldset span, .launch label { font-weight: 550; }
+.launch-path { display: block; margin-top: 4px; color: var(--accent); }
+.launch-folders {
+  max-height: min(28dvh, 240px); overflow-y: auto; overscroll-behavior: contain;
+  margin-top: 8px; padding: 4px; border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--bg);
+}
+.launch-folder {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; padding: 8px;
+  border: 0; border-radius: 6px; background: transparent; text-align: start;
+}
+.launch-folder:hover { background: var(--hover); }
+.launch-folder span { flex: 1; }
+.launch-folder .icon { color: var(--text-2); }
+.launch label { display: block; margin-top: 18px; }
+.launch select {
+  width: 100%; min-height: 42px; padding: 0 10px; margin-top: 8px; border: 1px solid var(--line-2);
+  border-radius: var(--radius); background: var(--bg); color: var(--text); font: inherit;
+}
+.launch p { margin: 12px 0 18px; color: var(--text-2); font-size: 13px; }
+.launch-folders p { padding: 8px; margin: 0; }
+.launch .button { min-height: 38px; }
+@media (pointer: coarse) {
+  #new-session, .launch .button, .launch .icon-button, .launch-folder, .launch select { min-height: 44px; }
+  .launch select { font-size: 16px; }
+}
+
 
 /* Top bar and banner ---------------------------------------------------- */
 

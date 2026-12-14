@@ -27,6 +27,8 @@ final class OperatorWire {
     private static final Pattern RESULT_CODE = Pattern.compile("[a-z][a-z0-9_]{0,63}");
     private static final Pattern LAUNCH_RECEIPT_PATH =
             Pattern.compile("/api/launch\\?epoch=[a-f0-9]{32}&command_id=[A-Za-z0-9_-]{8,64}");
+    private static final Pattern LAUNCH_DIRECTORY_PATH =
+            Pattern.compile("/api/launch/catalog\\?epoch=[a-f0-9]{32}&directory=[A-Za-z0-9][A-Za-z0-9_-]{0,63}&page=[0-9]{1,3}");
 
     static final class Endpoint {
         private final URI origin;
@@ -52,8 +54,9 @@ final class OperatorWire {
         HttpURLConnection open(String path, int readTimeoutMs) throws IOException {
             if (!path.equals("/api/events") && !path.equals("/api/control")
                     && !SESSION_CATALOG_PATH.matcher(path).matches()
-                    && !(isPaired() && (path.equals("/api/launch/catalog") || path.equals("/api/launch")
-                    || LAUNCH_RECEIPT_PATH.matcher(path).matches()))) throw new IllegalArgumentException();
+                    && !path.equals("/api/launch/catalog") && !path.equals("/api/launch")
+                    && !LAUNCH_DIRECTORY_PATH.matcher(path).matches()
+                    && !LAUNCH_RECEIPT_PATH.matcher(path).matches()) throw new IllegalArgumentException();
             HttpURLConnection connection = isPaired() ? pairedEndpoint.open(path, readTimeoutMs)
                     : OperatorWire.open(origin, path, readTimeoutMs);
             connection.setRequestProperty("Authorization", "Bearer " + token);

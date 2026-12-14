@@ -26,8 +26,13 @@ class NativeLaunchTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             launch = NativeLaunch(root / "bridge.sock", [f"demo={root}"], Event())
+
+            def start(*args, cwd, **kwargs):
+                self.assertTrue(root.samefile(cwd))
+                return Mock(poll=Mock(return_value=None))
+
             with patch("deskhelm_web.launch.shutil.which", side_effect=lambda name, **_: f"/bin/{name}"), \
-                    patch("deskhelm_web.launch.subprocess.Popen", return_value=Mock(poll=Mock(return_value=None))) as spawn:
+                    patch("deskhelm_web.launch.subprocess.Popen", side_effect=start) as spawn:
                 epoch = launch.catalog()["epoch"]
                 command = {"epoch": epoch, "command_id": "test-launch", "project_id": "demo", "agent_id": "codex"}
                 self.assertEqual(launch.submit("device-1", command, connected=True)[0], 202)
@@ -38,7 +43,6 @@ class NativeLaunchTests(unittest.TestCase):
                 self.assertEqual(argv[argv.index("--socket") + 1], str(root / "bridge.sock"))
                 self.assertEqual(argv[argv.index("--codex-sandbox") + 1], "read-only")
                 self.assertNotIn("--yolo", argv)
-                self.assertEqual(spawn.call_args.kwargs["cwd"], root)
                 query = urlencode({"epoch": epoch, "command_id": "test-launch"})
                 first = SessionKey("codex", f"{launch_id}-{'1' * 32}", "demo")
                 second = SessionKey("codex", f"{launch_id}-{'2' * 32}", "demo")
@@ -82,6 +86,53 @@ class NativeLaunchTests(unittest.TestCase):
             for directive in ("project=relative", f"project={root / 'missing'}", f"bad id={root}", f"-o={root}"):
                 with self.subTest(directive=directive), self.assertRaises(ValueError):
                     NativeLaunch(root / "bridge.sock", [directive], Event())
+            with self.assertRaises(ValueError):
+                NativeLaunch(root / "bridge.sock", [f"a={root}"], Event(), roots=[f"a={root}"])
+
+    def test_browsing_is_paged_and_only_enters_real_directories_in_explicit_roots(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            projects.mkdir()
+            for index in range(35):
+                (projects / f"work {index:02}").mkdir()
+            (projects / "file").touch()
+            (projects / "escape").symlink_to(root)
+            (projects / "work 00" / "测试").mkdir()
+            launch = NativeLaunch(root / "bridge.sock", [f"one={root}"], Event(),
+                                  roots=[f"work={projects}", f"other={projects / 'work 01'}"])
+            catalog = launch.catalog()
+            self.assertEqual([item.get("browse", False) for item in catalog["projects"]], [False, True, True])
+
+            def browse(name, page=0, epoch=catalog["epoch"]):
+                return launch.browse(urlencode({"epoch": epoch, "directory": name, "page": page}))
+
+            for invalid in ("one", "..", "work/..", str(root), "work 00"):
+                self.assertEqual(browse(invalid)[0], 403)
+            self.assertEqual(browse("work", epoch="old")[0], 409)
+            self.assertEqual(browse("work", -1)[0], 400)
+            self.assertEqual(launch.browse("page=0&directory=work&directory=other")[0], 400)
+            first, last = browse("work")[1], browse("work", 1)[1]
+            self.assertTrue(first["more"])
+            self.assertFalse(last["more"])
+            self.assertEqual([item["label"] for item in first["projects"] + last["projects"]],
+                             [f"work {index:02}" for index in range(35)])
+            self.assertNotIn(str(root), json.dumps(first))
+            self.assertEqual(browse("other")[1]["projects"], [])
+            child = first["projects"][0]["id"]
+            grandchild, = browse(child)[1]["projects"]
+            self.assertEqual(grandchild["label"], "测试")
+            # Even if the same final inode can be reached through a replacement
+            # symlink, the selected ancestor no longer matches.
+            (projects / "work 00").rename(root / "moved")
+            (projects / "work 00").symlink_to(root / "moved")
+            self.assertEqual(browse(grandchild["id"])[0], 409)
+            with patch("deskhelm_web.launch.shutil.which", return_value="/bin/kitty"), \
+                    patch("deskhelm_web.launch.subprocess.Popen") as spawn:
+                command = {"epoch": catalog["epoch"], "command_id": "nested-test",
+                           "project_id": grandchild["id"], "agent_id": "claude"}
+                self.assertEqual(launch.submit("web", command, connected=True)[1]["status"], "failed")
+                spawn.assert_not_called()
 
 
 @unittest.skipUnless(shutil.which("openssl") and ssl.HAS_TLSv1_3, "OpenSSL with TLS 1.3 is required")
@@ -138,7 +189,7 @@ for line in sys.stdin:
         self.addCleanup(bridge.close)
         with patch.dict(os.environ, {"PATH": f"{bin_dir}:/usr/bin:/bin"}):
             web = LanSurface(socket_path, host="1.1.1.1", port=41321, public=True,
-                             state_dir=root, launch_projects=[f"work={project}"])
+                             state_dir=root, launch_projects=[f"work={project}"], launch_roots=[f"repo={root}"])
         web.start()
         self.addCleanup(web.close)
         self.assertTrue(web.client.wait_ready(3))
@@ -158,10 +209,16 @@ for line in sys.stdin:
         self.assertEqual(self._request(web, context, "GET", "/api/launch/catalog", headers=browser)[0], 403)
         status, catalog = self._request(web, context, "GET", "/api/launch/catalog", headers=auth)
         self.assertEqual(status, 200)
-        self.assertEqual(catalog["projects"], [{"id": "work", "label": "work"}])
+        self.assertEqual(catalog["projects"], [{"id": "work", "label": "work"},
+                                               {"id": "repo", "label": "repo", "browse": True}])
         self.assertNotIn(str(project), json.dumps(catalog))
         self.assertIn({"id": "claude", "label": "Claude Code"}, catalog["vendors"])
-        command = {"epoch": catalog["epoch"], "command_id": "launch-one", "project_id": "work", "agent_id": "claude"}
+        path = f"/api/launch/catalog?epoch={catalog['epoch']}&directory=repo&page=0"
+        self.assertEqual(self._request(web, context, "GET", path)[0], 401)
+        status, choices = self._request(web, context, "GET", path, headers=auth)
+        self.assertEqual(status, 200)
+        selected = next(item["id"] for item in choices["projects"] if item["label"] == project.name)
+        command = {"epoch": catalog["epoch"], "command_id": "launch-one", "project_id": selected, "agent_id": "claude"}
         status, response = self._request(web, context, "POST", "/api/launch", value={**command, "cwd": "/tmp"}, headers=auth)
         self.assertEqual((status, response["error"]), (400, "invalid_launch_request"))
         status, response = self._request(web, context, "POST", "/api/launch", value={**command, "project_id": "other"}, headers=auth)
@@ -185,7 +242,7 @@ for line in sys.stdin:
                 time.sleep(0.05)
         self.assertEqual((status, response["status"]), (200, "opened"))
         session = response["session"]
-        self.assertEqual((session["agent_id"], session["project_id"]), ("claude", "work"))
+        self.assertEqual((session["agent_id"], session["project_id"]), ("claude", project.name))
         self.assertRegex(session["session_id"], r"^mobile-[0-9a-f]+-[0-9a-f]{32}$")
         self.assertEqual(self._request(web, context, "POST", "/api/launch", value=command, headers=auth), (status, response))
         _, snapshot = self._request(web, context, "GET", "/api/snapshot", headers=auth)
@@ -198,7 +255,7 @@ for line in sys.stdin:
         web.close()
         self.assertIsNone(terminal.poll())
 
-    def test_browser_surface_has_no_launch_endpoints(self):
+    def test_browser_launch_requires_authentication_and_explicit_grants(self):
         with TemporaryDirectory() as directory:
             socket_path = Path(directory) / "bridge.sock"
             token = "web-launch-test-token-0123456789"
@@ -207,8 +264,18 @@ for line in sys.stdin:
             try:
                 connection = http.client.HTTPConnection(web.host, web.port, timeout=3)
                 try:
-                    connection.request("GET", "/api/launch/catalog", headers={"Authorization": f"Bearer {token}"})
-                    self.assertEqual(connection.getresponse().status, 404)
+                    connection.request("GET", "/api/launch/catalog")
+                    self.assertEqual(connection.getresponse().status, 401)
+                    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+                    connection.request("GET", "/api/launch/catalog", headers=headers)
+                    catalog = json.loads(connection.getresponse().read())
+                    self.assertFalse(catalog["enabled"])
+                    command = json.dumps({"epoch": catalog["epoch"], "command_id": "browser-test",
+                                          "project_id": "demo", "agent_id": "codex"})
+                    connection.request("POST", "/api/launch", command, {**headers, "Origin": "https://example.org"})
+                    self.assertEqual(json.loads(connection.getresponse().read())["error"], "origin_not_allowed")
+                    connection.request("POST", "/api/launch", command, headers)
+                    self.assertEqual(json.loads(connection.getresponse().read())["error"], "launch_disabled")
                 finally:
                     connection.close()
             finally:

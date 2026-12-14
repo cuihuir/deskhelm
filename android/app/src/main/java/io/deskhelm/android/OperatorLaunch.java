@@ -11,7 +11,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** Wire validation for the paired host's native-launch endpoints. */
+/** Wire validation for the connected host's native-launch endpoints. */
 final class OperatorLaunch {
     private static final int MAX_RESPONSE_BYTES = 32 * 1024;
     private static final Pattern EPOCH = Pattern.compile("[a-f0-9]{32}");
@@ -22,7 +22,29 @@ final class OperatorLaunch {
     private static final Set<String> FAILURES = java.util.Collections.unmodifiableSet(
             new HashSet<>(java.util.Arrays.asList("invalid_launch_request", "launch_disabled", "launch_not_allowed",
                     "launch_busy", "launch_epoch_changed", "launch_not_found", "launch_command_conflict",
-                    "bridge_unavailable")));
+                    "launch_directory_changed", "launch_directory_limit", "bridge_unavailable")));
+
+    static final class Folder {
+        final Folder parent;
+        final String id;
+        final String label;
+        final int page;
+
+        Folder(Folder parent, String id, String label, int page) {
+            this.parent = parent;
+            this.id = id;
+            this.label = label;
+            this.page = page;
+        }
+
+        String trail() {
+            return parent == null ? label : parent.trail() + " / " + label;
+        }
+
+        String catalogPath(String epoch) {
+            return "/api/launch/catalog?epoch=" + epoch + "&directory=" + id + "&page=" + page;
+        }
+    }
 
     static boolean validEpoch(String epoch) {
         return epoch != null && EPOCH.matcher(epoch).matches();
@@ -51,7 +73,8 @@ final class OperatorLaunch {
         }
     }
 
-    static Reply read(HttpURLConnection connection, String id, String project, String vendor)
+    static Reply read(HttpURLConnection connection, String id, String project, String vendor,
+                      String epoch, Folder folder)
             throws IOException, JSONException {
         int status = connection.getResponseCode();
         if (status == 401) return failure("unauthorized");
@@ -63,6 +86,12 @@ final class OperatorLaunch {
         if (id == null) {
             require(status == 200 && body.opt("enabled") instanceof Boolean
                     && validEpoch(OperatorProjection.text(body, "epoch")));
+            if (folder != null) {
+                require(epoch.equals(body.opt("epoch")) && folder.id.equals(body.opt("directory"))
+                        && Integer.valueOf(folder.page).equals(body.opt("page")) && body.opt("more") instanceof Boolean);
+            } else {
+                require(!body.has("directory"));
+            }
             catalogItems(body.getJSONArray("projects"), 32, PROJECT);
             catalogItems(body.getJSONArray("vendors"), VENDORS.size(), RESULT);
         } else {
@@ -75,7 +104,8 @@ final class OperatorLaunch {
                     JSONObject session = body.getJSONObject("session");
                     String actualVendor = OperatorProjection.text(session, "agent_id");
                     String actualProject = OperatorProjection.text(session, "project_id");
-                    require(project.equals(actualProject) && vendor.equals(actualVendor));
+                    String expected = folder != null && folder.parent != null ? folder.label : project;
+                    require(expected.equals(actualProject) && vendor.equals(actualVendor));
                     OperatorProjection.target(session);
                     break;
                 case "pending":
@@ -101,7 +131,9 @@ final class OperatorLaunch {
             JSONObject item = items.getJSONObject(index);
             String id = OperatorProjection.text(item, "id");
             require(idPattern.matcher(id).matches() && ids.add(id));
-            OperatorProjection.identity(OperatorProjection.text(item, "label"));
+            String label = OperatorProjection.identity(OperatorProjection.text(item, "label"));
+            require(!label.contains("/") && !label.equals(".") && !label.equals(".."));
+            if (item.has("browse")) require(item.opt("browse") instanceof Boolean);
         }
     }
 

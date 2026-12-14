@@ -85,6 +85,7 @@ reset on a new one, and commands that are never retried. Approvals are
 decided by Bridge approval id, so a reconnecting surface still sees them.
 
 ```bash
+deskhelm serve [--host <LAN IPv4>] [--web-port 8766] [--lan-port 8767] [--no-relay]
 deskhelm web [--port 8766] [--allow-remote]
 deskhelm pair [--host <LAN IPv4>] [--port 8767] [--socket PATH]
 deskhelm dashboard
@@ -95,10 +96,36 @@ deskhelm focus --agent-id ID --session-id ID --project-id ID
 
 Every command takes `--socket` to name another Bridge.
 
+`deskhelm serve` starts or reuses the Bridge, serves Web on loopback,
+offers LAN pairing and connects the saved relay if configured. Exit old
+individual listeners before switching. A failed listener is reported on
+the overview, leaving other listeners up. Enter `1` for the Web overview,
+`2` for LAN pairing, `3` for public pairing, or `q` to stop these listeners
+and leave the Bridge and Agent terminals running. On a QR screen, `4` shows
+the URI, `5` manages devices by number and `6` or Enter refreshes the code.
+Switching views clears the old code. Use `--no-relay` or
+`--no-lan` to omit a route. Both `pair` and `serve` remember an interactive
+choice among LAN addresses for this Bridge. `--host` overrides it once.
+
+Kitty 0.40 and newer can draw each QR cell as eight blocks, halving both
+dimensions while retaining the four-module margin. Other terminals keep
+the half-block layout. At the two-minute deadline the QR turns gray and
+shows **已过期** across its center. The old link is unavailable. Press Enter
+to issue a fresh code.
+
+For **新建会话**, add `--launch-root work="$HOME/project"` once to `serve`
+for all enabled listeners, including the configured public relay. For separate
+grants use standalone `web`, `pair` or `link`. This grants authenticated operators
+on that listener access to browse directory names and start installed
+Agents under that root, including the root itself. To allow only one
+directory use `--launch-project`. Both options can be repeated. Start the
+Bridge first and keep Kitty available in the workstation's graphical
+session. [Launch contract](../docs/decisions/0061-operator-directory-browser.md)
+
 The Android app pairs with `deskhelm pair` on the LAN. Its terminal QR
 pins the TLS certificate and grants one device credential. The listener shares
-the operator projection with the page. Use Enter for a new code, `list` and
-`revoke <id>` to manage devices, and `q` to stop. [Android setup](../android/README.md)
+the operator projection with the page. In standalone pairing, use `1` for the URI,
+`2` to manage devices, `3` or Enter for a new code, and `q` to stop. [Android setup](../android/README.md)
 
 `deskhelm web` serves on `127.0.0.1:8766` by default and prints a `?token=` link once.
 Opening it sets an HttpOnly, SameSite=Strict cookie for 30 days and redirects

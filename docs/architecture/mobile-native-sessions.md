@@ -70,11 +70,11 @@ Android ──主动出站──→ 公网 VPS 中继 ←──主动出站─�
                                                      host ↔ 原生 Agent
 ```
 
-**同一局域网内先扫码。** 电脑在另一个终端运行 `deskhelm pair`，手机在 DeskHelm App 内扫码。二维码包含主机私网 IPv4、端口、证书指纹和两分钟有效的一次性配对码。手机先校验证书，再换取设备凭据，以 HTTPS 直接读取 Bridge 的会话视图、提交命令。主机可用 `list` 和 `revoke <id>` 撤销设备，手机可忘记主机。原先的手动 Web 链接仍可用于 ADB 调试。Tailscale 下的 Wi-Fi 切蜂窝按独立验收项推后。[局域网配对决策](../decisions/0049-lan-qr-pairing.md) · [Android 使用说明](../../android/README.md)
+**同一局域网内先扫码。** 电脑在另一个终端运行 `deskhelm pair`，手机在 DeskHelm App 内扫码。二维码包含主机私网 IPv4、端口、证书指纹和两分钟有效的一次性配对码。手机先校验证书，再换取设备凭据，以 HTTPS 直接读取 Bridge 的会话视图、提交命令。主机可在设备管理菜单中选择编号并确认撤销配对，手机可忘记主机。原先的手动 Web 链接仍可用于 ADB 调试。Tailscale 下的 Wi-Fi 切蜂窝按独立验收项推后。[局域网配对决策](../decisions/0049-lan-qr-pairing.md) · [Android 使用说明](../../android/README.md)
 
 **公网路径。** 项目方和用户自建使用同一套中继。管理员为每台电脑登记一个专用 SSH 公钥、分配一个公网 TCP 端口。电脑运行 `deskhelm link`，验证中继的 SSH 主机密钥，并主动把这个端口转发到本机的 HTTPS 监听器。Android 根据二维码连接公网 IPv4 和分配的端口。提示词、命令、diff 和审批都在手机到电脑的 TLS 1.3 连接内；中继能看到地址、时间与流量大小。[中继部署指南](../../deploy/relay/README.md)
 
-**公网配对与撤销。** V2 二维码携带公网地址、端口、电脑的 TLS 证书指纹和 120 秒有效的一次性配对码。App 验证指纹、有效期和 IP SAN，再兑换设备凭据。电脑保存凭据的哈希；手机加密保存凭据，重连时取新的会话快照。电脑终端的 `revoke <id>` 会断开设备的活动连接并拒绝后续请求。公网和局域网配对独立。[ADR 0050](../decisions/0050-public-operator-relay.md)
+**公网配对与撤销。** V2 二维码携带公网地址、端口、电脑的 TLS 证书指纹和 120 秒有效的一次性配对码。App 验证指纹、有效期和 IP SAN，再兑换设备凭据。电脑保存凭据的哈希；手机加密保存凭据，重连时取新的会话快照。在电脑终端确认撤销配对后，服务会断开设备的活动连接并拒绝后续请求。公网和局域网配对独立。[ADR 0050](../decisions/0050-public-operator-relay.md)
 
 ## Web 与手机的响应式布局
 
@@ -87,7 +87,7 @@ Android ──主动出站──→ 公网 VPS 中继 ←──主动出站─�
 
 桌面 Web 继续在窄屏浏览器测试断点和输入。Android 在原生 Activity 里提供连接、会话列表、会话内容和输入控件；真机单独检查软键盘、旋转、返回键、后台恢复和会话草稿。审核均以应用安装包为入口。[桌面 Web 布局](../../bridge/deskhelm_web/assets/app.css) · [Android 决策](../decisions/0048-native-android-operator.md)
 
-当前 APK 的目录选择、Agent 启动与沙盒选择都在电脑终端完成。手机操作已打开的会话；秘密问题在厂商原生界面作答。后续 Android 设计在顶栏提供「新建会话」，由用户显式发起，主机端创建能力待实现。[Android 全局导航原型](../product/android-operator-ux.md)
+Android 顶栏和 Web 侧栏提供「新建会话」。用户在当前电脑开放的目录中选择工作目录和 Agent，电脑按固定参数启动。沙盒策略由电脑控制，秘密问题在厂商原生界面作答。[目录授权与新建会话](../decisions/0061-operator-directory-browser.md)
 
 | 情况 | 手机和 link 的行为 |
 |---|---|

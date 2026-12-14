@@ -169,7 +169,7 @@ class LanCredentials:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise RuntimeError("LAN pairing is already running for this Bridge and address") from None
+                raise RuntimeError("pairing is already running for this Bridge and address") from None
             devices = _load_devices(self._registry)
             identity = _tls_identity(self._directory, host, initialize=devices is None)
         except BaseException:
@@ -197,6 +197,13 @@ class LanCredentials:
     def clear_pairing(self) -> None:
         with self._lock:
             self._code = None
+
+    def pairing_status(self) -> str:
+        """Expose the current offer's validity without disclosing its code."""
+        with self._lock:
+            if self._code is None:
+                return "inactive"
+            return "expired" if time.monotonic() >= self._code[1] else "pending"
 
     def enroll(self, value: object) -> tuple[str, str] | None:
         if not isinstance(value, str) or not _CODE.fullmatch(value):
