@@ -1,12 +1,35 @@
 # Handoff
 
-Date: 2026-12-10
+Date: 2026-12-14
 
 Project: DeskHelm
 
 Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
+
+DeskHelm 0.7.0 (2026-12-14) adds **新建会话** on Android and Web.
+Run `deskhelm serve --launch-root work="$HOME/project"` with Kitty and
+an installed Agent to grant authenticated operators on loopback Web, LAN
+and the configured public relay access to browse this directory tree and
+start a session. Use `--no-relay` for local use. Without any grants, launch
+is disabled. Standalone listeners can grant different directories. See
+[ADR 0061](docs/decisions/0061-operator-directory-browser.md).
+
+The connection terminal remembers the LAN choice. Each action has its own
+row. In `serve`, 1 opens Web, 2 LAN pairing and 3 public pairing. On the QR
+screen use 4 for the link, 5 for device management and 6 or Enter for a
+new code. Kitty renders the QR at one quarter of its previous area.
+Expired codes show 已过期 in white on dark gray until manually refreshed.
+
+All 544 no-hardware tests, 127 Chrome checks and Android pairing checks
+passed. Android release lint reported 0 errors and 11 warnings. The signed
+APK (0.7.0, code 5) passed alignment, v2/v3 and release certificate checks.
+An Android 15 emulator upgraded from the v0.6.1 release asset (0.6.0,
+code 4), retained the app ID and first-install time and launched the new
+APK. Nested directory launches used a scripted Agent and a real session
+host. No paid model turn was needed. The three listeners were checked
+together, with existing sessions preserved.
 
 DeskHelm 0.6.1 (2026-12-10) ships three Linux-side fixes after v0.6.0. The
 Android app is unchanged and keeps version code 4 / 0.6.0. The release attaches
