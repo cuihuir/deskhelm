@@ -8,6 +8,13 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
 
+[DeskHelm v0.7.0](https://github.com/cuihuir/deskhelm/releases/tag/v0.7.0)
+is published as Latest at `10ccefd`. The versioned and Latest downloads of
+`install.sh`, `DeskHelm.apk` and `SHA256SUMS` matched the staged files. The
+public installer succeeded twice in a clean Linux home. The installed
+`serve` command displayed a simulated session and browsed two directory
+levels. Closing it left the test Bridge and session running.
+
 DeskHelm 0.7.0 (2026-12-14) adds **新建会话** on Android and Web.
 Run `deskhelm serve --launch-root work="$HOME/project"` with Kitty and
 an installed Agent to grant authenticated operators on loopback Web, LAN
