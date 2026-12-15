@@ -8,13 +8,24 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
 
-DeskHelm 0.8.0 updates Linux and Android (version code 6). Android now
-checks GitHub for newer releases and uses PackageInstaller for verified
+[DeskHelm v0.8.0](https://github.com/cuihuir/deskhelm/releases/tag/v0.8.0)
+is published as Latest at `2539d24`. Both the versioned and Latest links
+served the exact installer, APK and checksums. The public GitHub release API
+returned all three matching digest, size and URL records. The downloaded
+Linux installer worked in a fresh home. Starting and reopening the same
+listener, saving a directory and stopping connections preserved the
+simulated session. The signed non-debuggable APK (version code 6) passed
+alignment and v2/v3 verification and upgraded the public v0.7.0 build on
+Android 15 with the same first-install time. Release lint reported 0 errors
+and 11 warnings. Upgrade to this build manually once to enable the updater.
+
+Android checks GitHub for newer releases and uses PackageInstaller for verified
 same-signer upgrades. On Android 15 a local feed and two same-signer
 fixtures exercised the first authorization and automatic in-place update.
 Bad digests and different signers were rejected. Disabling automatic
-updates removed the scheduled job. The connection
-service now supports reopening `deskhelm serve`, saved working directories
+updates removed the scheduled job.
+
+The connection service now supports reopening `deskhelm serve`, saved working directories
 and reuse of an available LAN address. Android and Web handle Claude Code
 `AskUserQuestion` groups with single choice, multiple choice and written
 answers. See [ADR 0062](docs/decisions/0062-reattachable-serve.md) and
@@ -26,10 +37,10 @@ the Android 15 emulator answered the native dialog and Chrome answered
 stream-json. Each produced one tool result. The native dialog accepted an
 answer after 23 seconds on the same ticket. Reopening and stopping the menu
 preserved running agents. Existing Claude processes require a fresh managed
-launch to enable question cards. Release verification is in progress.
+launch to enable question cards.
 
 [DeskHelm v0.7.0](https://github.com/cuihuir/deskhelm/releases/tag/v0.7.0)
-is published as Latest at `10ccefd`. The versioned and Latest downloads of
+was published at `10ccefd`. The versioned and Latest downloads of
 `install.sh`, `DeskHelm.apk` and `SHA256SUMS` matched the staged files. The
 public installer succeeded twice in a clean Linux home. The installed
 `serve` command displayed a simulated session and browsed two directory
