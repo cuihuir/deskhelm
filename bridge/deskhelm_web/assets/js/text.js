@@ -99,7 +99,7 @@ export function presenceOnly(session) {
 export function activityText(session) {
   if (!session) return "";
   if (session.lifecycle === "disconnected") return "已断开";
-  if (presenceOnly(session)) return words.activity.observed || "已发现 · 仅查看";
+  if (presenceOnly(session)) return words.activity.observed || "仅发现";
   // An idle session says how its last turn ended.
   const ended = session.activity === "idle" && session.outcome ? LAST_TURN_TEXT[session.outcome.status] : "";
   return ended || words.activity[session.activity] || session.activity || "";

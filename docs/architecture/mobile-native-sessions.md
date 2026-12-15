@@ -51,7 +51,7 @@
 | 厂商 | 已知入口 | 纳入双向续聊的条件 |
 |---|---|---|
 | Codex | 原生 `codex resume <thread-id>`。托管 TUI 的 `/resume` 有代理和适配器支持。 | 同一 ID 完成上述来回。若 ID 不存在、目标有歧义或恢复失败，保留原对话并提示在本机重新选择。 |
-| Claude Code | 启用 Bash/Zsh 集成并启动 `deskhelm` 后，在项目目录运行 `claude`，原终端和手机可以接着聊。已有会话用 `claude --resume <UUID>` 打开。 | 前台会话空闲时可从 Web 或 Android 发送文字。已独立运行的终端显示在只读组，也可以在退出后用 `deskhelm agent claude resume <UUID>` 显式交接。[前台接入](../decisions/0057-claude-native-terminal-bridge.md) · [显式交接](../decisions/0056-claude-native-session-handoff.md) |
+| Claude Code | 启用 Bash/Zsh 集成并启动 `deskhelm` 后，在项目目录运行 `claude`，原终端和手机可以接着聊。已有会话用 `claude --resume <UUID>` 打开。 | 前台会话空闲时可从 Web 或 Android 发送文字。已独立运行的终端显示在「仅发现」分组，也可以在退出后用 `deskhelm agent claude resume <UUID>` 显式交接。[前台接入](../decisions/0057-claude-native-terminal-bridge.md) · [显式交接](../decisions/0056-claude-native-session-handoff.md) |
 | Grok / ACP | 当前驱动启动时调用 `session/new`。ACP 的历史加载需要厂商声明 `loadSession` 能力。 | 查实际能力，并验证 ACP 与原生 CLI 能恢复同一 ID。仅支持新建的版本按实际能力展示。 |
 
 [Codex 适配器](../../adapters/codex/README.md) · [Claude 启动参数](../../adapters/claude/deskhelm_claude_adapter/command.py) · [Claude 会话文档](https://code.claude.com/docs/en/sessions) · [ACP 驱动](../../adapters/acp/deskhelm_acp_adapter/driver.py) · [ACP 会话协议](https://agentclientprotocol.com/protocol/session-setup)
@@ -193,24 +193,24 @@ T18/T19 已验证首个原生入口。在原项目目录运行 `deskhelm codex r
 
 #### 已实现：先启动 DeskHelm，再在任意终端运行原生命令
 
-电脑运行一次 `deskhelm`，启动或复用当前用户的 Bridge。用户在各个终端直接运行 `codex`、`claude`、`grok`。同一台电脑上的原生会话登记一次，已连到这台电脑的 Android、Web 和 TUI 都读取同一份列表。`deskhelm relay` 继续负责公网入口。关闭 DeskHelm 后，原终端仍能工作，历史与恢复由厂商管理。
+电脑运行 `deskhelm`，启动或复用当前用户的 Bridge、会话发现与连接服务。输入 `0` 收起菜单。用户在各个终端直接运行 `codex`、`claude`、`grok`。同一台电脑上的原生会话登记一次，已连到这台电脑的 Android、Web 和 TUI 都读取同一份列表。已配置的公网中继会随连接服务启动。关闭 DeskHelm 后，原终端仍能工作，历史与恢复由厂商管理。
 
 | 厂商 | 当前实现使用的依据 | 已知边界 |
 |---|---|---|
 | Claude Code 2.1.312 | 从 `claude agents --json` 取活跃记录，核对 UUID、交互终端与当前进程。 | 同项目两个终端分开显示，实测排除了已托管的 `claude -p`。 |
-| Codex 0.173.0 | 用 Linux 前台进程组、控制终端及原生 TUI 输入模式确认手工启动的终端。每个终端有独立的发现标识。 | 支持模型、profile、初始提示、resume、fork 等启动参数。后台服务、子代理和已经接入的终端不会再登记为只读会话。 |
+| Codex 0.173.0 | 用 Linux 前台进程组、控制终端及原生 TUI 输入模式确认手工启动的终端。每个终端有独立的发现标识。 | 支持模型、profile、初始提示、resume、fork 等启动参数。后台服务、子代理和已经接入的终端不会再出现在「仅发现」中。 |
 | Grok 1.0.60 | 读取厂商的 `active_sessions.json`，核对进程启动标记与输入输出终端。 | 两个同项目终端各有 UUID，强制退出后即使登记表残留也会移除。 |
 
-本版沿用厂商已有的会话登记和本机元数据。发现的行显示「已发现 · 仅查看」，每台 Bridge 最多 12 条，输入与审批保留在厂商终端。关闭发现后各端移除记录，原终端仍可操作。读取对话、发送和审批需分别验证厂商对同一活跃会话的接口。[ADR 0052](../decisions/0052-native-session-presence.md)
+本版沿用厂商已有的会话登记和本机元数据。发现的行显示「仅发现」，每台 Bridge 最多 12 条，输入与审批保留在厂商终端。关闭发现后各端移除记录，原终端仍可操作。读取对话、发送和审批需分别验证厂商对同一活跃会话的接口。[ADR 0052](../decisions/0052-native-session-presence.md)
 
 Codex 还可在启动时接入同一个原生 TUI 的消息通道。在 Bash 或 Zsh 中一次启用
 `deskhelm shell-init --install bash` 或 `deskhelm shell-init --install zsh`，
-打开新终端。运行 `deskhelm` 后，可直接运行 `codex`、`codex -m MODEL`，
+打开新终端。运行 `deskhelm` 并输入 `0` 收起菜单后，可直接运行 `codex`、`codex -m MODEL`，
 或显式运行 `codex --yolo` 使用厂商的全权限模式。在会话所属项目执行 `codex resume`
 从原生选择器恢复，也可使用 `--last`、指定会话 ID 或在 TUI 里使用 `/resume`。
 终端确认选中线程后，手机即可在同一会话收发消息。如果启动时选中其他项目的会话，
-由原生 Codex 按厂商的工作目录设置继续，手机显示为仅查看。附带初始提示等尚未接入的
-启动方式也由厂商直接处理；这些前台主会话和已有终端会出现在「仅查看的会话」中。
+由原生 Codex 按厂商的工作目录设置继续，手机显示为「仅发现」。附带初始提示等尚未接入的
+启动方式也由厂商直接处理；这些前台主会话和已有终端会出现在「仅发现」中。
 这种方式让终端和手机共享原生对话、操作回执与审批，同时避免扫描时恢复线程。
 [ADR 0054](../decisions/0054-codex-shell-launch.md)
 

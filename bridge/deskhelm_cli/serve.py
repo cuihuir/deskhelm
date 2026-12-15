@@ -19,6 +19,7 @@ from deskhelm_web.lan import LanSurface
 from deskhelm_web.preferences import load_web_port, web_port_path
 from deskhelm_web.server import WebSurface
 
+from . import discovery
 from .link import SshTunnel, _MAX_RETRY_SECONDS, _POLL_SECONDS, saved_relay
 from .pair import DeviceMenu, PAIR_ACTIONS, PairingView, menu, start_lan
 from .serve_roots import RootMenu
@@ -88,9 +89,11 @@ class _Console:
         self.screen: tuple[os.terminal_size, bool] | None = None
         self.directories: RootMenu | None = None
         self.editing = False
+        self.default_bridge = False
 
     def start(self, args: argparse.Namespace, stack: ExitStack) -> None:
         path = args.socket
+        self.default_bridge = path == default_socket_path()
         self.directories = RootMenu(path, args.launch_project, args.launch_root, self._apply_roots)
         if getattr(args, "lan_error", ""):
             self.status["lan"] = args.lan_error
@@ -162,6 +165,9 @@ class _Console:
         listener = self._listener()
         if listener is None or (self.page == "relay" and self.forward is not None and not self.forward.ready.is_set()):
             print("\033[2J\033[HDeskHelm  ·  连接管理\n")
+            if self.default_bridge:
+                status = "运行中" if discovery.running() else "未响应，重新运行 deskhelm 可恢复"
+                print(f"本机会话发现  {status}\n")
             print("Web 登录链接" if self.web is not None else "Web 状态")
             print(self.status["web"], end="\n\n")
             print("  1  Web 总览")
@@ -170,12 +176,12 @@ class _Console:
             count = len(self.directories.roots) if self.directories else 0
             print(f"  7  工作目录（{'已授权 ' + str(count) + ' 个' if count else '未授权，选择后可新建会话'}）")
             print("  0  收起菜单，保持服务运行")
-            print("  q  退出并停止服务")
+            print("  q  退出并停止连接服务")
             if self.directories and self.directories.notice:
                 print(self.directories.notice)
             if any("占用" in value or "already running" in value for value in self.status.values()):
                 print("旧版或单独运行的入口请先在原终端退出，再用 q 停止本次服务并重新启动。")
-            print("\n输入编号后按回车。随时运行 deskhelm serve 回到这里。")
+            print("\n输入编号后按回车。随时运行 deskhelm 回到这里。")
         else:
             label = "局域网" if self.page == "lan" else "公网"
             self.qr = PairingView(listener, label, _PAIR_CONTROLS, screen=self.screen)
@@ -244,7 +250,8 @@ class _Console:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="deskhelm serve", description="Start or reopen Web, Android LAN and the configured public relay. "
+        prog="deskhelm", description="Start the local Bridge and session discovery, then open or reopen "
+        "Web, Android LAN and the configured public relay. A custom socket starts only its own Bridge. "
         "Use 7 to manage shared working directories, 0 to detach, q to stop. "
         "Explicit grants override saved directories for this run.")
     parser.add_argument("--socket", type=Path, default=default_socket_path(), help="Bridge socket")
@@ -274,6 +281,6 @@ def main(argv: list[str] | None = None) -> int:
     except (EOFError, KeyboardInterrupt):
         pass
     except _ERRORS as error:
-        print(f"deskhelm serve: {_failure(error)}", file=sys.stderr)
+        print(f"deskhelm: {_failure(error)}", file=sys.stderr)
         return 1
     return 0

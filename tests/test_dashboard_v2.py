@@ -107,7 +107,7 @@ class DashboardTests(unittest.TestCase):
         dashboard = Dashboard(client)
 
         lines = dashboard.render()
-        native_rows = [line for line in lines if "已发现 · 仅查看" in line]
+        native_rows = [line for line in lines if "仅发现" in line]
         self.assertTrue(native_rows[0].endswith("11111111"))
         self.assertTrue(native_rows[1].endswith("22222222"))
         self.assertIn("请在原生终端查看对话或继续操作。", "\n".join(lines))

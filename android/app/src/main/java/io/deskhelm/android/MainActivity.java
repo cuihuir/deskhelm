@@ -76,6 +76,8 @@ public final class MainActivity extends Activity {
     private static final int NO_LEARNING = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
     private static final String ID_SEPARATOR = "\u001f";
+    private static final String DISCOVERED_LABEL = "仅发现";
+    private static final String DISCOVERED_HINT = "这条会话尚未接入 DeskHelm，无法在这里查看对话或发送消息。";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable expire = this::render;
@@ -730,7 +732,7 @@ public final class MainActivity extends Activity {
 
     private void buildPairingForm(LinearLayout form, boolean firstPairing) {
         ui.add(form, ui.label("在电脑终端运行以下命令，打开连接管理。", 16, ui.secondary), 16);
-        TextView terminal = ui.label("deskhelm serve", 16, ui.text);
+        TextView terminal = ui.label("deskhelm", 16, ui.text);
         terminal.setTypeface(android.graphics.Typeface.MONOSPACE);
         terminal.setBackground(ui.shape(ui.code, ui.outline, 12));
         terminal.setTextIsSelectable(true);
@@ -1192,7 +1194,7 @@ public final class MainActivity extends Activity {
     }
 
     private void resetTranscript() {
-        if (transcript != null) conversationBody.removeView(transcript.scroll);
+        if (transcript != null) conversationBody.removeView(transcript);
         String hostId = displayedHost;
         long generation = displayedGeneration;
         HostState host = model.host();
@@ -1252,7 +1254,7 @@ public final class MainActivity extends Activity {
                 render();
             }
         });
-        conversationBody.addView(transcript.scroll, 0, new FrameLayout.LayoutParams(MATCH, MATCH));
+        conversationBody.addView(transcript, 0, new FrameLayout.LayoutParams(MATCH, MATCH));
     }
 
     private void renderOperator() {
@@ -1316,12 +1318,12 @@ public final class MainActivity extends Activity {
         renderNotice(result, !showDrawer && !showSecondary);
 
         emptyArea.setVisibility(session == null ? View.VISIBLE : View.GONE);
-        transcript.scroll.setVisibility(session == null ? View.GONE : View.VISIBLE);
+        transcript.setVisibility(session == null ? View.GONE : View.VISIBLE);
         String emptyMessage = "连接并同步主机后，这里会显示会话。";
         if (model.view.ready) {
             emptyMessage = sessions.length() == 0
                     ? "还没有会话。可以新建会话，或在电脑的项目目录启动 Agent。"
-                    : "当前电脑没有可交互的会话。打开会话菜单可查看已发现的会话，或新建会话。";
+                    : "当前电脑没有可交互的会话。打开会话菜单，点「仅发现」了解接入方式，或点「新建会话」。";
         }
         setText(emptyConversation, emptyMessage);
         JSONArray items = array(snapshot == null ? null : snapshot.optJSONObject("transcripts"), key);
@@ -1426,7 +1428,7 @@ public final class MainActivity extends Activity {
         observedRows.setVisibility(expanded ? View.VISIBLE : View.GONE);
         if (!expanded) setDrawerNotice(null);
         if (!available) return;
-        String label = "仅查看的会话（" + observed.size() + "）";
+        String label = DISCOVERED_LABEL + "（" + observed.size() + "）";
         String state = expanded ? "已展开" : "已折叠";
         setText(observedToggle, label);
         if (Build.VERSION.SDK_INT >= 30) observedToggle.setStateDescription(state);
@@ -1449,7 +1451,9 @@ public final class MainActivity extends Activity {
         String command = string(handoff, "command");
         boolean hasCommand = !message.isEmpty() && !command.isEmpty();
         drawerNotice.setVisibility(session == null ? View.GONE : View.VISIBLE);
-        setText(drawerNoticeText, hasCommand ? message : "只有通过 DeskHelm 启动的会话才能在这里交互。");
+        String nextStep = hasCommand ? message
+                : "请在电脑原终端继续，或点「新建会话」另开对话。若需授权工作目录，在电脑运行 deskhelm，输入 7。";
+        setText(drawerNoticeText, DISCOVERED_HINT + "\n" + nextStep);
         drawerCommand.setVisibility(hasCommand ? View.VISIBLE : View.GONE);
         setText(drawerCommand, hasCommand ? command : "");
         copyDrawerCommand.setVisibility(hasCommand ? View.VISIBLE : View.GONE);
@@ -1606,7 +1610,7 @@ public final class MainActivity extends Activity {
     private void rememberPosition() {
         HostState visible = model.workspaces.get(displayedHost);
         if (visible != null && !displayedKey.isEmpty() && transcript != null
-                && transcript.scroll.getVisibility() == View.VISIBLE && transcript.scroll.isLaidOut()) {
+                && transcript.getVisibility() == View.VISIBLE && transcript.isLaidOut()) {
             visible.positions.put(displayedKey, transcript.position());
         }
     }
@@ -2056,7 +2060,7 @@ public final class MainActivity extends Activity {
         JSONArray agents = array(catalog, "vendors");
         OperatorLaunch.Folder folder = host.launchFolder;
         if (folder == null && projects.length() == 0) {
-            ui.add(secondaryBody, ui.label("请在电脑运行 deskhelm serve，输入 7 授权工作目录，再重新打开新建会话。",
+            ui.add(secondaryBody, ui.label("请在电脑运行 deskhelm，输入 7 授权工作目录，再重新打开新建会话。",
                     16, ui.secondary), 16);
             return;
         }
@@ -2775,7 +2779,7 @@ public final class MainActivity extends Activity {
 
     private String sessionActivity(JSONObject session) {
         if ("disconnected".equals(string(session, "lifecycle"))) return "已断开";
-        if (presenceOnly(session)) return word(model.snapshot(), "activity", "observed", "已发现 · 仅查看");
+        if (presenceOnly(session)) return DISCOVERED_LABEL;
         String activity = string(session, "activity");
         return word(model.snapshot(), "activity", activity, activity);
     }

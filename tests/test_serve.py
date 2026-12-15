@@ -280,7 +280,7 @@ class ServeTests(unittest.TestCase):
         self.addCleanup(os.close, master)
         try:
             process = subprocess.Popen(
-                [sys.executable, "-m", "deskhelm_cli", "serve", "--socket", str(self.socket),
+                [sys.executable, "-m", "deskhelm_cli", "--socket", str(self.socket),
                  "--no-lan", "--web-port", "0", "--launch-root", f"work={self.projects}"],
                 stdin=slave, stdout=slave, stderr=slave)
         finally:

@@ -4,7 +4,7 @@
 
 ## 电脑决定开放范围
 
-工作站运行 `deskhelm serve` 时，本机 Web、局域网和已配置的公网中继
+工作站运行 `deskhelm` 时，本机 Web、局域网和已配置的公网中继
 采用本次命令提供的同一组授权。中继启动脚本仅提供连接配置，其中的目录
 授权不叠加。使用 `--no-relay` 可排除公网入口。需要各自授权时，单独运行
 `deskhelm web`、`deskhelm pair` 或 `deskhelm link`。两种选项均可重复，

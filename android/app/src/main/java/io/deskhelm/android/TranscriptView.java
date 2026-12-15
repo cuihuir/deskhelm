@@ -11,6 +11,7 @@ import static io.deskhelm.android.OperatorUi.first;
 import static io.deskhelm.android.OperatorUi.put;
 import static io.deskhelm.android.OperatorUi.string;
 
+import android.animation.ValueAnimator;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.InsetDrawable;
@@ -20,14 +21,19 @@ import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewTreeObserver;
+import android.view.animation.PathInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -45,7 +51,7 @@ import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-final class TranscriptView {
+final class TranscriptView extends FrameLayout {
     private static final int MAX_ANSWER_CHARS = 4096;
     private static final int CODE_PREVIEW_LINES = 8;
 
@@ -98,7 +104,10 @@ final class TranscriptView {
 
     private record CodeKey(String itemId, int index) {}
 
-    final ScrollView scroll;
+    private final ScrollView scroll;
+    private final ImageButton latest;
+    private final ValueAnimator jump = ValueAnimator.ofFloat(0, 1);
+    private int jumpStart;
     private final OperatorUi ui;
     private final Actions actions;
     private final LinearLayout list;
@@ -112,26 +121,75 @@ final class TranscriptView {
     private String pendingReveal = "";
 
     TranscriptView(OperatorUi ui, Actions actions) {
+        super(ui.context);
         this.ui = ui;
         this.actions = actions;
         list = ui.column();
         ui.pad(list, 18, 8, 18, 20);
         scroll = new ScrollView(ui.context) {
             @Override
+            public boolean dispatchTouchEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) jump.cancel();
+                return super.dispatchTouchEvent(event);
+            }
+
+            @Override
             protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
                 super.onLayout(changed, left, top, right, bottom);
-                updateStickyFooters();
+                updateScrollControls();
             }
         };
         scroll.setFillViewport(true);
         scroll.addView(list, new ScrollView.LayoutParams(MATCH, WRAP));
         scroll.setClipToPadding(false);
-        scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> updateStickyFooters());
+        scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> updateScrollControls());
+        addView(scroll, new FrameLayout.LayoutParams(MATCH, MATCH));
+
+        latest = ui.iconButton(OperatorUi.Icon.ARROW_DOWN, "回到最新消息");
+        latest.setTooltipText(latest.getContentDescription());
+        latest.setScaleType(ImageView.ScaleType.CENTER);
+        latest.setBackground(new InsetDrawable(ui.touch(ui.dark ? ui.raised : ui.background,
+                ui.dark ? ui.outline : 0, 20), ui.dp(4)));
+        latest.setElevation(ui.dp(4));
+        latest.setVisibility(INVISIBLE);
+        jump.setDuration(230);
+        jump.setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f));
+        jump.addUpdateListener(animation -> {
+            // The last reply can grow while the button is scrolling toward it.
+            int bottom = Math.max(0, list.getHeight() - scroll.getHeight());
+            scroll.scrollTo(0, jumpStart + Math.round((bottom - jumpStart) * animation.getAnimatedFraction()));
+        });
+        latest.setOnClickListener(view -> {
+            scrollRequest++;
+            pendingReveal = "";
+            if (OperatorUi.animationsEnabled()) {
+                scroll.fling(0);
+                jumpStart = scroll.getScrollY();
+                jump.start();
+            } else {
+                // A zero-velocity fling settles at the position where it starts.
+                scroll.scrollTo(0, list.getHeight());
+                scroll.fling(0);
+            }
+        });
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(ui.dp(48), ui.dp(48), Gravity.BOTTOM | Gravity.END);
+        params.setMarginEnd(ui.dp(12));
+        params.bottomMargin = ui.dp(8);
+        addView(latest, params);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        jump.cancel();
+        super.onDetachedFromWindow();
+    }
+
+    private boolean nearBottom() {
+        return list.getHeight() - scroll.getHeight() - scroll.getScrollY() <= ui.dp(72);
     }
 
     Position position() {
-        int y = scroll.getScrollY();
-        return new Position(y, list.getHeight() - scroll.getHeight() - y <= ui.dp(72));
+        return new Position(scroll.getScrollY(), jump.isStarted() || nearBottom());
     }
 
     void render(String key, String epoch, JSONObject session, JSONArray items, JSONObject snapshot,
@@ -139,6 +197,7 @@ final class TranscriptView {
         boolean switched = !key.equals(showingKey) || !epoch.equals(showingEpoch);
         Position prior = switched ? restore : position();
         if (switched) {
+            jump.cancel();
             list.removeAllViews();
             nodes.clear();
             pendingReveal = "";
@@ -279,10 +338,11 @@ final class TranscriptView {
             if (node.sync != null) node.sync.run();
             index++;
         }
-        if (changed && pendingReveal.isEmpty()) restore(prior);
+        if (changed && !jump.isStarted() && pendingReveal.isEmpty()) restore(prior);
     }
 
     void revealTicket(String approvalId) {
+        jump.cancel();
         pendingReveal = approvalId;
         int request = ++scrollRequest;
         ViewTreeObserver observer = scroll.getViewTreeObserver();
@@ -844,6 +904,7 @@ final class TranscriptView {
     }
 
     private void anchorCollapse(View block) {
+        jump.cancel();
         scrollRequest++;
         pendingReveal = "";
         int blockTop = topInScroll(block) - scroll.getPaddingTop();
@@ -886,9 +947,25 @@ final class TranscriptView {
         return new StickyFooter(content, toggle);
     }
 
-    private void updateStickyFooters() {
+    private void updateScrollControls() {
         int viewportBottom = scroll.getScrollY() + scroll.getHeight() - scroll.getPaddingBottom() - ui.dp(4);
-        for (StickyFooter sticky : stickyFooters) sticky.update(viewportBottom);
+        int lift = 0;
+        for (StickyFooter sticky : stickyFooters) {
+            // Leave the collapse action of an expanded tool or code block tappable.
+            int top = sticky.update(viewportBottom);
+            if (top < viewportBottom && top + sticky.toggle.getHeight() > viewportBottom - ui.dp(52)) {
+                lift = Math.max(lift, viewportBottom - top);
+            }
+        }
+        boolean show = !nearBottom() && scroll.getHeight() >= ui.dp(56) + lift;
+        if (show != (latest.getVisibility() == VISIBLE)) {
+            latest.setVisibility(show ? VISIBLE : INVISIBLE);
+            if (show && OperatorUi.animationsEnabled()) {
+                latest.setAlpha(0.35f);
+                latest.animate().alpha(1).setDuration(140).start();
+            }
+        }
+        latest.setTranslationY(-lift);
     }
 
     private final class StickyFooter implements View.OnAttachStateChangeListener {
@@ -916,10 +993,13 @@ final class TranscriptView {
             }
         }
 
-        void update(int viewportBottom) {
-            int distance = viewportBottom - topInScroll(toggle) - toggle.getHeight();
+        int update(int viewportBottom) {
+            int top = topInScroll(toggle);
+            int distance = viewportBottom - top - toggle.getHeight();
             int limit = content.getTop() - toggle.getTop();
-            toggle.setTranslationY(Math.min(0, Math.max(distance, limit)));
+            int offset = Math.min(0, Math.max(distance, limit));
+            toggle.setTranslationY(offset);
+            return top + offset;
         }
 
         @Override

@@ -66,7 +66,7 @@ export function mountHeader(store, root, banner, actions) {
     const notice = `${state.epoch}:${state.notice}`;
     let text = "";
     let tone = "warn";
-    if (state.stream === "signed_out") [text, tone] = ["登录已失效。请在电脑运行 deskhelm serve，打开总览中的 Web 登录链接。", "danger"];
+    if (state.stream === "signed_out") [text, tone] = ["登录已失效。请在电脑运行 deskhelm，打开总览中的 Web 登录链接。", "danger"];
     else if (state.stream === "lost") text = "与页面服务的连接已断开，正在重连…";
     else if (state.stream === "open" && !state.connected) text = NOTICE_TEXT.bridge_unavailable;
     else if (NOTICE_TEXT[state.notice] && notice !== dismissed) [text, tone] = [NOTICE_TEXT[state.notice], "info"];

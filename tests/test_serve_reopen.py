@@ -21,19 +21,22 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
+from deskhelm_cli import discovery
 from deskhelm_cli.serve_control import _address, _local, _message
 from deskhelm_cli.serve_roots import RootMenu
 from deskhelm_core.server import BridgeServer
+from deskhelm_protocol.paths import default_socket_path, runtime_directory
 from deskhelm_web.http import default_web_token_path
 from deskhelm_web.preferences import web_port_path
 
 
 class _Terminal:
-    def __init__(self, path: Path, *arguments: str):
+    def __init__(self, path: Path | None, *arguments: str):
         self.master, slave = pty.openpty()
+        target = ["--socket", str(path)] if path is not None else []
         try:
             self.process = subprocess.Popen(
-                [sys.executable, "-m", "deskhelm_cli", "serve", "--socket", str(path), *arguments],
+                [sys.executable, "-m", "deskhelm_cli", *target, *arguments],
                 stdin=slave, stdout=slave, stderr=slave,
             )
         finally:
@@ -84,11 +87,11 @@ class ReopenTests(unittest.TestCase):
         self.addCleanup(self.bridge.close)
         self.addCleanup(self._stop_if_running)
 
-    def _stop_if_running(self):
+    def _stop_if_running(self, path: Path | None = None):
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
             peer.settimeout(5)
             try:
-                peer.connect(_address(self.path))
+                peer.connect(_address(path or self.path))
             except ConnectionRefusedError:
                 return
             if _local(peer):
@@ -125,6 +128,34 @@ class ReopenTests(unittest.TestCase):
         self.assertEqual(self.port(last), ports[0])
         self.assertEqual([terminal.process.wait(timeout=3) for terminal in terminals], [0, 0])
         self.assertEqual(last.stop(), 0)
+        self.assertFalse(default_socket_path().exists())
+        self.assertFalse((runtime_directory() / "discovery.sock").exists())
+
+    def test_bare_command_repairs_discovery_on_reattach_without_replacing_listeners(self):
+        bridge = BridgeServer(default_socket_path())
+        bridge.start()
+        self.addCleanup(bridge.close)
+        self.addCleanup(discovery.manage, stop=True, quiet=True)
+        self.addCleanup(self._stop_if_running, default_socket_path())
+        first = _Terminal(None, *self.options)
+        self.addCleanup(first.close)
+        port = self.port(first)
+        self.assertTrue(discovery.running())
+        epoch = self.catalog(port)[1]["epoch"]
+        self.assertEqual(discovery.manage(stop=True, quiet=True), 0)
+        self.assertFalse(discovery.running())
+        second = _Terminal(None)
+        self.addCleanup(second.close)
+        self.assertEqual(self.port(second), port)
+        self.assertTrue(discovery.running())
+        self.assertEqual(self.catalog(port)[1]["epoch"], epoch)
+        collector = (runtime_directory() / "discovery.sock").stat()
+        third = _Terminal(None)
+        self.addCleanup(third.close)
+        self.assertEqual(self.port(third), port)
+        self.assertEqual(collector.st_ino, (runtime_directory() / "discovery.sock").stat().st_ino)
+        self.assertEqual(third.stop(), 0)
+        self.assertTrue(discovery.running())
 
     def test_takeover_close_detach_and_return_keep_one_listener_until_explicit_quit(self):
         original = self.terminal(*self.options)

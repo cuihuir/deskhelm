@@ -8,6 +8,28 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
 
+Preparing DeskHelm v0.9.0 (Android version code 7). The handset owner
+will update through GitHub OTA. Check the signed upgrade from v0.8.0 in
+isolation and verify the public release assets and updater metadata.
+
+Android's `TranscriptView` now shows a floating **回到最新消息** arrow when
+reading earlier replies. It follows replies again after a tap. Presence rows
+say **仅发现** in Android, Web and the dashboard. Android and Web explain why
+messages are unavailable. The debug build, Android pairing and update checks,
+42 targeted tests and 135 Chrome checks passed. An isolated Android 15 emulator
+verified both presence notices, reading position, incoming replies during the
+jump, keyboard drafts, expanded code, reduced motion and light/dark themes
+with enlarged text.
+
+Bare `deskhelm` now checks both local services before opening or reattaching
+the menu. `deskhelm init` and interactive shell installation offer optional
+login startup via `deskhelm --background`. Updated CLI, Web and Android hints
+and both READMEs. All 562 tests, 133 Chrome checks, Android debug build,
+pairing and update checks passed. Verified the login unit and ran its command
+in an isolated systemd job. The installed launcher passed cold start and
+independent recovery of discovery and Bridge with the same Web port.
+No workstation login setting or handset APK changed.
+
 [DeskHelm v0.8.0](https://github.com/cuihuir/deskhelm/releases/tag/v0.8.0)
 is published as Latest at `2539d24`. Both the versioned and Latest links
 served the exact installer, APK and checksums. The public GitHub release API

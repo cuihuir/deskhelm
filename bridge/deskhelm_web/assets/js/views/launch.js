@@ -130,7 +130,7 @@ export function mountLaunch(store, trigger, actions) {
       catalog = result;
       trail = next;
       if (!next.length && !catalog.projects.length) {
-        notice = "请在电脑运行 deskhelm serve，输入 7 授权工作目录，再点“重新读取”。";
+        notice = "请在电脑运行 deskhelm，输入 7 授权工作目录，再点“重新读取”。";
       } else if (!catalog.enabled) {
         notice = "请确认电脑已安装 Kitty 和至少一个受支持的 Agent。";
       }

@@ -148,6 +148,7 @@ main() {
     ln -sT -- "$launcher" "$command_path"
   fi
   printf 'Installed DeskHelm at %s\n' "$command_path"
+  printf 'Optional: run "%s" init to start local DeskHelm services at login.\n' "$command_path"
   case ":${PATH-}:" in
     *":$bin_dir:"*) printf 'Run deskhelm --help to get started.\n' ;;
     *) printf 'Run "%s" --help, or add "%s" to your PATH.\n' "$command_path" "$bin_dir" ;;

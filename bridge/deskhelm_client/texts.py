@@ -51,7 +51,7 @@ ACTIVITY_TEXT = {
     "working": "工作中",
     "waiting_approval": "等待批准",
     "waiting_input": "等待输入",
-    "observed": "已发现 · 仅查看",
+    "observed": "仅发现",
 }
 
 OUTCOME_TEXT = {

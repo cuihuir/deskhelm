@@ -419,7 +419,7 @@ def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, previe
         native_id = _CLAUDE_NATIVE_ID.fullmatch(key.session_id)
         if native_id:
             payload["terminal_handoff"] = {
-                "message": "先复制命令。退出电脑上的 Claude Code 后，在原项目目录运行。",
+                "message": "要继续这条对话，请先复制命令。等当前任务结束后，退出电脑上的 Claude Code，在原项目目录运行该命令。",
                 "command": f"deskhelm agent claude resume {native_id[1]}",
             }
     return payload

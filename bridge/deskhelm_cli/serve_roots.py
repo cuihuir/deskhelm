@@ -115,7 +115,7 @@ class RootMenu:
                 print(f" {number}  {entry.name}")
         else:
             if self.explicit:
-                print("本次由启动参数指定。输入 q 停止后，可用 deskhelm serve 管理常用目录。")
+                print("本次由启动参数指定。输入 q 停止后，可用 deskhelm 管理常用目录。")
             else:
                 if self.quick.is_dir() and not self.quick.is_symlink():
                     print("  1  添加 ~/project")

@@ -12,16 +12,29 @@ from collections.abc import Callable
 import os
 import sys
 
-USAGE = """usage: deskhelm [command] [options]
+USAGE = """usage: deskhelm [options]
+       deskhelm <command> [options]
 
-With no command, start the local Bridge and native session discovery in the background.
+Start the local Bridge and session discovery, then open or reopen the connection
+menu for Web, Android LAN and the configured relay. Enter 0 to hide the menu.
+
+options:
+  --background           start only the local Bridge and session discovery
+  --socket PATH          use another Bridge without native discovery
+  --web-port PORT        override the saved loopback Web port
+  --host IPv4            select the computer's Wi-Fi or Ethernet address
+  --lan-port PORT        use this LAN port (default 8767)
+  --no-lan               skip LAN pairing
+  --no-relay             skip the saved public relay
+  --launch-project ID=DIR  allow launches in this directory (repeatable)
+  --launch-root ID=DIR     allow browsing and launches under this directory (repeatable)
 
 commands:
+  init        choose whether to start local services at login (systemd --user)
   stop        stop native session discovery; leave agent terminals running
   shell-init  enable interactive Codex and Claude launches in Bash or Zsh
   codex       run the managed Codex TUI here as one session (--voice adds voice)
   agent       run the Claude TUI or a Grok host, or hand off a Claude session by UUID
-  serve       start or reopen the Web, Android LAN and relay connection menu
   web         serve the Bridge's web page (default http://127.0.0.1:8766)
   pair        pair an Android phone over local Wi-Fi using a terminal QR code
   relay       show the public pairing QR using this workstation's saved launcher
@@ -41,13 +54,17 @@ Run `deskhelm <command> --help` for its options.
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if not argv:
+    if argv == ["--background"]:
         from .discovery import manage
 
         return manage()
-    if argv[0] in ("-h", "--help"):
+    if argv and argv[0] in ("-h", "--help"):
         print(USAGE, end="")
         return 0
+    if not argv or argv[0].startswith("-"):
+        from .serve import main as open_menu
+
+        return open_menu(argv)
     handler = _COMMANDS.get(argv[0])
     if handler is None:
         print(f"deskhelm: unknown command {argv[0]!r}\n", file=sys.stderr)
@@ -60,6 +77,12 @@ def _codex(rest: list[str]) -> int:
     from deskhelm_host.__main__ import codex_main
 
     return codex_main(rest)
+
+
+def _init(rest: list[str]) -> int:
+    from .startup import main as init_main
+
+    return init_main(rest)
 
 
 def _shell_init(rest: list[str]) -> int:
@@ -96,12 +119,6 @@ def _web(rest: list[str]) -> int:
     from deskhelm_web.__main__ import main as web_main
 
     return web_main(rest)
-
-
-def _serve(rest: list[str]) -> int:
-    from .serve import main as serve_main
-
-    return serve_main(rest)
 
 
 def _dashboard(rest: list[str]) -> int:
@@ -205,6 +222,7 @@ def _options_first(command: str, rest: list[str]) -> list[str]:
 
 
 _COMMANDS: dict[str, Callable[[list[str]], int]] = {
+    "init": _init,
     "stop": _stop,
     "shell-init": _shell_init,
     "_shell-codex": _shell_codex,
@@ -212,7 +230,6 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "codex": _codex,
     "alpha": _codex,
     "agent": _agent,
-    "serve": _serve,
     "web": _web,
     "pair": _pair,
     "relay": _relay,

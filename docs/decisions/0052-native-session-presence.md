@@ -2,9 +2,9 @@
 
 Status: Accepted for Linux read-only discovery.
 
-Bare `deskhelm` starts or reuses the user's local Bridge and a single background
-discovery process. It returns the terminal to the user. Public and LAN access
-still require their existing explicit link and pairing commands. Stopping
+The local startup path (`deskhelm --background`) starts or reuses the user's local Bridge and a single background
+discovery process. Bare `deskhelm` checks both before opening the
+[connection menu](0062-reattachable-serve.md) with its network listeners. Stopping
 discovery releases its leases and leaves vendor terminals and managed hosts
 running.
 

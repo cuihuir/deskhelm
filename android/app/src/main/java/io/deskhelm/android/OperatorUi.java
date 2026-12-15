@@ -181,7 +181,7 @@ final class OperatorUi {
         return button;
     }
 
-    enum Icon { MENU, CLOSE, BACK, ADD, COMPOSE, CHECK, COMPUTER, CHEVRON, CHEVRON_UP, CHEVRON_DOWN, ATTACHMENT, SEND, STOP, NOTICE, TERMINAL, SETTINGS }
+    enum Icon { MENU, CLOSE, BACK, ADD, COMPOSE, CHECK, COMPUTER, CHEVRON, CHEVRON_UP, CHEVRON_DOWN, ATTACHMENT, SEND, ARROW_DOWN, STOP, NOTICE, TERMINAL, SETTINGS }
 
     View icon(Icon icon, int color, int fill, int size) {
         android.widget.ImageView view = new android.widget.ImageView(context);
@@ -330,6 +330,11 @@ final class OperatorUi {
                     canvas.drawLine(12, 19, 12, 5, paint);
                     canvas.drawLine(6, 11, 12, 5, paint);
                     canvas.drawLine(12, 5, 18, 11, paint);
+                    break;
+                case ARROW_DOWN:
+                    canvas.drawLine(12, 5, 12, 19, paint);
+                    canvas.drawLine(6, 13, 12, 19, paint);
+                    canvas.drawLine(12, 19, 18, 13, paint);
                     break;
                 case STOP:
                     canvas.drawRoundRect(6, 6, 18, 18, 2, 2, paint);

@@ -14,6 +14,7 @@ import sys
 from deskhelm_host.bridge_process import bridge_protocol
 from deskhelm_protocol.paths import default_socket_path, runtime_directory
 
+from . import startup
 from .discovery import _request
 
 
@@ -108,8 +109,12 @@ def initialize(args: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="deskhelm shell-init",
         description="Print the interactive Bash/Zsh functions for Codex and Claude, or add them to a startup file.")
     parser.add_argument("--install", choices=("bash", "zsh"), help="enable the functions in new interactive shells")
-    shell = parser.parse_args(args).install
+    startup.add_option(parser)
+    options = parser.parse_args(args)
+    shell = options.install
     if shell is None:
+        if options.autostart is not None:
+            parser.error("use --install with this option, or run deskhelm init")
         print(_FUNCTION)
         return 0
     path = (Path(os.environ.get("ZDOTDIR") or Path.home()) / ".zshrc"
@@ -135,7 +140,7 @@ def initialize(args: list[str]) -> int:
         print(f"deskhelm: cannot enable shell integration in {path}: {error}", file=sys.stderr)
         return 1
     print(f"Codex and Claude integration enabled in {path}. Open a new terminal, or run the following here:\n{_INIT_LINE}")
-    return 0
+    return startup.configure(options.autostart)
 
 
 def launch(args: list[str]) -> int:

@@ -29,7 +29,15 @@ def _request(path: Path, command: bytes, *, timeout: float | None = None) -> boo
         return True
 
 
-def manage(*, stop: bool = False) -> int:
+def running() -> bool:
+    """A socket left behind by a dead collector is not a running service."""
+    try:
+        return _request(runtime_directory() / "discovery.sock", b"?", timeout=0.5)
+    except (OSError, RuntimeError):
+        return False
+
+
+def manage(*, stop: bool = False, quiet: bool = False) -> int:
     runtime = runtime_directory()
     path = runtime / "discovery.sock"
     try:
@@ -42,7 +50,8 @@ def manage(*, stop: bool = False) -> int:
                     # The service closed its listener before acknowledging.
                     # The manager lock excludes a concurrent DeskHelm start.
                     path.unlink(missing_ok=True)
-                print("Native session discovery stopped." if was_running else "Native session discovery is stopped.")
+                if not quiet:
+                    print("Native session discovery stopped." if was_running else "Native session discovery is stopped.")
                 return 0
             bridge = default_socket_path()
             ensure_bridge(bridge)
@@ -50,7 +59,8 @@ def manage(*, stop: bool = False) -> int:
                 raise RuntimeError("the running Bridge predates native discovery. Restart the Bridge "
                                    "when current work permits, then run deskhelm again")
             if _request(path, b"?"):
-                print("Native session discovery is running.")
+                if not quiet:
+                    print("Native session discovery is running.")
                 return 0
             if path.exists():
                 if not stat.S_ISSOCK(path.lstat().st_mode):
@@ -72,7 +82,8 @@ def manage(*, stop: bool = False) -> int:
                 process.terminate()
                 process.wait(timeout=5)
                 raise
-        print("Native session discovery is running. Use deskhelm sessions to list sessions; deskhelm stop to stop discovery.")
+        if not quiet:
+            print("Native session discovery is running. Use deskhelm sessions to list sessions; deskhelm stop to stop discovery.")
         return 0
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"deskhelm: {error}", file=sys.stderr)

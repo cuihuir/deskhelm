@@ -125,8 +125,11 @@ class SwitchOverTests(unittest.TestCase):
         self.assertIn("fake/session-1/demo", listed[1])
         self.assertEqual((focused[0], focused[1].strip()), (0, "已聚焦这个会话"))
         self.assertEqual(_run(deskhelm_main, ["--help"])[:2], (0, USAGE))
-        with mock.patch("deskhelm_cli.discovery.manage", return_value=0) as start:
+        with mock.patch("deskhelm_cli.serve.main", return_value=0) as menu:
             self.assertEqual(_run(deskhelm_main, [])[0], 0)
+            menu.assert_called_once_with([])
+        with mock.patch("deskhelm_cli.discovery.manage", return_value=0) as start:
+            self.assertEqual(_run(deskhelm_main, ["--background"])[0], 0)
             start.assert_called_once_with()
         unknown = _run(deskhelm_main, ["ptt"])
         self.assertEqual(unknown[0], 2)

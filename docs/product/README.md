@@ -2,7 +2,7 @@
 
 DeskHelm 让习惯在终端使用编码 Agent 的开发者，离开电脑后仍能在 Android 或 Web 上接着处理同一段工作。电脑运行 Agent，厂商保存原生会话。DeskHelm 把当前回复、工具结果和等待用户决定的事项送到手边，再把用户的明确操作送回原会话。
 
-v0.8.0 支持在 Android 和 Web 回答 Claude 提问。运行 `deskhelm serve` 可启动或重新打开连接管理，并保存已授权的工作目录。手机与工作站在同一局域网时可扫码连接，外网访问需先配置中继。[Linux 安装](../../README.md#install-on-linux) · [下载 Android APK](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk) · [Android 安装与配对](../../android/README.md#install-the-release)
+Android 和 Web 都可以回答 Claude 提问。在 Android 上翻查看历史消息后，点击浮动向下箭头可回到最新消息。自 v0.9.0 起，运行 `deskhelm` 可补启动本机服务并打开连接管理，运行 `deskhelm init` 可选择登录自启。手机与工作站在同一局域网时可扫码连接，外网访问需先配置中继。[Linux 安装](../../README.md#install-on-linux) · [下载 Android APK](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk) · [Android 安装与配对](../../android/README.md#install-the-release)
 
 ## 为什么还需要 DeskHelm
 
@@ -20,8 +20,8 @@ v0.8.0 支持在 Android 和 Web 回答 Claude 提问。运行 `deskhelm serve` 
 
 | 用户需要完成的事 | 产品应当怎样表现 |
 |---|---|
-| 在常用终端开工 | 在电脑启动一次 `deskhelm`。启用 shell 集成后照常启动受支持的 Codex 或 Claude Code；只可发现的终端收在「仅查看的会话」中，点开可查看接手方式。 |
-| 从手机或 Web 新建会话 | 在电脑上用 `deskhelm serve --launch-root work="$HOME/project"` 指定允许浏览的目录。点击「新建会话」，选择工作目录和 Agent，在电脑上打开终端。启动时不自动发送提示词。 |
+| 在常用终端开工 | 在电脑启动一次 `deskhelm`。启用 shell 集成后照常启动受支持的 Codex 或 Claude Code；「仅发现」列出尚未接入的终端，点开可查看接手方式。 |
+| 从手机或 Web 新建会话 | 在电脑上用 `deskhelm --launch-root work="$HOME/project"` 指定允许浏览的目录。点击「新建会话」，选择工作目录和 Agent，在电脑上打开终端。启动时不自动发送提示词。 |
 | 在小屏读和输入 | 安装原生 Android App。正文可读、长代码可在可见区域收起，工作状态贴近输入框。输入文字、发送附件、选模型和强度均按会话能力开放。桌面 Web 使用相同的会话数据，分别为鼠标和触屏安排操作。 |
 | 切换到另一台电脑 | 每台电脑首次单独扫码。先选择电脑，再看它自己的会话。未发送的草稿和待确认的操作始终属于原电脑。 |
 | 从外网接手 | 工作站主动连接已配置的公网中继，手机经中继到达工作站。配对、撤销和读取会话的权限由工作站掌握。局域网可直接扫码。 |
@@ -29,11 +29,11 @@ v0.8.0 支持在 Android 和 Web 回答 Claude 提问。运行 `deskhelm serve` 
 
 ## 第一版的取舍
 
-在工作站运行一次 `deskhelm shell-init --install zsh`（Bash 用 `--install bash`）。打开新终端，先启动 `deskhelm`，再在项目目录照常运行 `codex` 或 `claude`，并保持原终端打开。离开电脑后，在已配对的 Android 应用中选择这条会话。桌面也可以运行 `deskhelm web` 接手。已有公网配对的用户在工作站运行配置好的 `deskhelm relay` 即可重新连接。[Codex 启动与续聊](../decisions/0054-codex-shell-launch.md) · [Claude 前台接入](../decisions/0057-claude-native-terminal-bridge.md) · [公网连接](../../deploy/relay/README.md)
+在工作站运行一次 `deskhelm shell-init --install zsh`（Bash 用 `--install bash`）。打开新终端，运行 `deskhelm`，输入 `0` 收起菜单，再在项目目录照常运行 `codex` 或 `claude`，并保持原终端打开。离开电脑后，在已配对的 Android 应用中选择这条会话。在电脑上重新运行 `deskhelm` 可打开 Web 登录链接或显示手机配对二维码。[Codex 启动与续聊](../decisions/0054-codex-shell-launch.md) · [Claude 前台接入](../decisions/0057-claude-native-terminal-bridge.md) · [公网连接](../../deploy/relay/README.md)
 
 也可以在普通 Linux 终端直接运行 `deskhelm agent claude`。它会启动 Bridge，在当前窗口打开 Claude 原生界面。手机选中这个项目后，双方共用正在运行的 Claude。等该进程退出，再用 `claude --resume <UUID>` 恢复保存的对话。
 
-Claude Code 前台会话空闲时可从 Web 或 Android 发送文字，回到电脑后继续在同一个终端输入。同一条会话应由一个 Claude 进程写入，退出当前进程后再用 `claude --resume <UUID>` 恢复。若 DeskHelm 确认有第二个进程正在写入同一 UUID，会暂停这条会话的远程输入和审批。若会话出现在「仅查看的会话」里，可先复制交接命令，结束当前这一轮并退出 Claude，再在原项目目录运行。停止交接宿主后，可用原 UUID 回到终端。Grok 目前支持发现和显式启动，原生续聊仍待验收。[Claude 前台接入](../decisions/0057-claude-native-terminal-bridge.md) · [Claude 交接规则](../decisions/0056-claude-native-session-handoff.md) · [能力与验收记录](../architecture/native-session-control.md)
+Claude Code 前台会话空闲时可从 Web 或 Android 发送文字，回到电脑后继续在同一个终端输入。同一条会话应由一个 Claude 进程写入，退出当前进程后再用 `claude --resume <UUID>` 恢复。若 DeskHelm 确认有第二个进程正在写入同一 UUID，会暂停这条会话的远程输入和审批。若会话出现在「仅发现」里，可先复制交接命令，结束当前这一轮并退出 Claude，再在原项目目录运行。停止交接宿主后，可用原 UUID 回到终端。Grok 目前支持发现和显式启动，原生续聊仍待验收。[Claude 前台接入](../decisions/0057-claude-native-terminal-bridge.md) · [Claude 交接规则](../decisions/0056-claude-native-session-handoff.md) · [能力与验收记录](../architecture/native-session-control.md)
 
 桌面入口为 CLI、TUI 快捷入口和可选 Web。语音与未来的实体控制器消费同一份会话状态。自建公网中继已用真机验证，Tailscale 下的 Wi-Fi／蜂窝切换留待单独验收。未来若引入多 Agent 协作，群聊展示由用户发起、指名接收方且可取消的子任务；看见一条消息不会触发下一次调用。[协作边界](../architecture/mobile-native-sessions.md#后续协作插件的边界)
 

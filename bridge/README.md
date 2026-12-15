@@ -66,7 +66,7 @@ session that needs no agent: each prompt gets a scripted turn, and a prompt
 containing `approve` or `批准` first asks for an approval.
 
 For a foreground Claude Code session, use `deskhelm shell-init --install zsh`
-or `deskhelm shell-init --install bash`, open a new terminal, run `deskhelm`,
+or `deskhelm shell-init --install bash`, open a new terminal, run `deskhelm`, enter `0`,
 then run `claude` in the project. Supported launches use a per-session mod and
 host. The native terminal stays open while Web or Android sends text to the
 idle session, answers a matching one-time permission request or responds
@@ -74,7 +74,7 @@ to a grouped [Claude question](../docs/decisions/0063-claude-operator-questions.
 integration can bind a startup `claude --resume <UUID>` in the original
 project. [Foreground Claude integration](../docs/decisions/0057-claude-native-terminal-bridge.md)
 
-Verified unbound Claude terminals appear in the operator's read-only group and
+Verified unbound Claude terminals appear under **仅发现** and
 offer a local handoff command. Exit the current writer before resuming the same
 UUID in another terminal or stream-json host. [Claude Code handoff](../docs/decisions/0056-claude-native-session-handoff.md)
 
@@ -86,7 +86,7 @@ reset on a new one, and commands that are never retried. Approvals are
 decided by Bridge approval id, so a reconnecting surface still sees them.
 
 ```bash
-deskhelm serve [--host <LAN IPv4>] [--web-port 8766] [--lan-port 8767] [--no-relay]
+deskhelm [--host <LAN IPv4>] [--web-port 8766] [--lan-port 8767] [--no-relay]
 deskhelm web [--port 8766] [--allow-remote]
 deskhelm pair [--host <LAN IPv4>] [--port 8767] [--socket PATH]
 deskhelm dashboard
@@ -95,9 +95,23 @@ deskhelm sessions
 deskhelm focus --agent-id ID --session-id ID --project-id ID
 ```
 
-Every command takes `--socket` to name another Bridge.
+The commands above take `--socket` to name another Bridge.
 
-`deskhelm serve` starts or reuses the Bridge, serves Web on loopback,
+`deskhelm` checks the default Bridge and native session discovery before
+opening the menu, including on reattachment. A custom socket only starts
+its own Bridge. `deskhelm --background` starts the two local services
+without opening network listeners. `deskhelm stop` stops only discovery.
+
+`deskhelm init` and interactive `deskhelm shell-init --install zsh` or
+`--install bash` offer systemd user startup. For scripts, pass
+`--autostart` to enable and start the login job, or `--no-autostart` to
+disable future starts while keeping running processes. Without a choice
+the setting is unchanged. The unit runs `~/.local/bin/deskhelm --background`
+once at login. `systemctl --user is-enabled deskhelm.service` checks the
+login setting. The job can show `active (exited)` after starting the daemons.
+The menu checks the actual processes independently of the login setting.
+
+The connection menu serves Web on loopback,
 offers LAN pairing and connects the saved relay if configured. Run the same
 command again to bring the connection menu to the current terminal. Each
 Bridge has one background connection service. Enter `0` on the overview or QR
@@ -109,7 +123,7 @@ the overview, leaving other listeners up. Enter `1` for the Web overview,
 and leave the Bridge and Agent terminals running. On a QR screen, `4` shows
 the URI, `5` manages devices by number and `6` or Enter refreshes the code.
 Switching views clears the old code. Use `--no-relay` or
-`--no-lan` to omit a route. Both `pair` and `serve` remember an interactive
+`--no-lan` to omit a route. Both `deskhelm pair` and `deskhelm` remember an interactive
 choice among LAN addresses for this Bridge. `--host` overrides it once.
 
 Kitty 0.40 and newer can draw each QR cell as eight blocks, halving both

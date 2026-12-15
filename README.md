@@ -30,22 +30,42 @@ Opening a client, reading a diff, or reconnecting uses zero extra model turns.
 curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.sh | bash
 ```
 
+Starting in 0.9.0, run `deskhelm` to open the connection menu. If your
+scripts use `deskhelm serve`, replace it with `deskhelm` and keep the same
+options. To install from source, run `bash install.sh` from this checkout.
+
 The installer sets up DeskHelm for your user in `~/.local/bin`. Install the signed
 **DeskHelm.apk** on Android 8.0 or later. Switching from a differently signed test APK
 requires fresh pairing codes. [Release downloads and checksums](https://github.com/cuihuir/deskhelm/releases/latest) · [Android installation guide](android/README.md#install-the-release)
 
-**Android auto-update** starts in 0.8.0. Install this public APK once.
+**Android auto-update** is available from 0.8.0. On older versions, install
+the latest signed APK manually once.
 The app then checks GitHub for a stable release every 12 hours and tries to
 install verified updates in place. Allow DeskHelm to install apps when
 prompted and confirm if Android asks. In **设置 → 关于 DeskHelm** you can
 disable **自动更新** or tap **检查更新** to check now. [Update details](android/README.md#automatic-updates)
 
-**Upgrading to 0.8.0?** Run the installer again and update the Android app.
+**Upgrading the workstation?** Run the installer again.
 After your current work finishes, you can restart the workstation so the Bridge
-and Claude sessions load the new question support. Run `deskhelm serve`
+and Claude sessions load the update. Run `deskhelm`
 and refresh any open browser tabs. [Switching from the old menu](#find-a-missing-qr-code-or-resolve-a-busy-port)
 
-For a QR code or Web sign-in link, [open the connection menu](#connect-your-phone-or-browser) with `deskhelm serve`.
+**Run `deskhelm`** to start any missing local services and [open the connection menu](#connect-your-phone-or-browser).
+Enter `2` for the Wi-Fi QR code or `0` to hide the menu and keep the services running.
+
+### Optional startup at login
+
+Run `deskhelm init` at any time. Enter a number and press Enter.
+
+| Choice | Effect |
+| --- | --- |
+| `1` | Enable the systemd user service and start the local Bridge and session discovery now and at login. |
+| `2` | Disable future login startup. Running services and agents stay up. |
+| `0` or Enter | Keep the current setting. Startup is off on a fresh install. |
+
+Login startup opens no terminal or network listeners. Run `deskhelm` for Web, LAN
+and the configured relay. Manual startup works without systemd. To start just the
+local services, run `deskhelm --background`.
 
 ### Start Codex in any terminal on Linux
 
@@ -56,15 +76,14 @@ substitute `bash` for `zsh`.
 deskhelm shell-init --install zsh
 ```
 
-Open a new terminal in your project and run these commands.
+Interactive shell installation also offers the login startup choice. Open a new
+terminal in your project, run `deskhelm`, and enter `0` to hide the menu. Then run
 
 ```sh
-deskhelm
 codex
 ```
 
-`deskhelm` starts the local Bridge and session discovery, then returns to the shell.
-You can now start `codex` or `claude` in other integrated terminals. Codex also supports
+While local services are running you can start `codex` or `claude` in any integrated terminal. Codex also supports
 `codex -m MODEL` and native `codex resume` for supported sessions. [Codex terminal integration](docs/decisions/0054-codex-shell-launch.md)
 
 ### Continue a Claude Code session
@@ -84,10 +103,11 @@ to continue the saved conversation. [Claude terminal integration](docs/decisions
 **Run the same command on Linux to start DeskHelm, find the menu again or get a new QR code.**
 
 ```sh
-deskhelm serve
+deskhelm
 ```
 
-Use a separate terminal if your agent is running. On first launch, look for
+Use a separate terminal if your agent is running. Each invocation checks the
+Bridge and session discovery, starting either if missing. Look for
 **连接管理** (connection menu). If asked, choose the computer's address on the
 phone's network by number. DeskHelm remembers it. Running the command again
 moves the menu to this terminal and keeps the same services and ports. No tmux setup is needed.
@@ -99,7 +119,9 @@ moves the menu to this terminal and keeps the same services and ports. No tmux s
 | Pair Android away from home | `3` shows the public QR code. [Set up a relay](deploy/relay/README.md) first. Requires Android 10 or later. |
 | Start sessions from Android or Web | `7` lets you choose working directories on this computer. |
 | Leave the services running | `0` hides the overview or QR. You can also close the terminal window. |
-| Stop connection services | `q` stops Web, LAN and the relay connection. The Bridge and agents keep running. |
+| Stop connection services | `q` stops Web, LAN and the relay connection. The Bridge, discovery and agents keep running. |
+
+`deskhelm stop` stops session discovery only. Opening the menu again restarts it.
 
 **Web, LAN and a configured relay can run together.** Switching pages invalidates
 the previous unused QR code. Codes last two minutes. When you see **已过期** or
@@ -112,7 +134,7 @@ Pair each computer separately. A paired phone can reconnect at the same address 
 
 ### Start a session from Android or Web
 
-1. Install Kitty and your agent on the Linux desktop. Run `deskhelm serve` and enter `7`. No directories are shared by default.
+1. Install Kitty and your agent on the Linux desktop. Run `deskhelm` and enter `7`. No directories are shared by default.
 2. For `~/project`, enter `1` to select it and `1` again to confirm. For another location, enter `2`, browse by number and confirm the selected directory. The first root appears as **work**.
 3. Choose **新建会话** in the Android header or Web sidebar. Browse from **work** to your project. On Android, tap **使用当前目录**. Select an agent and press **创建会话**. Send your first prompt once the session opens.
 
@@ -124,9 +146,9 @@ its removal. Existing sessions continue. [Launch scope and limits](docs/decision
 
 ### Find a missing QR code or resolve a busy port
 
-- **Lost the window?** Run `deskhelm serve` in any terminal and enter `2` or `3`. The services stay up when you close the menu. Run the same command after rebooting.
-- **Upgrading from v0.7.0 or switching from standalone commands?** In the original terminals, enter `q` in the old `serve`, `pair`, `relay` or `link` menu, or press Ctrl+C in standalone `web`. Keep agent terminals open. Run `deskhelm serve` once the old listeners exit.
-- **Another program owns a port?** The overview identifies the affected connection. Other connections keep working. To change ports, stop the current services with `q`, then run `deskhelm serve --web-port 8876 --lan-port 8877`. Web defaults to `8766` and LAN to `8767`. Pair again if the LAN address or port changes.
+- **Lost the window?** Run `deskhelm` in any terminal and enter `2` or `3`. The services stay up when you close the menu. Run the same command after rebooting.
+- **Upgrading from v0.7.0 or switching from standalone commands?** In the original terminals, enter `q` in the old `serve`, `pair`, `relay` or `link` menu, or press Ctrl+C in standalone `web`. Keep agent terminals open. Run `deskhelm` once the old listeners exit.
+- **Another program owns a port?** The overview identifies the affected connection. Other connections keep working. To change ports, stop the current services with `q`, then run `deskhelm --web-port 8876 --lan-port 8877`. Web defaults to `8766` and LAN to `8767`. Pair again if the LAN address or port changes.
 - **No LAN address?** Check that both devices share a network. At startup, add `--host 192.168.1.20`, replacing the example with the computer's Wi-Fi or Ethernet IPv4.
 
 <details>
@@ -136,7 +158,7 @@ Add `--no-relay` to skip the public relay or `--no-lan --no-relay` for Web alone
 Reopening the menu preserves the running configuration. Stop it with `q` before changing flags.
 
 ```sh
-deskhelm serve --no-relay --launch-root work="$HOME/project"
+deskhelm --no-relay --launch-root work="$HOME/project"
 ```
 
 Explicit grants override saved directories for this run. Repeat `--launch-root`
@@ -187,12 +209,12 @@ and Claude Code, choose **立即发送** (send now) to add it to the running tur
 instead; Claude Code reads it after its next tool step. You can withdraw a
 waiting message, and it returns to the composer. [How queued messages work](docs/decisions/0059-queued-prompts-and-send-now.md)
 
-A terminal launched independently may appear under **仅查看的会话** (read-only sessions).
-Remote input requires a supported live connection. [Verified workflows](docs/architecture/mobile-native-sessions.md) · [Explicit Claude handoff](docs/decisions/0056-claude-native-session-handoff.md)
+A terminal launched independently may appear under **仅发现** (discovered sessions).
+DeskHelm can show that a session exists. Its messages and controls stay in the original terminal. [Verified workflows](docs/architecture/mobile-native-sessions.md) · [Explicit Claude handoff](docs/decisions/0056-claude-native-session-handoff.md)
 
 ## Try the Web demo
 
-Run `deskhelm simulate` in one terminal and `deskhelm serve` in another. Open the
+Run `deskhelm simulate` in one terminal and `deskhelm` in another. Open the
 Web link from the overview, select the demo session and send `approve`. You'll see a scripted
 tool request you can approve and a result you can read. The demo needs no agent account.
 

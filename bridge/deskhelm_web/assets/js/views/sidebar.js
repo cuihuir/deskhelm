@@ -6,7 +6,8 @@
 import { copyText, h, icon } from "../dom.js";
 import { activityText, activityTone, presenceOnly, relativeTime } from "../text.js";
 
-const PRESENCE_HINT = "只有通过 DeskHelm 启动的会话才能在这里交互。";
+const PRESENCE_HINT = "这条会话尚未接入 DeskHelm，无法在这里查看对话或发送消息。";
+const NEW_SESSION_HINT = "请在电脑原终端继续，或点「新建会话」另开对话。若需授权工作目录，在电脑运行 deskhelm，输入 7。";
 
 export function avatar(session) {
   const letter = (session.label || session.agent_id || "?").slice(0, 1).toUpperCase();
@@ -28,7 +29,7 @@ export function mountSidebar(store, root, actions) {
   const presenceRows = h("div");
   const presenceCount = h("span", { class: "presence-count" });
   const presence = h("details", { class: "presence-section", hidden: true },
-    h("summary", {}, icon("chevron"), "仅查看的会话", presenceCount), presenceRows);
+    h("summary", {}, icon("chevron"), "仅发现", presenceCount), presenceRows);
   const hintMessage = h("p");
   const hintCommand = h("code");
   const copyCommand = h("button", { class: "button ghost", type: "button", text: "复制命令" });
@@ -71,7 +72,7 @@ export function mountSidebar(store, root, actions) {
     const details = session.terminal_handoff;
     const hasCommand = typeof details?.command === "string" && details.command
       && typeof details.message === "string" && details.message;
-    const message = hasCommand ? details.message : PRESENCE_HINT;
+    const message = PRESENCE_HINT + (hasCommand ? details.message : NEW_SESSION_HINT);
     setText(hintMessage, message);
     setText(hintCommand, hasCommand ? details.command : "");
     handoff.hidden = !hasCommand;

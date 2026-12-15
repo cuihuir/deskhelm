@@ -212,8 +212,9 @@ def select_session(page: Page, name: str) -> None:
 
 
 def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: Check, shots: Path | None) -> None:
-    hint = "只有通过 DeskHelm 启动的会话才能在这里交互。"
-    handoff = "先复制命令。退出电脑上的 Claude Code 后，在原项目目录运行。"
+    explanation = "这条会话尚未接入 DeskHelm，无法在这里查看对话或发送消息。"
+    hint = explanation + "请在电脑原终端继续，或点「新建会话」另开对话。若需授权工作目录，在电脑运行 deskhelm，输入 7。"
+    handoff = explanation + "要继续这条对话，请先复制命令。等当前任务结束后，退出电脑上的 Claude Code，在原项目目录运行该命令。"
     command = f"deskhelm agent claude resume {NATIVE_CLAUDE_ID}"
     for page, mode in ((desktop, "desktop"), (mobile, "mobile")):
         select_session(page, "Codex")
@@ -222,7 +223,7 @@ def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: 
         drawer = page.locator(".topbar button.only-narrow")
         if drawer.is_visible():
             drawer.click()
-        summary = page.locator(".presence-section summary", has_text="仅查看的会话（4）")
+        summary = page.locator(".presence-section summary", has_text="仅发现（4）")
         summary.wait_for(timeout=5000)
         rows = page.locator(".presence-section .session")
         target = rows.filter(has_text="22222222")
@@ -237,6 +238,8 @@ def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: 
         else:
             summary.tap()
         target.wait_for(timeout=5000)
+        check(f"{mode} labels presence without suggesting the transcript is readable",
+              rows.locator(".state").all_text_contents() == ["仅发现"] * 4)
         check(f"{mode} distinguishes two native sessions in the same project",
               rows.filter(has_text="Grok").count() == 2 and rows.filter(has_text="11111111").count() == 1)
         posts = []
@@ -293,14 +296,14 @@ def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: 
 
     links.pop().close()
     for page, mode in ((desktop, "desktop"), (mobile, "mobile")):
-        page.locator(".presence-section summary", has_text="仅查看的会话（3）").wait_for(timeout=5000)
+        page.locator(".presence-section summary", has_text="仅发现（3）").wait_for(timeout=5000)
         check(f"{mode} removes the command when its Claude lease closes",
               page.locator(".presence-section .session", has_text="11111111").is_visible()
               and page.locator(".presence-hint").count() == 0)
     links.pop().close()
     links.pop().close()
     for page, mode in ((desktop, "desktop"), (mobile, "mobile")):
-        page.locator(".presence-section summary", has_text="仅查看的会话（1）").wait_for(timeout=5000)
+        page.locator(".presence-section summary", has_text="仅发现（1）").wait_for(timeout=5000)
         check(f"{mode} keeps the disclosure expanded when an observed lease closes",
               page.locator(".presence-section .session", has_text="11111111").is_visible()
               and page.locator(".presence-hint").count() == 0)
@@ -317,7 +320,7 @@ def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: 
           desktop.locator("#topbar h1").text_content() == "DeskHelm"
           and desktop.get_by_role("heading", name="还没有可交互的会话").is_visible()
           and desktop.locator("#composer").is_hidden()
-          and desktop.locator(".presence-section summary", has_text="仅查看的会话（1）").is_visible()
+          and desktop.locator(".presence-section summary", has_text="仅发现（1）").is_visible()
           and desktop.locator(".presence-section .session").is_hidden())
 
 
@@ -1160,7 +1163,7 @@ def check_launch(desktop: Page, mobile: Page, path: Path, links: list[BridgeLink
     web.replace_launch_roots({})
     desktop.locator("#new-session").click()
     picker = desktop.get_by_role("dialog", name="新建会话")
-    picker.get_by_text("deskhelm serve", exact=False).wait_for()
+    picker.get_by_text("请在电脑运行 deskhelm，输入 7", exact=False).wait_for()
     check("an empty catalog points to the connection menu and working directory number",
           "输入 7" in picker.inner_text() and not picker.get_by_role("button", name="创建会话").is_visible())
     web.replace_launch_roots(LaunchDirectories([], [f"workspace={path.parent}"]).grants)

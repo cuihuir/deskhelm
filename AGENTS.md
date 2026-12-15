@@ -603,15 +603,27 @@ Run these from the Agent project directory; every Bridge command takes
 `--socket` to name another Bridge:
 
 - Bare `deskhelm` starts or reuses the default Bridge and one background
-  Linux native discovery process. `deskhelm stop` stops only discovery.
+  Linux native discovery process before opening or reattaching the connection
+  menu. Check both on each attachment. A different `--socket` uses only its
+  own Bridge. `deskhelm --background` starts the default local services
+  without the menu or network listeners. `deskhelm stop` stops only discovery.
   ADR 0052 defines read-only presence leases and capacity. The adapters
   probe vendor-owned sessions or verified foreground native Codex TUIs and project display names without
   submitting turns or changing vendor settings. Web and Android group these
-  sessions behind a collapsed disclosure. Opening a presence row explains
-  the launch requirement and preserves the selected conversation and draft.
+  sessions under **仅发现**. Presence confirms existence only. Never imply
+  the transcript is readable. Opening a row explains the available next steps
+  and preserves the selected conversation and draft.
   Test with
   `tests.test_native_presence`, `tests.test_codex_discovery`,
   `tests.test_claude_discovery` and `tests.test_grok_discovery`.
+
+- `deskhelm init` and interactive `deskhelm shell-init --install zsh|bash`
+  offer optional login startup via the systemd user unit `deskhelm.service`.
+  `--autostart` enables the local-only job immediately. `--no-autostart`
+  disables future starts without stopping live processes. Keep noninteractive
+  installation opt-in and bare `shell-init` suitable for eval. Preserve foreign
+  units and use the stable installed launcher. Run `tests.test_startup` and
+  `tests.test_serve_reopen` in isolated user directories.
 
 - `deskhelm shell-init --install zsh|bash` enables interactive Codex and
   Claude in new shells. For Codex it supports
@@ -628,7 +640,7 @@ Run these from the Agent project directory; every Bridge command takes
   the same directory, with one upstream TUI connection, vendor permissions,
   native thread history and selection-bound controls. Test the shell
   boundary with `uv run --locked python -m unittest tests.test_codex_shell`.
-- After installing shell integration, start `deskhelm` and run `claude` or
+- After installing shell integration, start `deskhelm`, enter `0`, and run `claude` or
   `claude --resume <UUID>` in the original project. The foreground route
   requires a live discovery service and Bridge on Linux. Leave unsupported
   or noninteractive arguments with the native CLI. Verify same-UUID
@@ -656,7 +668,7 @@ Run these from the Agent project directory; every Bridge command takes
   session in its original project. Stop that host before running
   `claude --resume <UUID>` there. Check startup, writer exclusion and
   fallback with `uv run --locked python -m unittest tests.test_claude_resume`.
-- `deskhelm serve`: start or reattach to one connection service per Bridge.
+- `deskhelm` starts or reattaches to one connection service per Bridge.
   Authenticate both sides of the Linux control socket by UID. Only the newest
   terminal controls the menu. Closing or detaching with `0` keeps connections
   running, clears unused codes and discards pending confirmations. `q` stops
@@ -668,7 +680,7 @@ Run these from the Agent project directory; every Bridge command takes
   separate. List one action per line in a single column. Use at most two
   digits for connection and pairing actions. Keep `q` for exit. Select
   devices from a snapshot and confirm before revocation. Overlay expired
-  pairing codes in place and wait for an explicit refresh. `serve` and
+  pairing codes in place and wait for an explicit refresh. `deskhelm` and
   `pair` remember a LAN choice per Bridge and only
   reuse it while offered by the current routes. Run `tests.test_serve`,
   `tests.test_serve_reopen` and `tests.test_native_launch` (ADR 0062).
@@ -719,7 +731,7 @@ SDK and JDK (ADR 0050).
 
 `deskhelm relay` executes the workstation's saved `deskhelm/relay/connect`
 launcher under the user's XDG config directory (default `~/.config`) in the
-current terminal. `serve` resolves that launcher's `link` options through a
+current terminal. Bare `deskhelm` resolves that launcher's `link` options through a
 private inherited Unix socket. Its own socket and launch options take
 precedence. Deployment-specific endpoints and keys stay outside Git.
 

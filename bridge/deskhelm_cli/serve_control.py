@@ -19,7 +19,9 @@ import sys
 from threading import Event
 
 from deskhelm_host.bridge_process import ensure_bridge
+from deskhelm_protocol.paths import default_socket_path
 
+from . import discovery
 from .link import _POLL_SECONDS, _stop_signals
 from .pair import _choose_host, _pairing_screen
 
@@ -62,7 +64,7 @@ def _open(args: argparse.Namespace) -> tuple[socket.socket, subprocess.Popen | N
                 peer.close()
                 raise
 
-        # Bind before selecting a network or touching the Bridge. Concurrent
+        # Bind before selecting a network. Concurrent
         # starts queue here and can never create a second set of listeners.
         listener.listen(4)
         args.remember_host = False
@@ -75,7 +77,6 @@ def _open(args: argparse.Namespace) -> tuple[socket.socket, subprocess.Popen | N
                 args.lan_error = ("未找到局域网地址，启动时用 --host 指定电脑的 Wi-Fi 或以太网 IPv4"
                                   if isinstance(error, ValueError) else error.strerror or "无法读取网络配置")
                 args.no_lan = True
-        ensure_bridge(args.socket)
         peer, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
         try:
             with child:
@@ -104,7 +105,7 @@ def _interact(peer: socket.socket, options: str) -> tuple[int, str]:
         while True:
             readable, _, _ = select.select([peer, sys.stdin] if ready else [peer], [], [], None if ready else 30)
             if not readable:
-                return 1, "连接服务启动超时。请重新运行 deskhelm serve。"
+                return 1, "连接服务启动超时。请重新运行 deskhelm。"
             if peer in readable:
                 data = peer.recv(_LIMIT)
                 kind, _, body = data.partition(b" ")
@@ -113,7 +114,7 @@ def _interact(peer: socket.socket, options: str) -> tuple[int, str]:
                 if kind == b"error":
                     return 1, body.decode()
                 if kind != b"screen":
-                    return 1, "连接管理已断开。请重新运行 deskhelm serve。"
+                    return 1, "连接管理已断开。请重新运行 deskhelm。"
                 sys.stdout.buffer.write(body)
                 sys.stdout.flush()
                 ready = True
@@ -122,19 +123,27 @@ def _interact(peer: socket.socket, options: str) -> tuple[int, str]:
                 # action in TextIOWrapper when several lines are pasted.
                 line = os.read(sys.stdin.fileno(), 4096)
                 if not line:
-                    return 0, "服务仍在运行。输入 deskhelm serve 返回连接管理。"
+                    return 0, "服务仍在运行。输入 deskhelm 返回连接管理。"
                 command = line.strip()
                 _send(peer, _message(command.decode("ascii") if len(command) <= 2 and command.isascii() else "?"))
 
 
 def connect(args: argparse.Namespace) -> int:
+    # A detached connection menu can outlive either local service. Check on
+    # every attachment, before taking over the menu or prompting for a network.
+    if args.socket == default_socket_path():
+        if discovery.manage(quiet=True):
+            return 1
+    else:
+        # Native terminal discovery belongs only to the user's default Bridge.
+        ensure_bridge(args.socket)
     options = args.options
     peer, process = _open(args)
     with peer:
         try:
             result, notice = _interact(peer, options)
         except KeyboardInterrupt:
-            result, notice = 0, "服务仍在运行。输入 deskhelm serve 返回连接管理。"
+            result, notice = 0, "服务仍在运行。输入 deskhelm 返回连接管理。"
     if notice:
         print(notice, file=sys.stderr if result else sys.stdout)
     if process is not None:
@@ -171,7 +180,7 @@ def _manage(listener: socket.socket, peer: socket.socket, args: argparse.Namespa
         console.start(args, services)
         if not (console.web or console.lan or console.forward):
             reasons = "\n".join(f"{name}: {reason}" for name, reason in console.status.items())
-            _finish(peer, reasons + "\n如果旧版或独立入口仍在运行，请先在原终端退出，再运行 deskhelm serve。",
+            _finish(peer, reasons + "\n如果旧版或独立入口仍在运行，请先在原终端退出，再运行 deskhelm。",
                     error=True)
             return
         redraw = True
@@ -199,7 +208,7 @@ def _manage(listener: socket.socket, peer: socket.socket, args: argparse.Namespa
                         new.close()
                         continue
                     if options and options != args.options:
-                        _finish(new, "服务已在运行，未改动配置。输入 deskhelm serve 打开管理页。"
+                        _finish(new, "服务已在运行，未改动配置。输入 deskhelm 打开管理页。"
                                 "如需换参数，先在管理页输入 q 停止服务。", error=True)
                         continue
                     if peer is not None:
@@ -212,7 +221,7 @@ def _manage(listener: socket.socket, peer: socket.socket, args: argparse.Namespa
                 if command == "q":
                     break
                 if command == "0" and not console.in_submenu:
-                    _finish(peer, "服务仍在运行。输入 deskhelm serve 返回连接管理。")
+                    _finish(peer, "服务仍在运行。输入 deskhelm 返回连接管理。")
                     peer = None
                     console.detach()
                     continue

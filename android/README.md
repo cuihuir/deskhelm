@@ -19,7 +19,7 @@ terminal.
 
 ## Automatic updates
 
-Install the public 0.8.0 APK manually once. Older versions have no updater.
+If your app predates 0.8.0, install the latest public APK manually once.
 From 0.8.0, **设置 → 关于 DeskHelm → 自动更新** is on by default. The app
 checks the public GitHub latest release at startup when due and schedules a
 network job every 12 hours. Android can delay background jobs. Use **检查更新**
@@ -58,7 +58,7 @@ invitation parsing, saved pairing modes, and the relay TLS socket policy.
 1. Connect the phone and computer to the same reachable LAN. On the computer
    start your agent as usual, for example with `deskhelm codex`. For an
    isolated demo use `deskhelm simulate`.
-2. In a second terminal run `deskhelm serve`, then enter `2` for LAN pairing. The host requires the
+2. In a second terminal run `deskhelm`, then enter `2` for LAN pairing. The host requires the
    `openssl` command. The Linux installer includes QR generation. If
    DeskHelm cannot select a LAN address, pass
    `--host <computer-LAN-IPv4>`. The default TCP port is 8767. The phone
@@ -69,15 +69,15 @@ invitation parsing, saved pairing modes, and the relay TLS socket policy.
    expired code. For manual entry, enter `4` in the pairing terminal and
    use **粘贴配对码** in the app.
 4. Keep the agent running. Use `0` to hide the connection menu and
-   `deskhelm serve` to reopen it. Paired phones can reconnect at the same
+   `deskhelm` to reopen it. Paired phones can reconnect at the same
    address and port. Enter `5` on the QR screen to see devices. Choose the device by number
    and confirm with `1` to disconnect it and invalidate its credential.
-   Enter `q` to stop all the connections managed by `serve`.
+   Enter `q` to stop the connections managed by the menu.
 
 ## Pair through a public relay
 
 [Configure your relay](../deploy/relay/README.md) and save the workstation
-launcher. Start `deskhelm serve` and enter `3`. To run a standalone relay
+launcher. Start `deskhelm` and enter `3`. To run a standalone relay
 without the connection menu, use this command instead.
 
 ```sh
@@ -95,9 +95,9 @@ reconnect while the host's pairing listener and relay route are up.
 
 After synchronization, the app opens a conversation or shows an empty state.
 On a Linux host with native discovery running (`deskhelm`), the drawer
-groups ordinary terminal sessions under **仅查看的会话**. Expand the group
-to see which sessions are online. Tapping a row explains the DeskHelm launch
-requirement and keeps the current conversation and draft. A verified Claude
+groups ordinary terminal sessions under **仅发现**. Expand the group
+to see which sessions are online. Their messages and controls are unavailable.
+Tap a row for next steps without switching conversations or losing a draft. A verified Claude
 Code row offers **复制命令**. Copy it while the row is visible, exit Claude,
 then run the command in the same project on the workstation. The new
 interactive row continues that Claude conversation.
@@ -112,6 +112,10 @@ drawer. The drawer puts pending requests first. Tap a request to open its
 conversation and jump to the request. Swipe left within the drawer, tap
 outside it, or press Android Back to close it. Horizontal code scrolling,
 editing gestures, and Android's edge Back gesture keep their own touch areas.
+
+Scroll up in a conversation to read earlier replies without following new
+messages. Tap the floating down arrow (**回到最新消息**) above the composer
+to jump to the latest reply and resume following. It hides near the bottom.
 
 When Claude Code calls `AskUserQuestion`, answer each item in **Agent 在提问**.
 Questions marked **可多选** start with no options checked. Select one or
@@ -165,7 +169,7 @@ terminal to invalidate the device credential on the host.
 ## Enable new sessions from a paired phone
 
 On a Linux desktop with Kitty and the desired vendor command on `PATH`,
-run `deskhelm serve` for loopback Web, LAN and the configured relay. Enter
+run `deskhelm` for loopback Web, LAN and the configured relay. Enter
 `2` for LAN or `3` for public pairing. On either QR screen, `4` shows the
 link, `5` manages devices and `6` refreshes the code. Enter `7` on the
 overview to add or remove persistent roots by number. Explicit launch
@@ -176,7 +180,7 @@ the selected roots. Add `--no-relay` for local use or run `deskhelm pair`
 for LAN alone. Use `--launch-project` for one exact directory.
 
 ```sh
-deskhelm serve --launch-root work=/home/alex/projects --launch-root labs=/home/alex/labs
+deskhelm --launch-root work=/home/alex/projects --launch-root labs=/home/alex/labs
 ```
 
 This opt-in lets paired devices start an available Codex, Claude Code, or
