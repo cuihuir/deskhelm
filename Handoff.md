@@ -8,14 +8,23 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
 
-Preparing DeskHelm v0.9.1 (Android version code 8). On Android and Web,
-**仅发现** rows show the startup order for Codex and Claude or the
-Grok launch command. Claude handoff instructions stay collapsed by default.
+[DeskHelm v0.9.1](https://github.com/cuihuir/deskhelm/releases/tag/v0.9.1)
+is published as Latest at `dc4d35c`. Android and Web show the startup order
+on **仅发现** rows, with Claude handoff instructions collapsed by default.
 The primary hint ships with each client. The HTTP server supplies the optional
-Claude handoff. Verified with 46 targeted tests, 141 Chrome checks, Android
-debug build, pairing and updater checks, and the installed APK on Android 15
-with scripted sessions. Verify the signed upgrade from v0.9.0 and public
-OTA after publishing. The handset owner confirmed the v0.9.0 OTA.
+Claude handoff. The handset owner confirmed the previous v0.9.0 OTA.
+
+The public 0.9.0 app upgraded itself to 0.9.1 (code 8) on Android 15 after
+installation consent. The app ID and install time stayed the same. Verified
+the installed bytes, release signer, v2/v3 signatures, alignment, non-debuggable
+flag, update job, public API metadata, both asset routes and a fresh Linux
+install with menu reattachment. The OTA app showed both short hints and kept
+the Claude command collapsed. No handset or live service changes.
+All 562 tests and Android pairing and update checks passed. Release lint
+reported 0 errors and 12 warnings. All 141 Chrome checks passed on rerun.
+The prompt withdrawal check can read the composer before the HTTP reply.
+With a 300 ms response delay, the field was initially empty, then restored
+the exact text. Use a bounded value assertion if revisiting this test.
 
 [DeskHelm v0.9.0](https://github.com/cuihuir/deskhelm/releases/tag/v0.9.0)
 is published as Latest at `92ef2f5`. Both download routes and GitHub's public
