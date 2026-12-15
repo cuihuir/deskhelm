@@ -7,6 +7,13 @@ integer `versionCode` and set the user-facing `versionName` in
 `android/app/build.gradle`. Keep the same Android signing identity across
 public releases so that users can upgrade in place.
 
+Since 0.8.0 the Android updater reads the latest stable GitHub release.
+Keep the tag in `vX.Y.Z` form and check that the API returns the completed
+`DeskHelm.apk` asset with a `sha256:` digest matching the staged APK.
+Test upgrades using the previous public APK on a disposable emulator.
+Use a separate same-signer fixture pair to test the updater itself, including
+the unknown-source permission step. Keep test feeds out of release builds.
+
 v0.4.0 establishes the first public Android signing identity. Its keystore
 stays outside the checkout. The maintainer's `project-secrets` release profile
 supplies `ANDROID_KEYSTORE_PATH`, `ANDROID_KEY_ALIAS`,

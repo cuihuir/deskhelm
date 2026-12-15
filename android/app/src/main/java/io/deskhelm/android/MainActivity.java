@@ -44,6 +44,7 @@ import android.widget.PopupMenu;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.window.BackEvent;
 import android.window.OnBackAnimationCallback;
@@ -88,6 +89,9 @@ public final class MainActivity extends Activity {
     private LinearLayout root;
     private TextView connection;
     private TextView pairConnection;
+    private AppUpdates updates;
+    private TextView updateStatus;
+    private Button checkUpdates;
     private Button scan;
     private Button pastePairCode;
     private Button openLink;
@@ -544,6 +548,7 @@ public final class MainActivity extends Activity {
         Object retained = getLastNonConfigurationInstance();
         model = retained instanceof State ? (State) retained : new State(getApplicationContext());
         model.activity = this;
+        updates = AppUpdates.get(this);
         ui = new OperatorUi(this);
         getWindow().setStatusBarColor(ui.background);
         getWindow().setNavigationBarColor(ui.background);
@@ -567,6 +572,18 @@ public final class MainActivity extends Activity {
         started = true;
         model.client.resume();
         render();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updates.resume(this);
+    }
+
+    @Override
+    protected void onPause() {
+        updates.pause(this);
+        super.onPause();
     }
 
     @Override
@@ -1915,6 +1932,46 @@ public final class MainActivity extends Activity {
             // The heading still identifies the app if its package metadata is unavailable.
         }
         ui.add(secondaryBody, about, 20);
+        Switch automatic = new Switch(this);
+        automatic.setText("自动更新");
+        automatic.setTextColor(ui.text);
+        automatic.setTextSize(16);
+        automatic.setMinHeight(ui.dp(48));
+        automatic.setChecked(updates.enabled());
+        automatic.setOnCheckedChangeListener((button, enabled) -> updates.setEnabled(enabled));
+        ui.add(secondaryBody, automatic, 12);
+        updateStatus = ui.label("", 14, ui.secondary);
+        updateStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.add(secondaryBody, updateStatus, 4);
+        checkUpdates = ui.button("检查更新", false);
+        checkUpdates.setOnClickListener(view -> updates.checkNow());
+        ui.add(secondaryBody, checkUpdates, 12);
+        refreshUpdates();
+    }
+
+    void refreshUpdates() {
+        if (updateStatus == null) return;
+        setText(updateStatus, updates.status());
+        ui.enable(checkUpdates, !updates.busy());
+    }
+
+    boolean safeToUpdate() {
+        if (!model.drafts.isEmpty() || !model.attachments.isEmpty() || model.attachmentRead != null
+                || model.attachmentPicker != null || "pairing".equals(pairingStatus())
+                || (link != null && link.length() > 0)) return false;
+        for (HostState host : model.workspaces.values()) {
+            if (!host.pending.isEmpty() || !host.questionDrafts.isEmpty() || !host.pendingLaunch.isEmpty()) return false;
+        }
+        return true;
+    }
+
+    void offerUpdatePermission(String version, Runnable allow, Runnable defer) {
+        dialog().setTitle("更新 DeskHelm 至 " + version)
+                .setMessage("已从 GitHub 下载并验证新版。请在系统设置里允许 DeskHelm 安装应用，返回后会继续覆盖安装，保留原有配对。")
+                .setPositiveButton("去授权", (dialog, which) -> allow.run())
+                .setNegativeButton("稍后", (dialog, which) -> defer.run())
+                .setOnCancelListener(dialog -> defer.run())
+                .show();
     }
 
     private void openNewSession() {

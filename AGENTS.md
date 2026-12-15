@@ -736,7 +736,17 @@ Do not send a prompt to initialize an empty session. Run
 `uv run --locked python -m unittest tests.test_native_launch tests.test_settings`
 and the Chrome and installed APK checks after launch changes.
 
-The Android settings page contains Appearance and About. Apply the persisted
+The Android settings page contains Appearance and About. Android 0.8.0+
+checks GitHub's latest stable DeskHelm release on a 12-hour JobScheduler
+interval and on foreground entry when due. Keep the automatic update toggle
+and manual check under About. Use a separate public HTTPS connection. Only
+install a bounded, digest-verified release APK for the same package and
+signer with a higher version code. Respect Android installation consent,
+preserve drafts and never uninstall to change signers. Run
+`sh android/tests/check-pairing.sh` and verify in-place upgrades on a
+disposable emulator after updater changes.
+
+Apply the persisted
 system/light/dark choice to both the operator and scanner Activity resources;
 system-following is the default. Keep the selected computer and drafts through
 an Activity recreation.

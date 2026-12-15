@@ -31,6 +31,8 @@ curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.
 
 手机安装签名版 **DeskHelm.apk**，支持 Android 8.0 及以上。从使用其他签名的测试版换到发布版后，需要重新扫码配对。[发布包与校验值](https://github.com/cuihuir/deskhelm/releases/latest) · [Android 安装说明](android/README.md#install-the-release)
 
+**Android 自动更新** 从 0.8.0 开始支持。旧版用户需要先手动安装一次本版正式 APK。此后 App 默认每 12 小时检查 GitHub 最新正式版，校验通过后自动尝试覆盖安装，保留配对。首次提示时允许 DeskHelm 安装应用，返回后按系统提示确认。可在「设置 → 关于 DeskHelm」关闭「自动更新」或点「检查更新」。电脑端仍需单独更新。
+
 **从旧版升级到 0.8.0** 时，重新执行上面的安装命令，并更新 Android 应用。为让 Bridge 和 Claude 会话加载新的提问功能，可以等手头任务完成后重启电脑，再运行 `deskhelm serve`，刷新已打开的浏览器页面。[从旧菜单切换](#找不到二维码或端口已占用)
 
 要扫码或用浏览器登录，在电脑终端运行 `deskhelm serve`，直接打开[连接管理](#连接手机或浏览器)。

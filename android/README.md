@@ -17,6 +17,26 @@ its saved pairings and Keystore keys. After switching to the signed release,
 pair again and revoke the old device credentials from each host's pairing
 terminal.
 
+## Automatic updates
+
+Install the public 0.8.0 APK manually once. Older versions have no updater.
+From 0.8.0, **设置 → 关于 DeskHelm → 自动更新** is on by default. The app
+checks the public GitHub latest release at startup when due and schedules a
+network job every 12 hours. Android can delay background jobs. Use **检查更新**
+to check immediately. The updater does not use the workstation or its credentials.
+
+If prompted, allow DeskHelm to install apps from this source, then return.
+On Android 12 and newer the app requests an unattended update. Android may
+still require confirmation. Android 8–11 normally shows the installer.
+Pairings stay in place. Finish pending actions and send or clear drafts if
+installation is deferred. This updates the Android app only.
+
+The updater accepts a stable `vX.Y.Z` tag with an uploaded `DeskHelm.apk`
+and GitHub SHA-256 digest. It checks size, digest, package name, release
+build, signing identity and increasing Android version code before using
+PackageInstaller. A debug build cannot switch to the public signing key.
+Run `sh android/tests/check-pairing.sh` for pairing and updater checks.
+
 ## Build and install
 
 Use JDK 17 or 21 and install Android SDK Platform 35, Build Tools 35.0.0,

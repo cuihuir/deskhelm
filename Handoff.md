@@ -8,7 +8,12 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
 
-DeskHelm 0.8.0 updates Linux and Android (version code 6). The connection
+DeskHelm 0.8.0 updates Linux and Android (version code 6). Android now
+checks GitHub for newer releases and uses PackageInstaller for verified
+same-signer upgrades. On Android 15 a local feed and two same-signer
+fixtures exercised the first authorization and automatic in-place update.
+Bad digests and different signers were rejected. Disabling automatic
+updates removed the scheduled job. The connection
 service now supports reopening `deskhelm serve`, saved working directories
 and reuse of an available LAN address. Android and Web handle Claude Code
 `AskUserQuestion` groups with single choice, multiple choice and written

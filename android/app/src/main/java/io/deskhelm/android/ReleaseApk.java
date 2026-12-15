@@ -1,0 +1,191 @@
+package io.deskhelm.android;
+
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.os.Build;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Public release traffic is independent of every paired operator connection. */
+final class ReleaseApk {
+    private static final String LATEST = "https://api.github.com/repos/cuihuir/deskhelm/releases/latest";
+    private static final String DOWNLOAD = "https://github.com/cuihuir/deskhelm/releases/download/";
+    private static final Pattern VERSION = Pattern.compile("[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}");
+    static final long MAX_BYTES = 32L * 1024 * 1024;
+    final String version;
+    final String sha256;
+    final long size;
+    final File file;
+
+    private ReleaseApk(File file, String version, String sha256, long size) {
+        this.file = file;
+        this.version = version;
+        this.sha256 = sha256;
+        this.size = size;
+    }
+
+    static boolean newer(String candidate, String installed) {
+        if (!VERSION.matcher(candidate).matches() || !VERSION.matcher(installed).matches()) return false;
+        String[] a = candidate.split("\\.");
+        String[] b = installed.split("\\.");
+        for (int i = 0; i < 3; i++) {
+            int order = Integer.compare(Integer.parseInt(a[i]), Integer.parseInt(b[i]));
+            if (order != 0) return order > 0;
+        }
+        return false;
+    }
+
+    static boolean releaseHost(URL url) {
+        return "https".equals(url.getProtocol()) && url.getUserInfo() == null
+                && (url.getPort() == -1 || url.getPort() == 443)
+                && "release-assets.githubusercontent.com".equals(url.getHost());
+    }
+
+    private static HttpURLConnection open(String address, boolean asset) throws IOException {
+        URL url = new URL(address);
+        for (int redirects = 0; redirects <= 3; redirects++) {
+            HttpURLConnection http = (HttpURLConnection) url.openConnection();
+            http.setInstanceFollowRedirects(false);
+            http.setConnectTimeout(10_000);
+            http.setReadTimeout(15_000);
+            http.setUseCaches(false);
+            http.setRequestProperty("User-Agent", "DeskHelm-Android");
+            http.setRequestProperty("Accept", asset ? "application/octet-stream" : "application/vnd.github+json");
+            http.setRequestProperty("Accept-Encoding", "identity");
+            boolean success = false;
+            try {
+                int status = http.getResponseCode();
+                if (status == 200) {
+                    success = true;
+                    return http;
+                }
+                String location = http.getHeaderField("Location");
+                if (!asset || location == null || !(status == 301 || status == 302 || status == 307 || status == 308)) {
+                    throw new IOException();
+                }
+                url = new URL(location);
+                if (!releaseHost(url)) throw new IOException();
+            } finally {
+                if (!success) http.disconnect();
+            }
+        }
+        throw new IOException();
+    }
+
+    static ReleaseApk latest(Context app) throws Exception {
+        HttpURLConnection http = open(LATEST, false);
+        JSONObject release;
+        try {
+            release = OperatorWire.readObject(http.getInputStream(), 512 * 1024);
+        } finally {
+            http.disconnect();
+        }
+        String tag = release.getString("tag_name");
+        if (release.getBoolean("draft") || release.getBoolean("prerelease") || !tag.startsWith("v")
+                || !VERSION.matcher(tag.substring(1)).matches()) throw new IOException();
+        PackageManager pm = app.getPackageManager();
+        PackageInfo installed = pm.getPackageInfo(app.getPackageName(), signatureFlags());
+        String version = tag.substring(1);
+        File file = new File(app.getCacheDir(), "deskhelm-release.apk");
+        if (!newer(version, installed.versionName)) {
+            if (file.exists()) file.delete();
+            return null;
+        }
+        JSONArray assets = release.getJSONArray("assets");
+        for (int i = 0; i < assets.length(); i++) {
+            JSONObject asset = assets.getJSONObject(i);
+            if (!"DeskHelm.apk".equals(asset.getString("name"))) continue;
+            String digest = asset.getString("digest");
+            long size = asset.getLong("size");
+            String url = DOWNLOAD + tag + "/DeskHelm.apk";
+            if (!url.equals(asset.getString("browser_download_url")) || !"uploaded".equals(asset.getString("state"))
+                    || !digest.matches("sha256:[a-f0-9]{64}") || size <= 0 || size > MAX_BYTES) throw new IOException();
+            ReleaseApk apk = new ReleaseApk(file, version, digest.substring(7), size);
+            try {
+                apk.download(url);
+                return apk.verify(pm, installed) ? apk : null;
+            } catch (Exception error) {
+                file.delete();
+                throw error;
+            }
+        }
+        throw new IOException();
+    }
+
+    private void download(String url) throws Exception {
+        HttpURLConnection http = open(url, true);
+        try (InputStream in = http.getInputStream(); FileOutputStream out = new FileOutputStream(file)) {
+            long length = http.getContentLengthLong();
+            if (length >= 0 && length != size) throw new IOException();
+            copyVerified(in, out, size, sha256);
+        } finally {
+            http.disconnect();
+        }
+    }
+
+    static void copyVerified(InputStream in, java.io.OutputStream out, long expected, String hash) throws Exception {
+        if (expected <= 0 || expected > MAX_BYTES) throw new IOException();
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        long total = 0;
+        long deadline = System.nanoTime() + 120_000_000_000L;
+        byte[] buffer = new byte[32768];
+        int count;
+        while ((count = in.read(buffer)) != -1) {
+            total += count;
+            if (total > expected || System.nanoTime() > deadline || Thread.currentThread().isInterrupted()) {
+                throw new IOException();
+            }
+            digest.update(buffer, 0, count);
+            out.write(buffer, 0, count);
+        }
+        StringBuilder hex = new StringBuilder();
+        for (byte b : digest.digest()) hex.append(Integer.toHexString((b & 255) | 256).substring(1));
+        if (total != expected || !hash.contentEquals(hex)) throw new IOException();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int signatureFlags() {
+        return Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Signature[] signers(PackageInfo info) {
+        if (Build.VERSION.SDK_INT < 28) return info.signatures;
+        return info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static long code(PackageInfo info) {
+        return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+    }
+
+    private boolean verify(PackageManager pm, PackageInfo installed) throws IOException {
+        PackageInfo next = pm.getPackageArchiveInfo(file.getAbsolutePath(), signatureFlags());
+        if (next == null || !installed.packageName.equals(next.packageName)
+                || next.applicationInfo == null || (next.applicationInfo.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            throw new IOException();
+        }
+        Signature[] current = signers(installed);
+        Signature[] incoming = signers(next);
+        if (current == null || incoming == null || current.length != 1 || incoming.length != 1
+                || !current[0].equals(incoming[0])) throw new SecurityException();
+        // Linux-only releases can carry an unchanged APK from an earlier tag.
+        if (code(next) <= code(installed)) {
+            file.delete();
+            return false;
+        }
+        if (!newer(next.versionName, installed.versionName) || newer(next.versionName, version)) throw new IOException();
+        return true;
+    }
+}

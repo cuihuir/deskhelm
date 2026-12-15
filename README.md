@@ -34,6 +34,12 @@ The installer sets up DeskHelm for your user in `~/.local/bin`. Install the sign
 **DeskHelm.apk** on Android 8.0 or later. Switching from a differently signed test APK
 requires fresh pairing codes. [Release downloads and checksums](https://github.com/cuihuir/deskhelm/releases/latest) · [Android installation guide](android/README.md#install-the-release)
 
+**Android auto-update** starts in 0.8.0. Install this public APK once.
+The app then checks GitHub for a stable release every 12 hours and tries to
+install verified updates in place. Allow DeskHelm to install apps when
+prompted and confirm if Android asks. In **设置 → 关于 DeskHelm** you can
+disable **自动更新** or tap **检查更新** to check now. [Update details](android/README.md#automatic-updates)
+
 **Upgrading to 0.8.0?** Run the installer again and update the Android app.
 After your current work finishes, you can restart the workstation so the Bridge
 and Claude sessions load the new question support. Run `deskhelm serve`
