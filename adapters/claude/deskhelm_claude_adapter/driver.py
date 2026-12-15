@@ -101,7 +101,7 @@ class ClaudeSession:
         cwd: Path,
         *,
         runtime_version: str = "claude-code",
-        adapter_version: str = "0.9.1",
+        adapter_version: str = "0.9.2",
         native_id: uuid.UUID | None = None,
         resume: bool = False,
         executable: str = "claude",

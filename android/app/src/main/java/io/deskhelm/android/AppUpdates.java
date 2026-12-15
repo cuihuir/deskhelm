@@ -11,14 +11,20 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -35,7 +41,10 @@ public final class AppUpdates extends Application {
     private Intent confirmation;
     private boolean busy;
     private boolean manual;
-    private boolean permissionOffered;
+    private boolean reviewed;
+    private String installedVersion = "";
+    private List<String> installedNotes = Collections.emptyList();
+    private boolean showInstalledNotes;
     private boolean pausedWithDraft;
     private int checking;
     private String status = "";
@@ -47,7 +56,21 @@ public final class AppUpdates extends Application {
     @Override public void onCreate() {
         super.onCreate();
         prefs = getSharedPreferences("app_updates", Context.MODE_PRIVATE);
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            installedVersion = info.versionName;
+            try (InputStream in = getAssets().open(ReleaseNotes.ASSET)) {
+                installedNotes = ReleaseNotes.read(in, installedVersion);
+            }
+            showInstalledNotes = info.lastUpdateTime > info.firstInstallTime && !installedNotes.isEmpty()
+                    && !installedVersion.equals(prefs.getString("notes_seen", ""));
+        } catch (IOException | PackageManager.NameNotFoundException ignored) {
+            // Checking for an update does not depend on local release notes.
+        }
     }
+
+    String installedVersion() { return installedVersion; }
+    List<String> installedNotes() { return installedNotes; }
 
     boolean enabled() { return prefs.getBoolean("auto", true); }
     boolean busy() { return busy; }
@@ -89,8 +112,15 @@ public final class AppUpdates extends Application {
         foreground = activity;
         pausedWithDraft = false;
         schedule();
+        if (activity.showingUpdateDialog()) return;
         if (confirmation != null || ready != null) {
             advance();
+        } else if (showInstalledNotes && !busy && safe()) {
+            showInstalledNotes = false;
+            prefs.edit().putString("notes_seen", installedVersion).apply();
+            activity.showInstalledNotes(() -> {
+                if (foreground == activity) check(false, null);
+            });
         } else {
             check(false, null);
         }
@@ -121,13 +151,14 @@ public final class AppUpdates extends Application {
         long now = System.currentTimeMillis();
         long elapsed = now - prefs.getLong("checked", 0);
         boolean recent = elapsed >= 0 && elapsed < INTERVAL && !prefs.getBoolean("waiting", false);
-        if (busy || confirmation != null || (!requested && (!enabled() || recent || ready != null))) {
+        if (busy || confirmation != null || (foreground != null && foreground.showingUpdateDialog())
+                || (!requested && (!enabled() || recent || ready != null))) {
             if (done != null) main.post(done);
             return;
         }
         int generation = ++checking;
         manual = requested;
-        permissionOffered = false;
+        reviewed = false;
         busy = true;
         ready = null;
         prefs.edit().putLong("checked", now).apply();
@@ -188,15 +219,20 @@ public final class AppUpdates extends Application {
             }
             return;
         }
-        if (!getPackageManager().canRequestPackageInstalls()) {
-            if (foreground == null) return;
-            if (permissionOffered) {
+        boolean needsPermission = !getPackageManager().canRequestPackageInstalls();
+        if (needsPermission || (manual && !reviewed && !ready.notes.isEmpty())) {
+            if (foreground == null || foreground.showingUpdateDialog()) return;
+            if (reviewed) {
                 finishUpdate("未获得安装权限，可点「检查更新」重试。");
                 return;
             }
-            permissionOffered = true;
-            setStatus("系统需要允许 DeskHelm 安装应用。");
-            foreground.offerUpdatePermission(ready.version, () -> {
+            if (needsPermission) setStatus("系统需要允许 DeskHelm 安装应用。");
+            foreground.offerUpdate(ready, needsPermission, () -> {
+                reviewed = true;
+                if (!needsPermission) {
+                    advance();
+                    return;
+                }
                 try {
                     if (foreground != null) foreground.startActivity(new Intent(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
@@ -211,10 +247,11 @@ public final class AppUpdates extends Application {
         setStatus("正在安装 " + ready.version + "…");
         ReleaseApk apk = ready;
         int generation = checking;
-        worker.execute(() -> prepare(apk, generation));
+        boolean previewed = reviewed;
+        worker.execute(() -> prepare(apk, generation, previewed));
     }
 
-    private void prepare(ReleaseApk apk, int generation) {
+    private void prepare(ReleaseApk apk, int generation, boolean previewed) {
         PackageInstaller installer = getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params =
                 new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
@@ -232,6 +269,8 @@ public final class AppUpdates extends Application {
                 ReleaseApk.copyVerified(in, out, apk.size, apk.sha256);
                 session.fsync(out);
             }
+            // Installation can replace our process before an asynchronous edit reaches disk.
+            if (previewed) prefs.edit().putString("notes_seen", apk.version).commit();
             int sessionId = id;
             main.post(() -> commit(installer, sessionId, generation));
         } catch (Exception failed) {

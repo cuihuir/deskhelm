@@ -25,6 +25,15 @@ checks the public GitHub latest release at startup when due and schedules a
 network job every 12 hours. Android can delay background jobs. Use **检查更新**
 to check immediately. The updater does not use the workstation or its credentials.
 
+From 0.9.2, manual checks show a short list of changes from the verified APK
+before installation. Choose **立即更新** to install or **稍后** to defer.
+When Android needs permission, the same list appears above **去授权**.
+Automatic updates still install without an extra confirmation where allowed.
+On the first launch after an upgrade, the app shows changes you have not
+already reviewed. The current list remains available offline in
+**设置 → 关于 DeskHelm → 本次更新**. When upgrading from 0.9.1 or earlier,
+the first list appears after installation.
+
 If prompted, allow DeskHelm to install apps from this source, then return.
 On Android 12 and newer the app requests an unattended update. Android may
 still require confirmation. Android 8–11 normally shows the installer.

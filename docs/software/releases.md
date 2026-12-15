@@ -7,6 +7,14 @@ integer `versionCode` and set the user-facing `versionName` in
 `android/app/build.gradle`. Keep the same Android signing identity across
 public releases so that users can upgrade in place.
 
+Update `android/app/src/main/assets/update-notes.txt` with each Android build
+that changes the version. Put the exact `versionName` on line one, without
+the `v`, then 2–4 distinct Chinese sentences describing user-visible changes.
+Use plain UTF-8, one item per line, at most 48 UTF-16 units per item, without
+bullet prefixes. Include these items as bullets in the GitHub notes. Check
+the asset with `sh android/tests/check-pairing.sh`. The app reads the verified
+APK's own list, including when a Linux-only release reuses an earlier APK.
+
 Since 0.8.0 the Android updater reads the latest stable GitHub release.
 Keep the tag in `vX.Y.Z` form and check that the API returns the completed
 `DeskHelm.apk` asset with a `sha256:` digest matching the staged APK.

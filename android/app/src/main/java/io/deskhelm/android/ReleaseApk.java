@@ -13,6 +13,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.List;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -27,12 +28,14 @@ final class ReleaseApk {
     final String sha256;
     final long size;
     final File file;
+    final List<String> notes;
 
     private ReleaseApk(File file, String version, String sha256, long size) {
         this.file = file;
         this.version = version;
         this.sha256 = sha256;
         this.size = size;
+        this.notes = ReleaseNotes.fromApk(file, version);
     }
 
     static boolean newer(String candidate, String installed) {
@@ -111,10 +114,11 @@ final class ReleaseApk {
             String url = DOWNLOAD + tag + "/DeskHelm.apk";
             if (!url.equals(asset.getString("browser_download_url")) || !"uploaded".equals(asset.getString("state"))
                     || !digest.matches("sha256:[a-f0-9]{64}") || size <= 0 || size > MAX_BYTES) throw new IOException();
-            ReleaseApk apk = new ReleaseApk(file, version, digest.substring(7), size);
+            String hash = digest.substring(7);
             try {
-                apk.download(url);
-                return apk.verify(pm, installed) ? apk : null;
+                download(url, file, size, hash);
+                String apkVersion = verify(pm, installed, file, version);
+                return apkVersion == null ? null : new ReleaseApk(file, apkVersion, hash, size);
             } catch (Exception error) {
                 file.delete();
                 throw error;
@@ -123,7 +127,7 @@ final class ReleaseApk {
         throw new IOException();
     }
 
-    private void download(String url) throws Exception {
+    private static void download(String url, File file, long size, String sha256) throws Exception {
         HttpURLConnection http = open(url, true);
         try (InputStream in = http.getInputStream(); FileOutputStream out = new FileOutputStream(file)) {
             long length = http.getContentLengthLong();
@@ -170,7 +174,7 @@ final class ReleaseApk {
         return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
     }
 
-    private boolean verify(PackageManager pm, PackageInfo installed) throws IOException {
+    private static String verify(PackageManager pm, PackageInfo installed, File file, String version) throws IOException {
         PackageInfo next = pm.getPackageArchiveInfo(file.getAbsolutePath(), signatureFlags());
         if (next == null || !installed.packageName.equals(next.packageName)
                 || next.applicationInfo == null || (next.applicationInfo.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
@@ -183,9 +187,9 @@ final class ReleaseApk {
         // Linux-only releases can carry an unchanged APK from an earlier tag.
         if (code(next) <= code(installed)) {
             file.delete();
-            return false;
+            return null;
         }
         if (!newer(next.versionName, installed.versionName) || newer(next.versionName, version)) throw new IOException();
-        return true;
+        return next.versionName;
     }
 }

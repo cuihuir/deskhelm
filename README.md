@@ -45,6 +45,10 @@ install verified updates in place. Allow DeskHelm to install apps when
 prompted and confirm if Android asks. In **设置 → 关于 DeskHelm** you can
 disable **自动更新** or tap **检查更新** to check now. [Update details](android/README.md#automatic-updates)
 
+From 0.9.2, manual checks preview the changes before installation. After an
+automatic upgrade, the app shows changes you have not already reviewed.
+Read them offline under **设置 → 关于 DeskHelm → 本次更新**.
+
 **Upgrading the workstation?** Run the installer again.
 After your current work finishes, you can restart the workstation so the Bridge
 and Claude sessions load the update. Run `deskhelm`

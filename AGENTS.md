@@ -758,6 +758,14 @@ preserve drafts and never uninstall to change signers. Run
 `sh android/tests/check-pairing.sh` and verify in-place upgrades on a
 disposable emulator after updater changes.
 
+For each new Android version, update `android/app/src/main/assets/update-notes.txt`.
+Use the exact APK version name on line one, followed by 2–4 short, distinct
+Chinese changes, one per line (at most 48 UTF-16 units each). Use those same
+bullets in the GitHub release. Read incoming notes only after APK verification.
+Keep background updates unattended when Android permits them. Preview notes
+on manual checks and show unseen notes once after upgrading. The installed
+list stays available offline under About.
+
 Apply the persisted
 system/light/dark choice to both the operator and scanner Activity resources;
 system-following is the default. Keep the selected computer and drafts through

@@ -93,6 +93,7 @@ public final class MainActivity extends Activity {
     private AppUpdates updates;
     private TextView updateStatus;
     private Button checkUpdates;
+    private AlertDialog updateDialog;
     private Button scan;
     private Button pastePairCode;
     private Button openLink;
@@ -604,6 +605,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(expire);
+        if (updateDialog != null) updateDialog.dismiss();
         if (model.activity == this) model.activity = null;
         clearOverlayBack();
         if (!isChangingConfigurations()) {
@@ -1947,13 +1949,18 @@ public final class MainActivity extends Activity {
         LinearLayout about = ui.row();
         about.addView(ui.heading(getString(R.string.about_app, name), 16),
                 new LinearLayout.LayoutParams(0, WRAP, 1));
-        try {
-            String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            ui.action(about, ui.label(getString(R.string.app_version, version), 14, ui.secondary), 8);
-        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
-            // The heading still identifies the app if its package metadata is unavailable.
+        if (!updates.installedVersion().isEmpty()) {
+            ui.action(about, ui.label(getString(R.string.app_version, updates.installedVersion()), 14, ui.secondary), 8);
         }
         ui.add(secondaryBody, about, 20);
+        if (!updates.installedNotes().isEmpty()) {
+            LinearLayout changes = ui.column();
+            changes.setBackground(ui.shape(ui.surface, 0, 12));
+            ui.pad(changes, 14, 12, 14, 14);
+            ui.add(changes, ui.heading("本次更新", 15), 0);
+            addUpdateNotes(changes, updates.installedNotes());
+            ui.add(secondaryBody, changes, 12);
+        }
         Switch automatic = new Switch(this);
         automatic.setText("自动更新");
         automatic.setTextColor(ui.text);
@@ -1987,10 +1994,44 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    void offerUpdatePermission(String version, Runnable allow, Runnable defer) {
-        dialog().setTitle("更新 DeskHelm 至 " + version)
-                .setMessage("已从 GitHub 下载并验证新版。请在系统设置里允许 DeskHelm 安装应用，返回后会继续覆盖安装，保留原有配对。")
-                .setPositiveButton("去授权", (dialog, which) -> allow.run())
+    private void addUpdateNotes(LinearLayout body, List<String> notes) {
+        for (String text : notes) {
+            LinearLayout item = ui.row();
+            item.setGravity(Gravity.TOP);
+            TextView bullet = ui.label("•", 15, ui.accent);
+            bullet.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            item.addView(bullet, new LinearLayout.LayoutParams(ui.dp(16), WRAP));
+            TextView line = ui.label(text, 15, ui.text);
+            line.setLineSpacing(ui.dp(3), 1);
+            item.addView(line, new LinearLayout.LayoutParams(0, WRAP, 1));
+            ui.add(body, item, 9);
+        }
+    }
+
+    private AlertDialog.Builder updateSummary(String title, List<String> notes, boolean needsPermission) {
+        LinearLayout body = ui.column();
+        ui.pad(body, 24, 6, 24, 12);
+        addUpdateNotes(body, notes);
+        if (needsPermission) {
+            ui.add(body, ui.label("请允许 DeskHelm 安装应用，返回后继续更新。已有配对会保留。", 14, ui.secondary), 16);
+        }
+        return dialog().setTitle(title).setView(ui.scroll(body));
+    }
+
+    boolean showingUpdateDialog() {
+        return updateDialog != null && updateDialog.isShowing();
+    }
+
+    void showInstalledNotes(Runnable dismissed) {
+        updateDialog = updateSummary("已更新至 " + updates.installedVersion(), updates.installedNotes(), false)
+                .setPositiveButton("知道了", null)
+                .setOnDismissListener(dialog -> dismissed.run())
+                .show();
+    }
+
+    void offerUpdate(ReleaseApk apk, boolean needsPermission, Runnable allow, Runnable defer) {
+        updateDialog = updateSummary("更新 DeskHelm 至 " + apk.version, apk.notes, needsPermission)
+                .setPositiveButton(needsPermission ? "去授权" : "立即更新", (dialog, which) -> allow.run())
                 .setNegativeButton("稍后", (dialog, which) -> defer.run())
                 .setOnCancelListener(dialog -> defer.run())
                 .show();

@@ -8,6 +8,13 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
 
+Preparing v0.9.2 (Android version code 9) with a short list of changes in
+the signed APK. Manual checks and the permission prompt preview the list.
+Unattended upgrades show it on first open and Settings keeps it offline.
+Isolated Android 15 fixtures verified permission and manual previews,
+deferral, automatic installation with OS confirmation, first-open display
+and no repeated dialog. Verify the public OTA from v0.9.1 after publication.
+
 [DeskHelm v0.9.1](https://github.com/cuihuir/deskhelm/releases/tag/v0.9.1)
 is published as Latest at `dc4d35c`. Android and Web show the startup order
 on **仅发现** rows, with Claude handoff instructions collapsed by default.
