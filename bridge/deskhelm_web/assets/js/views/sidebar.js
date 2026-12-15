@@ -6,8 +6,14 @@
 import { copyText, h, icon } from "../dom.js";
 import { activityText, activityTone, presenceOnly, relativeTime } from "../text.js";
 
-const PRESENCE_HINT = "这条会话尚未接入 DeskHelm，无法在这里查看对话或发送消息。";
-const NEW_SESSION_HINT = "请在电脑原终端继续，或点「新建会话」另开对话。若需授权工作目录，在电脑运行 deskhelm，输入 7。";
+function discoveredHint(session) {
+  switch (session.agent_id) {
+    case "codex": return "先在电脑上运行 deskhelm，再启动 Codex。";
+    case "claude": return "先在电脑上运行 deskhelm，再启动 Claude。";
+    case "grok": return "在电脑上运行 deskhelm agent grok 启动 Grok。";
+    default: return "请在电脑上通过 DeskHelm 启动 Agent。";
+  }
+}
 
 export function avatar(session) {
   const letter = (session.label || session.agent_id || "?").slice(0, 1).toUpperCase();
@@ -31,9 +37,14 @@ export function mountSidebar(store, root, actions) {
   const presence = h("details", { class: "presence-section", hidden: true },
     h("summary", {}, icon("chevron"), "仅发现", presenceCount), presenceRows);
   const hintMessage = h("p");
+  const handoffMessage = h("p");
   const hintCommand = h("code");
   const copyCommand = h("button", { class: "button ghost", type: "button", text: "复制命令" });
-  const handoff = h("div", { class: "presence-handoff", hidden: true }, hintCommand, copyCommand);
+  const handoff = h("details", { class: "presence-handoff", hidden: true },
+    h("summary", {}, icon("chevron"), "如何继续原对话？"), handoffMessage, hintCommand, copyCommand);
+  handoff.addEventListener("toggle", () => {
+    if (handoff.open) handoff.scrollIntoView({ block: "nearest" });
+  });
   const presenceHint = h("div", { class: "presence-hint" }, hintMessage, handoff);
   let hintKey = null;
   let frame = 0;
@@ -72,8 +83,10 @@ export function mountSidebar(store, root, actions) {
     const details = session.terminal_handoff;
     const hasCommand = typeof details?.command === "string" && details.command
       && typeof details.message === "string" && details.message;
-    const message = PRESENCE_HINT + (hasCommand ? details.message : NEW_SESSION_HINT);
+    const message = discoveredHint(session);
     setText(hintMessage, message);
+    if (!hasCommand || hintCommand.textContent !== details.command) handoff.open = false;
+    setText(handoffMessage, hasCommand ? details.message : "");
     setText(hintCommand, hasCommand ? details.command : "");
     handoff.hidden = !hasCommand;
     const button = rows.get(session.key).button;
@@ -85,6 +98,7 @@ export function mountSidebar(store, root, actions) {
     const session = store.state.sessions.get(key);
     if (!session) return;
     if (presenceOnly(session)) {
+      if (hintKey !== key) handoff.open = false;
       hintKey = key;
       const message = showPresenceHint(session);
       presenceHint.scrollIntoView({ block: "nearest" });

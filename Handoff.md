@@ -8,6 +8,15 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
 
+Preparing DeskHelm v0.9.1 (Android version code 8). On Android and Web,
+**仅发现** rows show the startup order for Codex and Claude or the
+Grok launch command. Claude handoff instructions stay collapsed by default.
+The primary hint ships with each client. The HTTP server supplies the optional
+Claude handoff. Verified with 46 targeted tests, 141 Chrome checks, Android
+debug build, pairing and updater checks, and the installed APK on Android 15
+with scripted sessions. Verify the signed upgrade from v0.9.0 and public
+OTA after publishing. The handset owner confirmed the v0.9.0 OTA.
+
 [DeskHelm v0.9.0](https://github.com/cuihuir/deskhelm/releases/tag/v0.9.0)
 is published as Latest at `92ef2f5`. Both download routes and GitHub's public
 update API matched all three staged assets. On Android 15, the public 0.8.0

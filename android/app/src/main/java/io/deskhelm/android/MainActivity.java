@@ -77,7 +77,6 @@ public final class MainActivity extends Activity {
             | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
     private static final String ID_SEPARATOR = "\u001f";
     private static final String DISCOVERED_LABEL = "仅发现";
-    private static final String DISCOVERED_HINT = "这条会话尚未接入 DeskHelm，无法在这里查看对话或发送消息。";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable expire = this::render;
@@ -116,6 +115,8 @@ public final class MainActivity extends Activity {
     private LinearLayout observedRows;
     private LinearLayout drawerNotice;
     private TextView drawerNoticeText;
+    private Button drawerHandoffToggle;
+    private boolean drawerHandoffExpanded;
     private TextView drawerCommand;
     private Button copyDrawerCommand;
     private String drawerNoticeKey = "";
@@ -1161,6 +1162,12 @@ public final class MainActivity extends Activity {
             }
         });
         ui.add(drawerNotice, copyDrawerCommand, 4);
+        drawerHandoffToggle = ui.button("", false);
+        drawerHandoffToggle.setOnClickListener(view -> {
+            drawerHandoffExpanded = !drawerHandoffExpanded;
+            setDrawerNotice(findSession(model.snapshot(), drawerNoticeKey));
+        });
+        ui.add(drawerNotice, drawerHandoffToggle, 0);
         ui.add(sessionsPane, drawerNotice, 0);
         sessionsPane.addView(ui.divider());
 
@@ -1444,19 +1451,30 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private static String discoveredHint(JSONObject session) {
+        return switch (string(session, "agent_id")) {
+            case "codex" -> "先在电脑上运行 deskhelm，再启动 Codex。";
+            case "claude" -> "先在电脑上运行 deskhelm，再启动 Claude。";
+            case "grok" -> "在电脑上运行 deskhelm agent grok 启动 Grok。";
+            default -> "请在电脑上通过 DeskHelm 启动 Agent。";
+        };
+    }
+
     private void setDrawerNotice(JSONObject session) {
-        drawerNoticeKey = string(session, "key");
+        String key = string(session, "key");
         JSONObject handoff = session == null ? null : session.optJSONObject("terminal_handoff");
         String message = string(handoff, "message");
         String command = string(handoff, "command");
         boolean hasCommand = !message.isEmpty() && !command.isEmpty();
+        if (!hasCommand || !key.equals(drawerNoticeKey)) drawerHandoffExpanded = false;
+        drawerNoticeKey = key;
         drawerNotice.setVisibility(session == null ? View.GONE : View.VISIBLE);
-        String nextStep = hasCommand ? message
-                : "请在电脑原终端继续，或点「新建会话」另开对话。若需授权工作目录，在电脑运行 deskhelm，输入 7。";
-        setText(drawerNoticeText, DISCOVERED_HINT + "\n" + nextStep);
-        drawerCommand.setVisibility(hasCommand ? View.VISIBLE : View.GONE);
-        setText(drawerCommand, hasCommand ? command : "");
-        copyDrawerCommand.setVisibility(hasCommand ? View.VISIBLE : View.GONE);
+        setText(drawerNoticeText, drawerHandoffExpanded ? message : discoveredHint(session));
+        drawerHandoffToggle.setVisibility(hasCommand ? View.VISIBLE : View.GONE);
+        setText(drawerHandoffToggle, drawerHandoffExpanded ? "收起说明" : "如何继续原对话？");
+        drawerCommand.setVisibility(drawerHandoffExpanded ? View.VISIBLE : View.GONE);
+        setText(drawerCommand, drawerHandoffExpanded ? command : "");
+        copyDrawerCommand.setVisibility(drawerHandoffExpanded ? View.VISIBLE : View.GONE);
     }
 
     private LinearLayout sessionRow(JSONObject session, JSONArray all, boolean selected) {

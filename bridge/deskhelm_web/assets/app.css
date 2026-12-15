@@ -185,7 +185,7 @@ button:disabled { cursor: default; opacity: 0.5; }
 .presence-section .session:active { background: var(--hover); }
 .presence-section summary .icon { width: 14px; height: 14px; margin-right: 6px; }
 .presence-count { font-variant-numeric: tabular-nums; }
-.presence-section[open] summary .icon { transform: rotate(90deg); }
+.presence-section[open] > summary .icon, .presence-handoff[open] > summary .icon { transform: rotate(90deg); }
 .presence-section .session, .presence-section .session-sub, .presence-section .state,
 .presence-section .group-title { color: var(--text-2); }
 .presence-section .avatar { background: var(--panel-2); box-shadow: none; color: var(--text-2); }
@@ -194,6 +194,7 @@ button:disabled { cursor: default; opacity: 0.5; }
   background: var(--panel-2); color: var(--text-2); font-size: 12.5px;
 }
 .presence-hint p { margin: 0; }
+.presence-handoff summary { min-height: 44px; padding: 0; color: var(--accent); }
 .presence-handoff code {
   display: block; margin-top: 6px; color: var(--text); font: 12px/1.5 var(--mono);
   overflow-wrap: anywhere; user-select: text;

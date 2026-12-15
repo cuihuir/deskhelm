@@ -51,6 +51,7 @@ TOKEN = "check-web-page-token-0123456789"
 CODEX = SessionKey("codex", "local-3f2a9c", "deskhelm")
 CLAUDE = SessionKey("claude", "local-77b1e0", "website")
 GROK = SessionKey("grok", "local-0c9d41", "deskhelm")
+NATIVE_CODEX = SessionKey("codex", "terminal-01111111-1111-7111-8111-555555555555", CODEX.project_id)
 NATIVE_GROK = (
     SessionKey("grok", "native-01111111-1111-7111-8111-111111111111", GROK.project_id),
     SessionKey("grok", "native-01111111-1111-7111-8111-222222222222", GROK.project_id),
@@ -207,14 +208,14 @@ def select_session(page: Page, name: str) -> None:
     drawer = page.locator(".topbar button.only-narrow")
     if drawer.is_visible():
         drawer.click()
-    page.locator("#session-list .session", has_text=name).click()
+    page.locator("#session-list .session:not(.presence-section .session)", has_text=name).click()
     page.locator("#topbar h1", has_text=name).wait_for(timeout=5000)
 
 
 def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: Check, shots: Path | None) -> None:
-    explanation = "这条会话尚未接入 DeskHelm，无法在这里查看对话或发送消息。"
-    hint = explanation + "请在电脑原终端继续，或点「新建会话」另开对话。若需授权工作目录，在电脑运行 deskhelm，输入 7。"
-    handoff = explanation + "要继续这条对话，请先复制命令。等当前任务结束后，退出电脑上的 Claude Code，在原项目目录运行该命令。"
+    hint = "在电脑上运行 deskhelm agent grok 启动 Grok。"
+    claude_hint = "先在电脑上运行 deskhelm，再启动 Claude。"
+    handoff = "先复制命令。等任务结束后退出 Claude Code，在原项目目录运行该命令。"
     command = f"deskhelm agent claude resume {NATIVE_CLAUDE_ID}"
     for page, mode in ((desktop, "desktop"), (mobile, "mobile")):
         select_session(page, "Codex")
@@ -223,7 +224,7 @@ def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: 
         drawer = page.locator(".topbar button.only-narrow")
         if drawer.is_visible():
             drawer.click()
-        summary = page.locator(".presence-section summary", has_text="仅发现（4）")
+        summary = page.locator(".presence-section > summary", has_text="仅发现（5）")
         summary.wait_for(timeout=5000)
         rows = page.locator(".presence-section .session")
         target = rows.filter(has_text="22222222")
@@ -239,7 +240,7 @@ def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: 
             summary.tap()
         target.wait_for(timeout=5000)
         check(f"{mode} labels presence without suggesting the transcript is readable",
-              rows.locator(".state").all_text_contents() == ["仅发现"] * 4)
+              rows.locator(".state").all_text_contents() == ["仅发现"] * 5)
         check(f"{mode} distinguishes two native sessions in the same project",
               rows.filter(has_text="Grok").count() == 2 and rows.filter(has_text="11111111").count() == 1)
         posts = []
@@ -250,6 +251,9 @@ def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: 
 
         page.on("request", record_command)
         try:
+            rows.filter(has_text="55555555").click()
+            check(f"{mode} shows only the Codex startup order",
+                  page.locator(".presence-hint").inner_text() == "先在电脑上运行 deskhelm，再启动 Codex。")
             if mode == "desktop":
                 target.press("Enter")
             else:
@@ -263,11 +267,18 @@ def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: 
                   and summary.is_visible())
             page.locator(".presence-section .session", has_text="44444444").click()
             check(f"{mode} keeps generic instructions for malformed Claude identifiers",
-                  page.locator(".presence-hint", has_text=hint).is_visible()
+                  page.locator(".presence-hint").inner_text() == claude_hint
                   and page.locator(".presence-handoff").is_hidden())
 
             native_claude = page.locator(".presence-section .session", has_text="33333333")
             native_claude.click()
+            disclosure = page.locator(".presence-handoff summary")
+            check(f"{mode} keeps the optional Claude handoff collapsed behind the startup hint",
+                  page.locator(".presence-hint > p").inner_text() == claude_hint
+                  and announced(page, claude_hint) and disclosure.is_visible()
+                  and page.locator(".presence-handoff code").is_hidden()
+                  and page.locator(".presence-handoff .button").is_hidden())
+            disclosure.click()
             page.context.grant_permissions(["clipboard-read", "clipboard-write"])
             copy = page.get_by_role("button", name="复制命令")
             if mode == "mobile":
@@ -275,7 +286,7 @@ def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: 
             else:
                 copy.press("Enter")
             check(f"{mode} copies the exact Claude resume command without sending or changing sessions",
-                  page.locator(".presence-hint", has_text=handoff).is_visible()
+                  page.locator(".presence-handoff p", has_text=handoff).is_visible()
                   and page.locator(".presence-handoff code").text_content() == command
                   and announced(page, "已复制命令")
                   and page.evaluate("navigator.clipboard.readText()") == command
@@ -289,6 +300,11 @@ def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: 
                       announced(page, "已选中命令，可手动复制。")
                       and page.evaluate("String(window.getSelection())") == command)
                 page.evaluate("window.getSelection().removeAllRanges()")
+            target.click()
+            native_claude.click()
+            check(f"{mode} hides the handoff again after switching rows",
+                  disclosure.is_visible() and page.locator(".presence-handoff code").is_hidden()
+                  and not posts and page.locator("#prompt").input_value() == draft)
         finally:
             page.remove_listener("request", record_command)
         if shots:
@@ -296,10 +312,11 @@ def check_presence(desktop: Page, mobile: Page, links: list[BridgeLink], check: 
 
     links.pop().close()
     for page, mode in ((desktop, "desktop"), (mobile, "mobile")):
-        page.locator(".presence-section summary", has_text="仅发现（3）").wait_for(timeout=5000)
+        page.locator(".presence-section summary", has_text="仅发现（4）").wait_for(timeout=5000)
         check(f"{mode} removes the command when its Claude lease closes",
               page.locator(".presence-section .session", has_text="11111111").is_visible()
               and page.locator(".presence-hint").count() == 0)
+    links.pop().close()
     links.pop().close()
     links.pop().close()
     for page, mode in ((desktop, "desktop"), (mobile, "mobile")):
@@ -1283,7 +1300,7 @@ def main() -> int:
                     view.goto(f"http://127.0.0.1:{web.port}/?token={TOKEN}")
                 try:
                     run(page, mobile, drivers, check, args.screenshots, restart_bridge)
-                    for key in (*NATIVE_GROK, *NATIVE_CLAUDE):
+                    for key in (*NATIVE_GROK, NATIVE_CODEX, *NATIVE_CLAUDE):
                         native_driver = ScriptedDriver(capabilities(
                             interrupt=False, approvals=ApprovalSupport.NONE, presence_only=True
                         ))

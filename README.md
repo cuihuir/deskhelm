@@ -209,8 +209,11 @@ and Claude Code, choose **立即发送** (send now) to add it to the running tur
 instead; Claude Code reads it after its next tool step. You can withdraw a
 waiting message, and it returns to the composer. [How queued messages work](docs/decisions/0059-queued-prompts-and-send-now.md)
 
-A terminal launched independently may appear under **仅发现** (discovered sessions).
-DeskHelm can show that a session exists. Its messages and controls stay in the original terminal. [Verified workflows](docs/architecture/mobile-native-sessions.md) · [Explicit Claude handoff](docs/decisions/0056-claude-native-session-handoff.md)
+**Why does a session say 仅发现 (discovered only)?** Run `deskhelm` first,
+then start `codex` or `claude` in a [terminal with shell integration](#start-codex-in-any-terminal-on-linux).
+An independently started session stays in its original terminal. To continue
+an eligible Claude conversation, expand **如何继续原对话？** on its row.
+[Claude handoff](docs/decisions/0056-claude-native-session-handoff.md)
 
 ## Try the Web demo
 

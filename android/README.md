@@ -97,8 +97,10 @@ After synchronization, the app opens a conversation or shows an empty state.
 On a Linux host with native discovery running (`deskhelm`), the drawer
 groups ordinary terminal sessions under **仅发现**. Expand the group
 to see which sessions are online. Their messages and controls are unavailable.
-Tap a row for next steps without switching conversations or losing a draft. A verified Claude
-Code row offers **复制命令**. Copy it while the row is visible, exit Claude,
+Tap a row for the startup order without switching conversations or losing a draft.
+Run `deskhelm` first, then start Codex or Claude Code in a terminal with shell
+integration. To continue a verified Claude conversation, expand **如何继续原对话？**
+and tap **复制命令**. Copy it while the row is visible, exit Claude,
 then run the command in the same project on the workstation. The new
 interactive row continues that Claude conversation.
 [Claude Code handoff](../README.md#continue-a-claude-code-session)
