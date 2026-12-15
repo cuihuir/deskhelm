@@ -394,6 +394,7 @@ def _questions(value: object) -> list[dict[str, Any]]:
             "title": _text(question.get("title"))[:MAX_DETAIL_CHARS],
             "options": options,
             "other": question.get("other") is True or not options,
+            **({"multi": True} if question.get("multi") is True else {}),
             "secret": question.get("secret") is True,
         })
     return questions

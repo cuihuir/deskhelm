@@ -12,7 +12,7 @@ recent activity and a reconnecting page still sees pending approvals.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from http.server import BaseHTTPRequestHandler
 import re
 from pathlib import Path
@@ -38,6 +38,7 @@ from deskhelm_host.attachments import MAX_FILE_BYTES, AttachmentError, stage_att
 from deskhelm_protocol import SessionKey
 from deskhelm_protocol.model import MAX_IDENTITY_CHARS, MAX_LABEL_CHARS, MAX_TEXT_CHARS, answers_field
 
+from .directories import Directory
 from .http import COMMAND_ID, WebHttp
 from .launch import NativeLaunch
 
@@ -106,6 +107,9 @@ class WebSurface(WebHttp):
         self.client.start()
         self.start_http()
         self._launch.start()
+
+    def replace_launch_roots(self, grants: Mapping[str, Directory]) -> None:
+        self._launch.replace_roots(grants)
 
     def close(self) -> None:
         self.close_http()

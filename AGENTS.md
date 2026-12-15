@@ -378,7 +378,7 @@ Hardware transport decisions remain open.
   effort change only to an idle session, through the `/config` model row and
   `/effort`, which Claude also saves for new sessions; surfaces say so from
   the catalog's `settings_scope`. `CLAUDE_CODE_EFFORT_LEVEL` removes the
-  effort control. Keep slash commands, interactive questions and attachments
+  effort control. Keep slash commands and attachments
   in the native terminal for this route. [ADR 0058](docs/decisions/0058-claude-operator-settings-and-interrupt.md)
   Offer one-time decisions only for a matching native `PermissionRequest`
   from the current main turn. Claude arbitrates with the terminal. Close the
@@ -387,6 +387,14 @@ Hardware transport decisions remain open.
   Keep the card open while the terminal dialog waits, up to 30 minutes: one
   exchange lasts at most 20 seconds and the mod asks again; a request it
   stops asking about for 10 seconds is cancelled. [ADR 0060](docs/decisions/0060-claude-open-approvals-and-visible-thinking.md)
+- On both Claude routes, a supported `AskUserQuestion` group is one blocking
+  operator input. Preserve the question text and order, include `multi` only
+  for a multiple-choice question, and require one complete answer by id.
+  Match the foreground permission hook to a unique main-loop tool call and
+  respect a native answer or cancellation. In stream-json use the original
+  `can_use_tool` request id. Return the original input plus `answers` keyed
+  by exact question text in `updatedInput`. Never submit a follow-up prompt
+  or turn a question into an approval. [ADR 0063](docs/decisions/0063-claude-operator-questions.md)
 - Respect the native UUID writer reservation when a shell-routed launch
   explicitly selects an existing session. Before remote prompts and approval
   decisions, a verified second live Claude writer for that UUID fences the
@@ -394,9 +402,9 @@ Hardware transport decisions remain open.
   to recover. Opening a saved UUID is a new process with its own live view.
 - The Claude stream-json route runs `-p` with `--permission-prompt-tool stdio`
   so permission requests arrive as `can_use_tool`. Claude Code 2.1.312
-  silently denies those requests when the option is absent. The driver
-  declines `AskUserQuestion` at once because
-  the session takes no input. Claude Code 2.1.312 sends `system/init` only
+  silently denies those requests when the option is absent. Decline an
+  unsupported question group so the vendor can continue. Claude Code
+  2.1.312 sends `system/init` only
   with the first prompt, so the driver sends the SDK `initialize` request at
   start. New sessions can become ready from that response, whose account
   fields stay private. For `deskhelm agent claude resume <UUID>`, require
@@ -648,16 +656,22 @@ Run these from the Agent project directory; every Bridge command takes
   session in its original project. Stop that host before running
   `claude --resume <UUID>` there. Check startup, writer exclusion and
   fallback with `uv run --locked python -m unittest tests.test_claude_resume`.
-- `deskhelm serve [--launch-root work="$HOME/project"]`: start or reuse the
-  Bridge and run loopback Web, LAN and the configured public relay in one
-  terminal. Grants apply to every enabled listener. `--no-relay` skips the
+- `deskhelm serve`: start or reattach to one connection service per Bridge.
+  Authenticate both sides of the Linux control socket by UID. Only the newest
+  terminal controls the menu. Closing or detaching with `0` keeps connections
+  running, clears unused codes and discards pending confirmations. `q` stops
+  only this service. Menu `7` manages opt-in persistent roots. Recheck saved
+  identities, invalidate stale launch catalogs on changes and keep outstanding
+  receipts readable. Explicit launch flags override saved grants for one run.
+  Grants apply to every enabled listener. `--no-relay` skips the
   saved launcher entirely. Keep authentication, TLS identities and receipts
   separate. List one action per line in a single column. Use at most two
   digits for connection and pairing actions. Keep `q` for exit. Select
   devices from a snapshot and confirm before revocation. Overlay expired
   pairing codes in place and wait for an explicit refresh. `serve` and
   `pair` remember a LAN choice per Bridge and only
-  reuse it while offered by the current routes. Run `tests.test_serve`.
+  reuse it while offered by the current routes. Run `tests.test_serve`,
+  `tests.test_serve_reopen` and `tests.test_native_launch` (ADR 0062).
 - `deskhelm web [--port 8766] [--allow-remote]`: serve the page. Open the
   printed `http://127.0.0.1:8766/?token=…` link once per browser.
 - `deskhelm settings [--socket PATH]`: save the next Web port for this

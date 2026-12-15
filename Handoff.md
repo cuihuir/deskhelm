@@ -1,12 +1,27 @@
 # Handoff
 
-Date: 2026-12-14
+Date: 2026-12-15
 
 Project: DeskHelm
 
 Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
+
+DeskHelm 0.8.0 updates Linux and Android (version code 6). The connection
+service now supports reopening `deskhelm serve`, saved working directories
+and reuse of an available LAN address. Android and Web handle Claude Code
+`AskUserQuestion` groups with single choice, multiple choice and written
+answers. See [ADR 0062](docs/decisions/0062-reattachable-serve.md) and
+[ADR 0063](docs/decisions/0063-claude-operator-questions.md).
+
+All 555 tests, 133 Chrome checks and Android pairing checks passed during
+development. With Claude Code 2.1.312 and a local scripted Messages endpoint,
+the Android 15 emulator answered the native dialog and Chrome answered
+stream-json. Each produced one tool result. The native dialog accepted an
+answer after 23 seconds on the same ticket. Reopening and stopping the menu
+preserved running agents. Existing Claude processes require a fresh managed
+launch to enable question cards. Release verification is in progress.
 
 [DeskHelm v0.7.0](https://github.com/cuihuir/deskhelm/releases/tag/v0.7.0)
 is published as Latest at `10ccefd`. The versioned and Latest downloads of
@@ -735,7 +750,6 @@ produced. Final no-hardware regression: 407 tests passed.
   Extra workstations require explicit key and port allocations.
 - Codex `requestUserInput` questions (used in Plan mode) and secret
   questions were not seen live; only fixtures and unit tests cover them.
-  Claude Code's `AskUserQuestion` is still declined, so Claude never asks.
 - Not verified live: Grok approvals (the user's Grok config is
   `always-approve`, and a `GROK_CONFIG` overlay did not change it), so
   whether Grok reports a rejected tool as `failed` is unconfirmed; the Codex

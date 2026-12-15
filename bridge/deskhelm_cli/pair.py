@@ -54,7 +54,8 @@ def _lan_addresses() -> dict[str, str]:
     return {}
 
 
-def _choose_host(path: Path) -> tuple[str | None, bool]:
+def _choose_host(socket_path: Path) -> tuple[str | None, bool]:
+    path = web_port_path(socket_path).with_name("lan-host")
     addresses = _lan_addresses()
     if not addresses:
         raise ValueError("could not find a LAN address; pass --host with the computer's Wi-Fi or Ethernet IPv4")
@@ -81,14 +82,14 @@ def _choose_host(path: Path) -> tuple[str | None, bool]:
 
 
 def start_lan(socket_path: Path, host: str | None, port: int, projects: list[str],
-              roots: list[str]) -> LanSurface | None:
+              roots: list[str], *, remember: bool = False) -> LanSurface | None:
     preference = web_port_path(socket_path).with_name("lan-host")
     if host is None:
-        host, remember = _choose_host(preference)
+        host, remember = _choose_host(socket_path)
         if host is None:
             return None
     else:
-        host, remember = normalize_lan_host(host), False
+        host = normalize_lan_host(host)
     web = LanSurface(socket_path, host=host, port=port, launch_projects=projects, launch_roots=roots)
     web.start()
     if remember:
@@ -179,12 +180,15 @@ def _qr_rows(uri: str, *, compact: bool = True) -> list[str]:
 
 
 def _display(uri: str, host: str, port: int, status: str = "", *, controls: str = PAIR_CONTROLS,
-             overlay: str = "") -> None:
+             overlay: str = "", screen: tuple[os.terminal_size, bool] | None = None) -> None:
     # Kitty draws octants itself. Retain half blocks for terminals whose
     # fonts may lack these Unicode 16 characters.
-    compact = os.environ.get("TERM") == "xterm-kitty" or bool(os.environ.get("KITTY_WINDOW_ID"))
+    if screen is None:
+        size = shutil.get_terminal_size()
+        compact = os.environ.get("TERM") == "xterm-kitty" or bool(os.environ.get("KITTY_WINDOW_ID"))
+    else:
+        size, compact = screen
     rows = _qr_rows(uri, compact=compact)
-    size = shutil.get_terminal_size()
     print("\033[2J\033[H", end="")
     label = f"  ·  {status}" if status else ""
     hint = "按回车刷新" if overlay else f"{PAIR_CODE_LIFETIME_SECONDS} 秒内扫码"
@@ -222,7 +226,9 @@ def _pairing_screen() -> Iterator[None]:
 class PairingView:
     """Redraw a spent or expired offer once, without issuing a replacement."""
 
-    def __init__(self, web: LanSurface, label: str, controls: str = PAIR_CONTROLS) -> None:
+    def __init__(self, web: LanSurface, label: str, controls: str = PAIR_CONTROLS,
+                 *, screen: tuple[os.terminal_size, bool] | None = None) -> None:
+        self.screen = screen
         self.web = web
         self.label = label
         self.controls = controls
@@ -232,7 +238,8 @@ class PairingView:
 
     def _draw(self) -> None:
         try:
-            _display(self.uri, *self.web.pairing_address, self.label, controls=self.controls, overlay=self.overlay)
+            _display(self.uri, *self.web.pairing_address, self.label, controls=self.controls,
+                     overlay=self.overlay, screen=self.screen)
         except (OSError, RuntimeError, ValueError):
             print("\033[2J\033[H" + (self.overlay or "二维码不可用，请选择配对链接。"))
             print(self.controls)

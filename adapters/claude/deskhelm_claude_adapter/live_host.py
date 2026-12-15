@@ -32,6 +32,7 @@ from .command import NativeSessionUnavailable, native_session_lease
 from .discovery import WriterConflict
 from .driver import MAX_TEXT_CHARS as MAX_OUTPUT_CHARS, MAX_TITLE_CHARS, _clip, _label
 from .live_transport import LiveTransport, live_marker_address, process_start_time
+from .questions import QUESTION_TOOL, answer_map, questions
 
 _HEARTBEAT_SECONDS = 12
 _POLL_WAIT_SECONDS = 4
@@ -49,7 +50,7 @@ _MAX_RUNNING_TOOLS = 64
 _MAX_STARTUP_FACTS = 32
 _MAX_CATALOG_MODELS = 40
 _NATIVE_COMMAND = re.compile(r"^[\s\ufeff]*/")
-_CONTROLS = frozenset({"model", "effort", "interrupt", "steer"})
+_CONTROLS = frozenset({"model", "effort", "interrupt", "steer", "questions"})
 # The levels Claude Code 2.1.312 takes from /effort; `auto` returns to the model's own.
 _EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _CLAUDE_MODEL = re.compile(r"claude-([a-z]+)-(\d+)-(\d+)")
@@ -90,6 +91,7 @@ class _Permission:
     request: OpenRequest
     deadline: float
     decision: str | None = None
+    answers: dict[str, str] | None = None
     result: Future[EffectOutcome] | None = None
     ack_deadline: float = 0
     offered: bool = False
@@ -103,7 +105,8 @@ def _capabilities(approvals: bool = False, controls: frozenset[str] = frozenset(
     return CapabilityMatrix(
         version=1, steer="steer" in controls, interrupt="interrupt" in controls,
         approvals=ApprovalSupport.ANSWERABLE if approvals else ApprovalSupport.NONE,
-        approval_overflow=ApprovalOverflow.NATIVE_UI, user_input=InputSupport.NATIVE_UI, resume=False,
+        approval_overflow=ApprovalOverflow.NATIVE_UI, resume=False,
+        user_input=InputSupport.ANSWERABLE if "questions" in controls else InputSupport.NATIVE_UI,
         configure=configure, catalog=frozenset({"models"}) if configure else frozenset(),
     )
 
@@ -172,7 +175,7 @@ class LiveClaude:
         self, project: Path, bridge: Path, version: str, pid: int, start_time: int,
         executable: str | None = None,
     ) -> None:
-        self.runtime = RuntimeIdentity("deskhelm-claude-live", "0.7.0", "claude-code", version[:128] or "claude-code")
+        self.runtime = RuntimeIdentity("deskhelm-claude-live", "0.8.0", "claude-code", version[:128] or "claude-code")
         self.capabilities = _capabilities()
         self._project = project.resolve()
         self._pid = pid
@@ -353,7 +356,7 @@ class LiveClaude:
         with self._changed:
             if session != self._key or self._writer_conflict.detected:
                 return EffectOutcome.UNDELIVERED
-            if kind not in {EffectKind.SUBMIT, EffectKind.RESPOND, EffectKind.CONFIGURE, EffectKind.INTERRUPT}:
+            if kind not in {EffectKind.SUBMIT, EffectKind.RESPOND, EffectKind.ANSWER, EffectKind.CONFIGURE, EffectKind.INTERRUPT}:
                 return EffectOutcome.UNSUPPORTED
             conflict, native_id = self._writer_conflict, self._native_id
         # Inventory has a bounded subprocess lookup. Keep native events and
@@ -365,7 +368,7 @@ class LiveClaude:
                 return EffectOutcome.UNDELIVERED
             if detected:
                 self._message("system", "Another Claude process has this session open. DeskHelm paused prompts, "
-                              "settings, interrupts and approval decisions. Close the duplicate and restart this "
+                              "answers, settings, interrupts and approval decisions. Close the duplicate and restart this "
                               "managed Claude terminal to restore DeskHelm control.")
                 if self._submit is not None and not self._submit.offered:
                     _settle(self._submit.result, "undelivered")
@@ -420,7 +423,16 @@ class LiveClaude:
             permit = self._permissions.get(payload["provider_ref"])
             if permit is None or permit.result is not None or now >= permit.deadline:
                 return EffectOutcome.UNDELIVERED
-            permit.decision = payload["decision"]
+            if permit.request.kind is RequestKind.INPUT:
+                if kind is not EffectKind.ANSWER:
+                    return EffectOutcome.UNDELIVERED
+                permit.answers = answer_map(permit.request.questions, payload["answers"])
+                if permit.answers is None:
+                    return EffectOutcome.UNDELIVERED
+            elif kind is EffectKind.RESPOND:
+                permit.decision = payload["decision"]
+            else:
+                return EffectOutcome.UNDELIVERED
             permit.result = Future()
             self._changed.notify_all()
             return permit.result
@@ -713,6 +725,11 @@ class LiveClaude:
                 return {}
         elif permit.asking or permit.offered:
             return {}
+        elif permit.request.kind is RequestKind.INPUT:
+            if message.get("tool") != QUESTION_TOOL or questions(message.get("questions")) != permit.request.questions:
+                return {}
+        elif message.get("tool") == QUESTION_TOOL:
+            return {}
         permit.asking = True
         exchange_end = time.monotonic() + _PERMISSION_EXCHANGE_SECONDS
         try:
@@ -724,7 +741,7 @@ class LiveClaude:
                 if disconnected or now >= permit.deadline:
                     self._end_permission(provider_ref, "cancelled" if disconnected else "expired")
                     break
-                if permit.decision is not None:
+                if permit.result is not None:
                     if self._writer_conflict.detected:
                         break
                     if not self._foreground():
@@ -732,6 +749,8 @@ class LiveClaude:
                         break
                     permit.offered = True
                     permit.ack_deadline = now + _ACK_SECONDS
+                    if permit.answers is not None:
+                        return {"answers": permit.answers}
                     return {"decision": permit.decision}
                 if now >= exchange_end:
                     # The dialog still waits; the mod asks again and the card stays open.
@@ -744,25 +763,32 @@ class LiveClaude:
 
     def _new_permission(self, provider_ref: str, message: dict[str, Any]) -> _Permission | None:
         tool = _label(message.get("tool"))
-        if (self._turn is None or tool == "AskUserQuestion" or tool == "tool"
-                or self.capabilities.approvals is not ApprovalSupport.ANSWERABLE
-                or self._writer_conflict.detected
+        if (self._turn is None or tool == "tool" or self._writer_conflict.detected
                 or provider_ref in self._seen_permissions or len(self._permissions) >= _MAX_APPROVALS
                 or len(self._seen_permissions) >= _MAX_PER_TURN_APPROVALS):
             return None
-        detail = message.get("detail")
-        if not isinstance(detail, str) or not detail or len(detail) > MAX_DETAIL_CHARS:
-            return None
-        detail = _text(detail, MAX_DETAIL_CHARS)
         expires = int((time.time() + _APPROVAL_SECONDS) * 1000)
-        request = OpenRequest(provider_ref, RequestKind.APPROVAL, f"Allow {tool}?", expires, True, detail)
+        if tool == QUESTION_TOOL:
+            items = questions(message.get("questions"))
+            if not items or self.capabilities.user_input is not InputSupport.ANSWERABLE:
+                return None
+            request = OpenRequest(provider_ref, RequestKind.INPUT, "Claude 在提问", expires, True, questions=items)
+            content = {"questions": list(items)}
+        else:
+            detail = message.get("detail")
+            if (self.capabilities.approvals is not ApprovalSupport.ANSWERABLE
+                    or not isinstance(detail, str) or not detail or len(detail) > MAX_DETAIL_CHARS):
+                return None
+            detail = _text(detail, MAX_DETAIL_CHARS)
+            request = OpenRequest(provider_ref, RequestKind.APPROVAL, f"Allow {tool}?", expires, True, detail)
+            content = {"detail": detail}
         permit = _Permission(request, time.monotonic() + _APPROVAL_SECONDS)
         self._seen_permissions.add(provider_ref)
         self._permissions[provider_ref] = permit
         self._emit(FactKind.REQUEST_OPENED, {
             "provider_ref": provider_ref, "kind": request.kind.value, "summary": request.summary,
             "expires_at": expires, "answerable": True,
-        }, {"detail": detail})
+        }, content)
         return permit
 
     def _permission_result(self, message: dict[str, Any]) -> None:

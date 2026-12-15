@@ -322,6 +322,7 @@ def questions_field(value: Any) -> tuple[dict[str, Any], ...]:
             "title": text_field(item.get("title"), "question title", MAX_QUESTION_CHARS),
             "options": options,
             "other": other,
+            **({"multi": True} if bool_field(item.get("multi", False), "multi") else {}),
             "secret": bool_field(item.get("secret", False), "secret"),
         })
     return tuple(questions)

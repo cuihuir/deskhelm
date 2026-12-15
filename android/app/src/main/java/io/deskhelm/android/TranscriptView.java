@@ -24,6 +24,8 @@ import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -61,6 +63,7 @@ final class TranscriptView {
 
     static final class AnswerDraft {
         int choice;
+        final Set<Integer> checked = new HashSet<>();
         String text = "";
 
         AnswerDraft(int choice) {
@@ -649,18 +652,20 @@ final class TranscriptView {
         final EditText text;
         final AnswerDraft draft;
         final JSONArray options;
+        final boolean multi;
         final String id;
 
         QuestionField(JSONObject question, String key, String approvalId, Runnable sync) {
             root = ui.column();
             id = string(question, "id");
             options = array(question, "options");
+            multi = question.optBoolean("multi") && options.length() > 0;
             boolean other = question.optBoolean("other") || options.length() == 0;
             draft = actions.draft(key, approvalId + "\u001f" + id, options.length() == 0 ? -1 : 0);
             if (draft.choice >= options.length() || (draft.choice < 0 && !other)) {
                 draft.choice = options.length() > 0 ? 0 : -1;
             }
-            String title = questionTitle(question);
+            String title = questionTitle(question) + (multi ? "（可多选）" : "");
             ui.add(root, ui.heading(title, 15), 0);
 
             if (other) {
@@ -671,7 +676,7 @@ final class TranscriptView {
                 text.setMinHeight(ui.dp(48));
                 text.setContentDescription(title + "，输入回答");
                 text.setText(draft.text);
-                text.setVisibility(draft.choice < 0 ? View.VISIBLE : View.GONE);
+                text.setVisibility(selected(-1) ? View.VISIBLE : View.GONE);
                 MainActivity.watch(text, () -> {
                     draft.text = text.getText().toString();
                     sync.run();
@@ -679,7 +684,13 @@ final class TranscriptView {
             } else {
                 text = null;
             }
-            if (options.length() > 0) {
+            if (multi) {
+                for (int index = 0; index < options.length(); index++) {
+                    JSONObject option = options.optJSONObject(index);
+                    addCheck(index, joinLines(string(option, "label"), string(option, "description")), sync);
+                }
+                if (other) addCheck(-1, "其他回答", sync);
+            } else if (options.length() > 0) {
                 RadioGroup group = new RadioGroup(ui.context);
                 List<Integer> ids = new ArrayList<>();
                 for (int index = 0; index < options.length(); index++) {
@@ -700,8 +711,24 @@ final class TranscriptView {
             if (text != null) ui.add(root, text, 4);
         }
 
-        private int addOption(RadioGroup group, String title) {
-            RadioButton button = new RadioButton(ui.context);
+        private boolean selected(int index) {
+            return multi ? draft.checked.contains(index) : draft.choice == index;
+        }
+
+        private void addCheck(int index, String title, Runnable sync) {
+            CheckBox button = new CheckBox(ui.context);
+            styleOption(button, title);
+            button.setChecked(selected(index));
+            button.setOnCheckedChangeListener((view, checked) -> {
+                if (checked) draft.checked.add(index);
+                else draft.checked.remove(index);
+                if (index < 0 && text != null) text.setVisibility(checked ? View.VISIBLE : View.GONE);
+                sync.run();
+            });
+            ui.add(root, button, 2);
+        }
+
+        private void styleOption(CompoundButton button, String title) {
             button.setId(View.generateViewId());
             button.setSaveEnabled(false);
             button.setMinHeight(ui.dp(48));
@@ -709,13 +736,26 @@ final class TranscriptView {
             button.setTextColor(ui.text);
             button.setText(title);
             button.setButtonTintList(ColorStateList.valueOf(ui.accent));
+        }
+
+        private int addOption(RadioGroup group, String title) {
+            RadioButton button = new RadioButton(ui.context);
+            styleOption(button, title);
             group.addView(button, new RadioGroup.LayoutParams(MATCH, WRAP));
             return button.getId();
         }
 
-        String answer() {
-            return draft.choice < 0 ? draft.text.trim()
-                    : string(options.optJSONObject(draft.choice), "label");
+        JSONArray answers() {
+            List<String> values = new ArrayList<>();
+            for (int index = 0; index < options.length(); index++) {
+                if (selected(index)) values.add(string(options.optJSONObject(index), "label"));
+            }
+            if (selected(-1) && text != null) values.add(draft.text.trim());
+            if (values.isEmpty() || new HashSet<>(values).size() != values.size()) return null;
+            for (String value : values) {
+                if (!MainActivity.hasText(value) || value.codePointCount(0, value.length()) > MAX_ANSWER_CHARS) return null;
+            }
+            return new JSONArray(values);
         }
     }
 
@@ -723,11 +763,9 @@ final class TranscriptView {
         if (fields.isEmpty()) return null;
         JSONObject answers = new JSONObject();
         for (QuestionField field : fields) {
-            String answer = field.answer();
-            if (!MainActivity.hasText(answer) || answer.codePointCount(0, answer.length()) > MAX_ANSWER_CHARS) {
-                return null;
-            }
-            put(answers, field.id, new JSONArray().put(answer));
+            JSONArray selected = field.answers();
+            if (selected == null) return null;
+            put(answers, field.id, selected);
         }
         return answers;
     }

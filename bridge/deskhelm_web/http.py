@@ -36,8 +36,8 @@ WEB_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 COMMAND_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{16,256}")
 _UNAUTHORIZED_BODY = (
-    "请打开 deskhelm web 启动时打印的链接。\n"
-    "Open the link that deskhelm web printed when it started.\n"
+    "请打开 deskhelm serve 总览中的 Web 登录链接，或使用独立运行的 deskhelm web 显示的链接。\n"
+    "Open the Web sign-in link from deskhelm serve or standalone deskhelm web.\n"
 ).encode("utf-8")
 _CSP = (
     "default-src 'self'; style-src 'self'; script-src 'self'; "

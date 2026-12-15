@@ -8,7 +8,7 @@ opens; the Bridge enforces that matrix and imports no adapter code.
 | Directory | Runtime | Transport |
 |---|---|---|
 | [`codex/`](codex/) | Codex CLI | `codex app-server` over a local Unix WebSocket, with the managed TUI behind a proxy |
-| [`claude/`](claude/) | Claude Code | `claude -p` stream-json on stdio, with `--permission-prompt-tool stdio` |
+| [`claude/`](claude/) | Claude Code | Per-terminal mod on Linux, or `claude -p` stream-json with `--permission-prompt-tool stdio` |
 | [`acp/`](acp/) | ACP agents | ACP JSON-RPC on stdio; Grok is the first flavor |
 
 Vendor formats stay inside the adapter. Tool labels are fixed kinds, and
@@ -26,10 +26,12 @@ a failed tool declined when they refused its permission request. An approval
 request carries what it would allow, such as the command line or paths, as
 its operator-only detail. Claude needs
 `--permission-prompt-tool stdio`; without it, Claude Code 2.1.312 denies a
-tool that needs permission without asking. Its driver declines
-`AskUserQuestion` at once because the session takes no input, and it sends
-the SDK `initialize` request at start, because Claude sends `system/init`
-only with the first prompt; the session is ready when Claude answers. Grok
+tool that needs permission without asking. The stream-json driver sends
+the SDK `initialize` request at start because Claude sends `system/init`
+only with the first prompt. Both Claude routes map `AskUserQuestion` to
+a blocking input card. A complete answer goes back through the matching
+permission hook or control request with the original tool input and a map
+from exact question text to answers ([ADR 0063](../docs/decisions/0063-claude-operator-questions.md)). Grok
 approvals use only the `allow_once` or `reject_once` option; without one, the
 decision is undelivered and the request stays pending.
 

@@ -62,9 +62,9 @@ multi-question and secret input in the vendor's own interface.
 
 - A Codex question is answered from the page, or shows how it was answered
   in the TUI, and the page and the dashboard say the same.
-- Secret questions stay in the TUI. Claude Code's `AskUserQuestion` is still
-  declined at once, because its session takes no input, and Grok asks none.
-  Voice still answers only approvals (D3).
+- Secret questions stay in the TUI. [ADR 0063](0063-claude-operator-questions.md)
+  extends the input request to Claude Code's `AskUserQuestion` and multiple
+  choice. Voice still answers only approvals (D3).
 - Checked live with Codex CLI 0.166.0 on 2026-11-04: an answer from the page
   reached Codex, and the TUI took the question off its queue and showed the
   answer as its own (`↪ Re: …`); an answer chosen in the TUI (`shift+←`,

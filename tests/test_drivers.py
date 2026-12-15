@@ -333,11 +333,70 @@ class ClaudeDriverTests(_DriverCase):
             {"subtype": "success", "request_id": "req-9", "response": {"behavior": "allow", "updatedInput": tool_input}},
         )
 
-    def test_question_tool_is_declined_without_an_approval(self) -> None:
-        self.feed(self.control_request("req-q", tool="AskUserQuestion"))
-        frame = self.vendor.written.get(timeout=2)
+    def question_request(self, *questions: dict) -> dict:
+        frame = self.control_request("req-q", tool="AskUserQuestion")
+        frame["request"]["input"] = {"questions": list(questions), "metadata": {"source": "private-marker"}}
+        return frame
 
-        self.assertEqual((frame["response"]["request_id"], frame["response"]["response"]["behavior"]), ("req-q", "deny"))
+    def test_questions_survive_reconnect_and_answer_the_original_control_once(self) -> None:
+        self.driver.perform(EffectKind.SUBMIT, {"command_id": "turn", "text": "choose"})
+        _written(self.vendor)
+        request = self.question_request(
+            {"question": " 主题？ ", "header": "主题", "options": [{"label": "亮"}, {"label": "暗"}]},
+            {"question": "Formats?", "multiSelect": True, "options": [{"label": "PNG"}, {"label": "SVG"}]},
+        )
+        self.feed(request, request)
+        self.facts.wait_for(FactKind.REQUEST_OPENED)
+        (pending,) = self.driver.state().open_requests
+        (opened,) = self.facts.of(FactKind.REQUEST_OPENED)
+        self.assertEqual(opened[0]["kind"], "input")
+        self.assertNotIn("主题", repr(opened[0]))
+        self.assertNotIn("private-marker", repr(opened))
+        self.assertEqual(opened[1]["questions"], list(pending.questions))
+        self.assertTrue(pending.blocking and pending.questions[1]["multi"])
+        target = {"provider_ref": "req-q"}
+        self.assertIs(self.driver.perform(EffectKind.RESPOND, {**target, "decision": "approve"}),
+                      EffectOutcome.UNDELIVERED)
+        for invalid in ({"0": ["亮"], "1": ["PNG", "PNG"]}, {"0": ["亮"], "1": ["X", "Y"]},
+                        {"0": ["亮", "暗"], "1": ["SVG"]}, {"1": ["SVG"]}):
+            self.assertIs(self.driver.perform(EffectKind.ANSWER, {**target, "answers": invalid}),
+                          EffectOutcome.UNDELIVERED)
+        self.assertEqual(_written(self.vendor), [])
+        payload = {**target, "answers": {"1": ["PNG", "SVG"], "0": ["自定义"]}}
+        self.assertIs(self.driver.perform(EffectKind.ANSWER, payload), EffectOutcome.ACCEPTED)
+        self.assertIs(self.driver.perform(EffectKind.ANSWER, payload), EffectOutcome.UNDELIVERED)
+        updated = {**request["request"]["input"], "answers": {" 主题？ ": "自定义", "Formats?": "PNG, SVG"}}
+        self.assertEqual(_written(self.vendor), [{"type": "control_response", "response": {
+            "subtype": "success", "request_id": "req-q", "response": {"behavior": "allow", "updatedInput": updated},
+        }}])
+        self.assertEqual(self.driver.state().open_requests, ())
+
+    def test_cancelled_question_cannot_be_answered_or_reopened_on_reconnect(self) -> None:
+        self.driver.perform(EffectKind.SUBMIT, {"command_id": "turn", "text": "choose"})
+        _written(self.vendor)
+        self.feed(self.question_request({"question": "Color?", "options": [{"label": "A"}, {"label": "B"}]}),
+                  {"type": "control_cancel_request", "request_id": "req-q"})
+        self.facts.wait_for(FactKind.REQUEST_RESOLVED)
+        self.assertEqual(self.facts.of(FactKind.REQUEST_RESOLVED)[0][0]["by"], "cancelled")
+        self.assertEqual(self.driver.state().open_requests, ())
+        payload = {"provider_ref": "req-q", "answers": {"0": ["A"]}}
+        self.assertIs(self.driver.perform(EffectKind.ANSWER, payload), EffectOutcome.UNDELIVERED)
+        self.assertEqual(_written(self.vendor), [])
+
+    def test_malformed_secret_ambiguous_and_nested_questions_never_open_an_approval(self) -> None:
+        self.driver.perform(EffectKind.SUBMIT, {"command_id": "turn", "text": "choose"})
+        _written(self.vendor)
+        q = {"question": "Color?", "options": [{"label": "A"}, {"label": "B"}]}
+        nested = self.question_request(q)
+        nested["request"]["agent_id"] = "nested"
+        for request in (
+            self.question_request(), self.question_request(q, q), self.question_request({**q, "secret": True}),
+            self.question_request({**q, "multiSelect": "true"}), self.question_request({**q, "options": [None]}),
+            self.question_request({**q, "options": [{"label": "A"}] * 2}), nested,
+        ):
+            self.feed(request)
+            frame = self.vendor.written.get(timeout=2)
+            self.assertEqual(frame["response"]["response"]["behavior"], "deny")
         self.assertEqual(self.facts.of(FactKind.REQUEST_OPENED), [])
         self.assertEqual(self.driver.state().open_requests, ())
 

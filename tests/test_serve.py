@@ -21,7 +21,7 @@ from unittest.mock import Mock, PropertyMock, patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from deskhelm_cli.link import relay_launcher, saved_relay
-from deskhelm_cli.pair import PAIR_CONTROLS, _OCTANTS, _display, _lan_addresses, _qr_rows, menu, start_lan
+from deskhelm_cli.pair import PAIR_CONTROLS, _OCTANTS, _choose_host, _display, _lan_addresses, _qr_rows, menu, start_lan
 from deskhelm_cli.serve import _Console, _PAIR_CONTROLS
 from deskhelm_core.server import BridgeServer
 from deskhelm_web.lan import LanSurface, PAIR_CODE_LIFETIME_SECONDS
@@ -88,12 +88,15 @@ class ServeTests(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             with patch("builtins.input", side_effect=AssertionError):
                 start_lan(self.socket, None, 8767, [], [])
+                self.assertEqual(_choose_host(self.socket), ("192.168.1.2", False))
             self.assertEqual(lan.call_args.kwargs["host"], "192.168.1.2")
             table.return_value = json.dumps(routes[:1])
             with patch("builtins.input", return_value="0"):
                 self.assertIsNone(start_lan(self.socket, None, 8767, [], []))
             with patch("builtins.input", return_value="1"):
-                start_lan(self.socket, None, 8767, [], [])
+                # serve selects the address in the terminal before starting the listener owner.
+                host, remember = _choose_host(self.socket)
+                start_lan(self.socket, host, 8767, [], [], remember=remember)
             self.assertEqual(path.read_text().strip(), "10.0.0.1")
             self.assertFalse(web_port_path(self.root / "other.sock").with_name("lan-host").exists())
 
@@ -152,6 +155,12 @@ class ServeTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual([item["label"] for item in page["projects"]], ["子目录"])
             self.assertEqual(len(epochs), 3)
+            console._apply_roots({})
+            for listener in listeners:
+                updated = listener._launch.catalog()
+                self.assertNotIn(updated["epoch"], epochs)
+                self.assertFalse(updated["projects"])
+                self.assertTrue(listener.serving)
             console._command("2")
             lan_code = parse_qs(urlsplit(console.qr.uri).query)["code"][0]
             console._command("3")

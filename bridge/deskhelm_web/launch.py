@@ -18,7 +18,7 @@ import uuid
 
 from deskhelm_protocol import SessionKey
 
-from .directories import LaunchDirectories
+from .directories import Directory, LaunchDirectories
 from .http import COMMAND_ID
 
 _VENDORS = {"codex": "Codex", "claude": "Claude Code", "grok": "Grok"}
@@ -36,6 +36,7 @@ class _Receipt:
     agent_id: str
     launch_id: str
     deadline: float
+    epoch: str
     status: str = "pending"
     code: str = "waiting_for_session"
     session: SessionKey | None = None
@@ -77,9 +78,19 @@ class NativeLaunch:
         )
 
     def start(self) -> None:
-        if self._projects:
+        if self._projects and self._worker is None:
             self._worker = Thread(target=self._reap, name="deskhelm-launch", daemon=True)
             self._worker.start()
+
+    def replace_roots(self, grants: Mapping[str, Directory]) -> None:
+        """Swap validated local grants without disconnecting operators or existing terminals."""
+        directories = LaunchDirectories((), ())
+        directories.grants.update(grants)
+        with self._lock:
+            self._directories = directories
+            self._projects = directories.grants
+            self._epoch = uuid.uuid4().hex
+            self.start()
 
     def close(self) -> None:
         if self._worker is not None:
@@ -100,16 +111,18 @@ class NativeLaunch:
                 del self._terminals[key]
 
     def catalog(self) -> dict[str, Any]:
+        with self._lock:
+            projects, epoch = self._projects, self._epoch
         vendors = [
             {"id": name, "label": label}
             for name, label in _VENDORS.items() if shutil.which(name, path=self._path)
-        ] if self._projects and shutil.which("kitty", path=self._path) else []
+        ] if projects and shutil.which("kitty", path=self._path) else []
         return {
             "enabled": bool(vendors),
-            "epoch": self._epoch,
+            "epoch": epoch,
             "projects": [
                 {"id": name, "label": name, **({"browse": True} if grant.browse else {})}
-                for name, grant in self._projects.items()
+                for name, grant in projects.items()
             ],
             "vendors": vendors,
         }
@@ -126,17 +139,22 @@ class NativeLaunch:
                 raise ValueError
         except ValueError:
             return 400, {"error": "invalid_launch_request"}
-        if fields["epoch"][0] != self._epoch:
+        with self._lock:
+            directories, epoch = self._directories, self._epoch
+        if fields["epoch"][0] != epoch:
             return 409, {"error": "launch_epoch_changed"}
         try:
-            items, more = self._directories.entries(name, int(page))
+            items, more = directories.entries(name, int(page))
         except KeyError:
             return 403, {"error": "launch_not_allowed"}
         except OverflowError:
             return 422, {"error": "launch_directory_limit"}
         except OSError:
             return 409, {"error": "launch_directory_changed"}
-        return 200, {**self.catalog(), "directory": name, "page": int(page), "projects": items, "more": more}
+        catalog = self.catalog()
+        if catalog["epoch"] != epoch:
+            return 409, {"error": "launch_epoch_changed"}
+        return 200, {**catalog, "directory": name, "page": int(page), "projects": items, "more": more}
 
     def submit(self, device_id: str, value: object, *, connected: bool) -> tuple[int, dict[str, Any]]:
         if (not isinstance(value, dict) or value.keys() != {"epoch", "command_id", "project_id", "agent_id"}
@@ -144,16 +162,16 @@ class NativeLaunch:
                 or not COMMAND_ID.fullmatch(value["command_id"])):
             return 400, {"error": "invalid_launch_request"}
         command_id, directory_id, agent_id = value["command_id"], value["project_id"], value["agent_id"]
-        if value["epoch"] != self._epoch:
-            return 409, {"error": "launch_epoch_changed"}
-        if not self._projects:
-            return 403, {"error": "launch_disabled"}
         with self._lock:
+            if value["epoch"] != self._epoch:
+                return 409, {"error": "launch_epoch_changed"}
+            if not self._projects:
+                return 403, {"error": "launch_disabled"}
             self._refresh_locked()
             key = device_id, command_id
             prior = self._receipts.get(key)
             if prior is not None:
-                if (prior.directory_id, prior.agent_id) != (directory_id, agent_id):
+                if prior.epoch != self._epoch or (prior.directory_id, prior.agent_id) != (directory_id, agent_id):
                     return 409, {"error": "launch_command_conflict"}
                 return prior.reply(command_id)
             directory = self._directories.get(directory_id)
@@ -172,7 +190,7 @@ class NativeLaunch:
             launch_id = f"mobile-{uuid.uuid4().hex}"
             project_id = directory_id if directory.parent is None else directory.path.name
             receipt = self._receipts[key] = _Receipt(
-                directory_id, project_id, agent_id, launch_id, time.monotonic() + _STARTUP_SECONDS,
+                directory_id, project_id, agent_id, launch_id, time.monotonic() + _STARTUP_SECONDS, self._epoch,
             )
             try:
                 argv = [
@@ -205,17 +223,19 @@ class NativeLaunch:
                 raise ValueError
         except ValueError:
             return 400, {"error": "invalid_launch_request"}
-        if epoch != self._epoch:
-            return 409, {"error": "launch_epoch_changed"}
         with self._lock:
             self._refresh_locked()
             receipt = self._receipts.get((device_id, command_id))
+            # A root change fences new submissions, but an already accepted
+            # launch can still be followed with its original receipt.
+            if epoch != (receipt.epoch if receipt is not None else self._epoch):
+                return 409, {"error": "launch_epoch_changed"}
             return receipt.reply(command_id) if receipt is not None else (404, {"error": "launch_not_found"})
 
     def observe(self, sessions: Mapping[SessionKey, dict[str, Any]]) -> None:
-        if not self._projects:
-            return
         with self._lock:
+            if not self._receipts:
+                return
             self._refresh_locked()
             for receipt in self._receipts.values():
                 if receipt.status != "pending":

@@ -6,7 +6,8 @@ ADR 0057 kept model configuration and interrupt in the native terminal. An
 operator away from the keyboard could follow a Claude Code turn but could not
 stop it or choose the model for the next one, while Codex sessions offered
 both on Android and Web. This decision replaces that part of ADR 0057. Slash
-commands, interactive questions and attachments stay in the terminal.
+commands and attachments stay in the terminal. [ADR 0063](0063-claude-operator-questions.md)
+later added support for answering Claude's questions.
 [Foreground Claude Code integration](0057-claude-native-terminal-bridge.md) ·
 [Session catalog and model selection](0037-session-catalog-and-model-selection.md)
 

@@ -6,6 +6,7 @@ Your agent runs in its native Linux terminal. Android and Web give you a second 
 <p align="center">
   <a href="#install-on-linux"><strong>Install on Linux</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk"><strong>Download Android</strong></a> &nbsp;·&nbsp;
+  <a href="#connect-your-phone-or-browser"><strong>Connect</strong></a> &nbsp;·&nbsp;
   <a href="#try-the-web-demo">Try the demo</a> &nbsp;·&nbsp;
   <a href="README.zh-CN.md">简体中文</a>
 </p>
@@ -32,6 +33,13 @@ curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.
 The installer sets up DeskHelm for your user in `~/.local/bin`. Install the signed
 **DeskHelm.apk** on Android 8.0 or later. Switching from a differently signed test APK
 requires fresh pairing codes. [Release downloads and checksums](https://github.com/cuihuir/deskhelm/releases/latest) · [Android installation guide](android/README.md#install-the-release)
+
+**Upgrading to 0.8.0?** Run the installer again and update the Android app.
+After your current work finishes, you can restart the workstation so the Bridge
+and Claude sessions load the new question support. Run `deskhelm serve`
+and refresh any open browser tabs. [Switching from the old menu](#find-a-missing-qr-code-or-resolve-a-busy-port)
+
+For a QR code or Web sign-in link, [open the connection menu](#connect-your-phone-or-browser) with `deskhelm serve`.
 
 ### Start Codex in any terminal on Linux
 
@@ -67,36 +75,70 @@ to continue the saved conversation. [Claude terminal integration](docs/decisions
 
 ## Connect your phone or browser
 
-- **On the same Wi-Fi**, run `deskhelm pair` in another terminal and scan its one-time QR code with the Android app. Keep the pairing terminal open.
-- **Away from home**, set up a self-hosted relay, then run `deskhelm relay` on the configured workstation and scan its QR code. This path requires Android 10 or later. [Relay setup](deploy/relay/README.md)
-- **In a browser**, run `deskhelm web` and open the sign-in link it prints. For a local terminal overview, run `deskhelm dashboard`.
+**Run the same command on Linux to start DeskHelm, find the menu again or get a new QR code.**
 
-Pair each computer separately. Switching computers in Android opens that machine's
-session list and restores its drafts. [Android operator guide](android/README.md#browse-sessions-and-switch-computers)
+```sh
+deskhelm serve
+```
+
+Use a separate terminal if your agent is running. On first launch, look for
+**连接管理** (connection menu). If asked, choose the computer's address on the
+phone's network by number. DeskHelm remembers it. Running the command again
+moves the menu to this terminal and keeps the same services and ports. No tmux setup is needed.
+
+| What you want to do | Enter a number, then press Enter |
+| --- | --- |
+| Open Web on this computer | `1` returns to the overview. Open the full sign-in link in the computer's browser. |
+| Pair Android on the same Wi-Fi | `2` shows the LAN QR code. Tap **扫描配对二维码** in the Android app. |
+| Pair Android away from home | `3` shows the public QR code. [Set up a relay](deploy/relay/README.md) first. Requires Android 10 or later. |
+| Start sessions from Android or Web | `7` lets you choose working directories on this computer. |
+| Leave the services running | `0` hides the overview or QR. You can also close the terminal window. |
+| Stop connection services | `q` stops Web, LAN and the relay connection. The Bridge and agents keep running. |
+
+**Web, LAN and a configured relay can run together.** Switching pages invalidates
+the previous unused QR code. Codes last two minutes. When you see **已过期** or
+**已失效**, press Enter or enter `6` for a fresh code. If scanning is difficult,
+enter `4` for the pairing link and tap **粘贴配对码** in the app. Enter `5` to manage
+paired devices. Keep sign-in links, QR codes and pairing links private.
+
+Pair each computer separately. A paired phone can reconnect at the same address and port.
+[Switch computers and recover drafts](android/README.md#browse-sessions-and-switch-computers)
 
 ### Start a session from Android or Web
 
-On a Linux desktop with Kitty and the desired Agent installed, start loopback
-Web, LAN pairing and your configured public relay in one terminal.
+1. Install Kitty and your agent on the Linux desktop. Run `deskhelm serve` and enter `7`. No directories are shared by default.
+2. For `~/project`, enter `1` to select it and `1` again to confirm. For another location, enter `2`, browse by number and confirm the selected directory. The first root appears as **work**.
+3. Choose **新建会话** in the Android header or Web sidebar. Browse from **work** to your project. On Android, tap **使用当前目录**. Select an agent and press **创建会话**. Send your first prompt once the session opens.
+
+**Confirmed grants take effect immediately and persist on this computer.**
+Authenticated users on every enabled connection, including a public relay,
+can browse these roots and their subdirectories and start agents there.
+Use `7` again to add more roots or select a saved root by number and confirm
+its removal. Existing sessions continue. [Launch scope and limits](docs/decisions/0061-operator-directory-browser.md)
+
+### Find a missing QR code or resolve a busy port
+
+- **Lost the window?** Run `deskhelm serve` in any terminal and enter `2` or `3`. The services stay up when you close the menu. Run the same command after rebooting.
+- **Upgrading from v0.7.0 or switching from standalone commands?** In the original terminals, enter `q` in the old `serve`, `pair`, `relay` or `link` menu, or press Ctrl+C in standalone `web`. Keep agent terminals open. Run `deskhelm serve` once the old listeners exit.
+- **Another program owns a port?** The overview identifies the affected connection. Other connections keep working. To change ports, stop the current services with `q`, then run `deskhelm serve --web-port 8876 --lan-port 8877`. Web defaults to `8766` and LAN to `8767`. Pair again if the LAN address or port changes.
+- **No LAN address?** Check that both devices share a network. At startup, add `--host 192.168.1.20`, replacing the example with the computer's Wi-Fi or Ethernet IPv4.
+
+<details>
+<summary>Local connections and one-time directory grants</summary>
+
+Add `--no-relay` to skip the public relay or `--no-lan --no-relay` for Web alone.
+Reopening the menu preserves the running configuration. Stop it with `q` before changing flags.
 
 ```sh
-deskhelm serve --launch-root work="$HOME/project"
+deskhelm serve --no-relay --launch-root work="$HOME/project"
 ```
 
-Exit any standalone listeners first. Keep the Agent terminals running.
-If prompted, choose the network shared with the phone. DeskHelm remembers
-the address. Open the printed Web link or enter `2` for a LAN pairing QR or
-`3` for a public pairing QR. Enter `1` for the overview and `q` to quit.
+Explicit grants override saved directories for this run. Repeat `--launch-root`
+for multiple roots. Use `--launch-project demo="$HOME/project/demo"` to allow
+one exact directory. For separate grants per connection, use standalone
+`deskhelm web`, `deskhelm pair` or `deskhelm link`. [CLI reference](bridge/README.md)
 
-**Each grant applies to authenticated operators on all enabled listeners,
-including the configured public relay.** Add `--no-relay` for local use.
-Repeat `--launch-root` for multiple roots. Use `--launch-project` for one exact
-directory. With no grants, launching is disabled. The standalone `web`,
-`pair` and `link` commands still support separate grants.
-
-Choose **新建会话** in the sidebar or Android header, browse from **work**,
-confirm **使用当前目录** on Android, choose an Agent and press **创建会话**.
-Send the first prompt after the session opens. [Launch scope and limits](docs/decisions/0061-operator-directory-browser.md)
+</details>
 
 ## How a session travels
 
@@ -124,8 +166,15 @@ encrypted between the phone and the workstation. [Relay trust model](deploy/rela
 | Agent | What you can do from Android or Web |
 | --- | --- |
 | **Codex** · alpha | Send prompts, review diffs, and answer supported approvals and questions. When the session supports them, you can also attach files or photos and change the model or reasoning effort. |
-| **Claude Code** | Send text, answer supported one-time permissions, and interrupt a running turn. While it is idle you can switch the model and reasoning effort; like `/model` and `/effort` in the terminal, Claude also keeps the choice for new sessions. Use the native terminal for slash commands, attachments and questions. |
+| **Claude Code** | Send text, answer questions, handle one-time permissions and interrupt a running turn. When idle, switch the model or reasoning effort. Claude saves these settings for new sessions. In a foreground session, use the native terminal for slash commands and attachments. |
 | **Grok CLI** · experimental | Use the ACP adapter through `deskhelm agent grok`. Native same-session resume is still being verified. |
+
+When Claude calls `AskUserQuestion`, open the session and answer each item
+on the **Agent 在提问** card. Check multiple options where marked **可多选**
+or type your own answer under **其他回答**. Tap **提交回答** once to continue
+the turn. Answering in the terminal also closes the form. For sessions
+opened before the update, finish any pending question in the terminal and
+restart or resume Claude to load this feature. [Claude questions](docs/decisions/0063-claude-operator-questions.md)
 
 A message sent while an agent is working waits until the turn ends. With Codex
 and Claude Code, choose **立即发送** (send now) to add it to the running turn
@@ -137,8 +186,8 @@ Remote input requires a supported live connection. [Verified workflows](docs/arc
 
 ## Try the Web demo
 
-Run `deskhelm simulate` in one terminal and `deskhelm web` in another. Open the
-browser link, select the demo session and send `approve`. You'll see a scripted
+Run `deskhelm simulate` in one terminal and `deskhelm serve` in another. Open the
+Web link from the overview, select the demo session and send `approve`. You'll see a scripted
 tool request you can approve and a result you can read. The demo needs no agent account.
 
 ## Why DeskHelm

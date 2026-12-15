@@ -60,6 +60,27 @@ class NativeLaunchTests(unittest.TestCase):
                 self.assertEqual(launch.read("device-2", query)[0], 404)
                 self.assertEqual(launch.submit("device-1", {**command, "agent_id": "grok"}, connected=True)[0], 409)
 
+    def test_root_change_fences_old_submissions_but_preserves_the_accepted_launch_receipt(self):
+        with TemporaryDirectory() as path:
+            stopped = Event()
+            launch = NativeLaunch(Path(path) / "bridge.sock", (), stopped, roots=[f"work={path}"])
+            epoch = launch.catalog()["epoch"]
+            command = {"epoch": epoch, "command_id": "already-started", "project_id": "work", "agent_id": "grok"}
+            with patch("deskhelm_web.launch.shutil.which", return_value="/bin/kitty"), \
+                    patch("deskhelm_web.launch.subprocess.Popen", return_value=Mock(poll=Mock(return_value=None))) as spawn:
+                self.assertEqual(launch.submit("web", command, connected=True)[0], 202)
+                launch.replace_roots({})
+                self.assertEqual(launch.submit("web", command, connected=True)[0], 409)
+                current = launch.catalog()["epoch"]
+                self.assertEqual(launch.submit("web", dict(command, epoch=current), connected=True)[0], 403)
+                argv = spawn.call_args.args[0]
+                key = SessionKey("grok", argv[argv.index("--session-id") + 1], "work")
+                launch.observe({key: {"lifecycle": "active", "activity": "idle", "opened_at": 1}})
+                query = urlencode({"epoch": epoch, "command_id": command["command_id"]})
+                self.assertEqual(launch.read("web", query)[1]["session"], key.to_dict())
+                self.assertEqual(launch.read("web", query.replace(epoch, current))[0], 409)
+                spawn.assert_called_once()
+
     def test_unconfirmed_launch_is_retained_without_publishing_a_new_process(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

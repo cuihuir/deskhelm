@@ -4,7 +4,7 @@ import { h, icon, newId } from "../dom.js";
 
 const errors = {
   unauthorized: "登录已失效，请重新打开电脑上的 Web 链接。",
-  launch_epoch_changed: "电脑已重新连接，请重新选择工作目录。",
+  launch_epoch_changed: "电脑的目录或连接已更新，请重新选择工作目录。",
   launch_not_allowed: "工作目录或 Agent 已不可用，请重新选择。",
   launch_directory_changed: "无法读取这个目录，请检查电脑上的目录和权限。",
   launch_directory_limit: "目录过深或项目过多，请在电脑上指定更小的根目录。",
@@ -130,7 +130,7 @@ export function mountLaunch(store, trigger, actions) {
       catalog = result;
       trail = next;
       if (!next.length && !catalog.projects.length) {
-        notice = "电脑尚未开放工作目录。请给 deskhelm web 添加 --launch-root 名称=/绝对路径 后重新启动。";
+        notice = "请在电脑运行 deskhelm serve，输入 7 授权工作目录，再点“重新读取”。";
       } else if (!catalog.enabled) {
         notice = "请确认电脑已安装 Kitty 和至少一个受支持的 Agent。";
       }

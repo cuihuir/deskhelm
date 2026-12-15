@@ -69,7 +69,8 @@ For a foreground Claude Code session, use `deskhelm shell-init --install zsh`
 or `deskhelm shell-init --install bash`, open a new terminal, run `deskhelm`,
 then run `claude` in the project. Supported launches use a per-session mod and
 host. The native terminal stays open while Web or Android sends text to the
-idle session or answers a matching one-time permission request. The same
+idle session, answers a matching one-time permission request or responds
+to a grouped [Claude question](../docs/decisions/0063-claude-operator-questions.md). The same
 integration can bind a startup `claude --resume <UUID>` in the original
 project. [Foreground Claude integration](../docs/decisions/0057-claude-native-terminal-bridge.md)
 
@@ -97,7 +98,11 @@ deskhelm focus --agent-id ID --session-id ID --project-id ID
 Every command takes `--socket` to name another Bridge.
 
 `deskhelm serve` starts or reuses the Bridge, serves Web on loopback,
-offers LAN pairing and connects the saved relay if configured. Exit old
+offers LAN pairing and connects the saved relay if configured. Run the same
+command again to bring the connection menu to the current terminal. Each
+Bridge has one background connection service. Enter `0` on the overview or QR
+screen, press Ctrl+C or close the terminal to detach. A fresh attachment
+clears unredeemed codes and unfinished confirmations. Exit old
 individual listeners before switching. A failed listener is reported on
 the overview, leaving other listeners up. Enter `1` for the Web overview,
 `2` for LAN pairing, `3` for public pairing, or `q` to stop these listeners
@@ -113,14 +118,16 @@ the half-block layout. At the two-minute deadline the QR turns gray and
 shows **已过期** across its center. The old link is unavailable. Press Enter
 to issue a fresh code.
 
-For **新建会话**, add `--launch-root work="$HOME/project"` once to `serve`
-for all enabled listeners, including the configured public relay. For separate
+For **新建会话**, enter `7` in the connection menu. Confirmed directory grants
+are saved per Bridge for all enabled listeners, including the configured
+public relay. Removing a grant takes effect without closing agent terminals.
+Launch flags such as `--launch-root work="$HOME/project"` override the saved
+list for one run. Stop the service with `q` before changing its flags. For separate
 grants use standalone `web`, `pair` or `link`. This grants authenticated operators
 on that listener access to browse directory names and start installed
 Agents under that root, including the root itself. To allow only one
-directory use `--launch-project`. Both options can be repeated. Start the
-Bridge first and keep Kitty available in the workstation's graphical
-session. [Launch contract](../docs/decisions/0061-operator-directory-browser.md)
+directory use `--launch-project`. Both options can be repeated. Keep Kitty
+available in the workstation's graphical session. [Launch contract](../docs/decisions/0061-operator-directory-browser.md)
 
 The Android app pairs with `deskhelm pair` on the LAN. Its terminal QR
 pins the TLS certificate and grants one device credential. The listener shares

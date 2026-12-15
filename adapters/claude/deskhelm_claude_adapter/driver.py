@@ -20,7 +20,7 @@ import uuid
 from deskhelm_host.attachments import resolve_attachment
 from deskhelm_host.driver import FactSink, SessionState
 from deskhelm_host.vendor import MAX_LINE_BYTES, VendorClosed, VendorProcess
-from deskhelm_protocol.model import MAX_DETAIL_CHARS
+from deskhelm_protocol.model import MAX_DETAIL_CHARS, identity_field
 from deskhelm_protocol.model import MAX_TEXT_CHARS as MAX_REPLY_CHARS
 from deskhelm_protocol import (
     ApprovalOverflow,
@@ -38,6 +38,7 @@ from deskhelm_protocol import (
 
 from .command import claude_argv
 from .discovery import WriterConflict
+from .questions import QUESTION_TOOL, answer_map, questions
 
 MAX_TEXT_CHARS = 8192
 # Leave room for base64 expansion and the escaped prompt in one vendor line.
@@ -47,9 +48,6 @@ MAX_PENDING_APPROVALS = 8
 MAX_DECLINED_TOOLS = 64
 APPROVAL_WINDOW_MS = 10 * 60 * 1000
 _LABEL = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
-# Claude asks the user through this tool. It is input, not an approval, and
-# this session declares no input support.
-_QUESTION_TOOL = "AskUserQuestion"
 # The input field that says what a tool works on: a command, a path, a
 # pattern, an address, or a task.
 _TITLE_FIELDS = ("command", "file_path", "notebook_path", "pattern", "path", "url", "query", "description")
@@ -93,7 +91,7 @@ class ClaudeSession:
         interrupt=True,
         approvals=ApprovalSupport.ANSWERABLE,
         approval_overflow=ApprovalOverflow.DECLINE,
-        user_input=InputSupport.NONE,
+        user_input=InputSupport.ANSWERABLE,
         resume=False,
         catalog=frozenset({"models", "mcp", "skills"}),
     )
@@ -103,7 +101,7 @@ class ClaudeSession:
         cwd: Path,
         *,
         runtime_version: str = "claude-code",
-        adapter_version: str = "0.7.0",
+        adapter_version: str = "0.8.0",
         native_id: uuid.UUID | None = None,
         resume: bool = False,
         executable: str = "claude",
@@ -170,15 +168,15 @@ class ClaudeSession:
     def perform(self, kind: EffectKind, payload: dict[str, Any]) -> EffectOutcome:
         if self._resume and not self._ready:
             return EffectOutcome.UNDELIVERED
-        if kind in {EffectKind.SUBMIT, EffectKind.RESPOND}:
+        if kind in {EffectKind.SUBMIT, EffectKind.RESPOND, EffectKind.ANSWER}:
             previously_detected = self._writer_conflict.detected
             if self._writer_conflict.check(self._native_id, getattr(self._vendor, "pid", None)):
                 if not previously_detected:
                     self._emit(
                         FactKind.MESSAGE,
                         {"message_ref": uuid.uuid4().hex, "role": "system", "phase": "complete"},
-                        {"text": "Another Claude process has this session open. DeskHelm paused prompts and "
-                                 "approval decisions. Stop this DeskHelm host to continue in Claude Code."},
+                        {"text": "Another Claude process has this session open. DeskHelm paused prompts, answers "
+                                 "and approval decisions. Stop this DeskHelm host to continue in Claude Code."},
                     )
                 return EffectOutcome.UNDELIVERED
         try:
@@ -193,6 +191,8 @@ class ClaudeSession:
                 return EffectOutcome.ACCEPTED
             if kind is EffectKind.RESPOND:
                 return self._respond(payload["provider_ref"], payload["decision"] == "approve")
+            if kind is EffectKind.ANSWER:
+                return self._respond(payload["provider_ref"], True, answers=payload["answers"])
             return EffectOutcome.UNSUPPORTED
         except VendorClosed:
             return EffectOutcome.UNDELIVERED
@@ -273,20 +273,27 @@ class ClaudeSession:
             raise
         return EffectOutcome.ACCEPTED
 
-    def _respond(self, provider_ref: str, allow: bool) -> EffectOutcome:
+    def _respond(self, provider_ref: str, allow: bool, *, answers: dict[str, list[str]] | None = None) -> EffectOutcome:
         with self._lock:
             request = self._pending.get(provider_ref)
-            tool_input = self._pending_input.get(provider_ref, {})
-            if request is not None and not allow:
-                # Before the write, so the tool's result cannot arrive first.
+            if request is None or request.expires_at <= self._clock():
+                return EffectOutcome.UNDELIVERED
+            tool_input = self._pending_input[provider_ref]
+            if request.kind is RequestKind.INPUT:
+                mapped = answer_map(request.questions, answers)
+                if mapped is None:
+                    return EffectOutcome.UNDELIVERED
+                tool_input = {**tool_input, "answers": mapped}
+            elif answers is not None:
+                return EffectOutcome.UNDELIVERED
+            if not allow:
                 self._decline_tool(self._pending_tools.get(provider_ref, ""))
-        if request is None:
-            return EffectOutcome.UNDELIVERED
+            # Claim once before writing. A concurrent expiry or reconnect must
+            # never issue a second response to this same vendor request.
+            self._pending.pop(provider_ref)
+            self._pending_input.pop(provider_ref)
+            self._pending_tools.pop(provider_ref)
         self._write_decision(provider_ref, allow, tool_input, "denied")
-        with self._lock:
-            self._pending.pop(provider_ref, None)
-            self._pending_input.pop(provider_ref, None)
-            self._pending_tools.pop(provider_ref, None)
         return EffectOutcome.ACCEPTED
 
     def _write_decision(self, provider_ref: str, allow: bool, tool_input: dict[str, Any], reason: str) -> None:
@@ -352,6 +359,10 @@ class ClaudeSession:
             self._result(value)
         elif kind == "control_request":
             self._control_request(value)
+        elif kind == "control_cancel_request":
+            ref = value.get("request_id")
+            if isinstance(ref, str) and ref in self._pending:
+                self._settle(ref, "cancelled")
 
     def _check_session_start(self, value: dict[str, Any]) -> None:
         if (not self._resume or self._native_id is None or value.get("hook_event") != "SessionStart"
@@ -506,6 +517,13 @@ class ClaudeSession:
         provider_ref = value.get("request_id")
         if not isinstance(provider_ref, str) or not provider_ref or not isinstance(request, dict):
             return
+        if provider_ref in self._pending:
+            return
+        try:
+            identity_field(provider_ref, "request id")
+        except ValueError:
+            self._vendor_write_decision(provider_ref, {}, "invalid request id")
+            return
         if request.get("subtype") != "can_use_tool":
             # An unanswered request would stall Claude.
             self._vendor_write(
@@ -514,23 +532,29 @@ class ClaudeSession:
             return
         tool_input = request.get("input") if isinstance(request.get("input"), dict) else {}
         tool_use_id = request.get("tool_use_id") if isinstance(request.get("tool_use_id"), str) else ""
-        if request.get("tool_name") == _QUESTION_TOOL:
+        asking = request.get("tool_name") == QUESTION_TOOL
+        items = questions(tool_input.get("questions")) if asking else ()
+        if asking and (not items or self._turn_ref is None or value.get("parent_tool_use_id")
+                       or request.get("parent_tool_use_id") or request.get("agent_id") or tool_input.get("answers")):
             self._decline_tool(tool_use_id)
-            self._vendor_write_decision(provider_ref, tool_input, "The user cannot answer questions here. Continue without asking.")
+            self._vendor_write_decision(provider_ref, {}, "Unsupported question. Continue without asking.")
             return
         if len(self._pending) >= MAX_PENDING_APPROVALS:
             self._decline_tool(tool_use_id)
             self._vendor_write_decision(provider_ref, tool_input, "too many pending approvals")
             return
-        description = request.get("description") if isinstance(request.get("description"), str) else ""
+        detail = ""
+        if not asking:
+            description = request.get("description") if isinstance(request.get("description"), str) else ""
+            detail = _tool_title(tool_input, MAX_DETAIL_CHARS) or _clip(description.strip(), MAX_DETAIL_CHARS)
         open_request = OpenRequest(
             provider_ref=provider_ref,
-            kind=RequestKind.APPROVAL,
-            summary=f"请求使用工具 {_label(request.get('tool_name'))}",
+            kind=RequestKind.INPUT if asking else RequestKind.APPROVAL,
+            summary="Claude 在提问" if asking else f"请求使用工具 {_label(request.get('tool_name'))}",
+            questions=items,
             expires_at=self._clock() + APPROVAL_WINDOW_MS,
             answerable=True,
-            # What the tool would do, so the operator sees what they allow.
-            detail=_tool_title(tool_input, MAX_DETAIL_CHARS) or _clip(description.strip(), MAX_DETAIL_CHARS),
+            detail=detail,
         )
         self._pending[provider_ref] = open_request
         self._pending_input[provider_ref] = tool_input
@@ -539,12 +563,12 @@ class ClaudeSession:
             FactKind.REQUEST_OPENED,
             {
                 "provider_ref": provider_ref,
-                "kind": "approval",
+                "kind": open_request.kind.value,
                 "summary": open_request.summary,
                 "expires_at": open_request.expires_at,
                 "answerable": True,
             },
-            {"detail": open_request.detail} if open_request.detail else None,
+            {"questions": list(items)} if asking else ({"detail": detail} if detail else None),
         )
 
     # Helpers (called with the lock held) -------------------------------
@@ -585,7 +609,8 @@ class ClaudeSession:
         for provider_ref, request in list(self._pending.items()):
             if request.expires_at <= now:
                 self._decline_tool(self._pending_tools.get(provider_ref, ""))
-                self._vendor_write_decision(provider_ref, {}, "approval expired")
+                reason = "question expired" if request.kind is RequestKind.INPUT else "approval expired"
+                self._vendor_write_decision(provider_ref, {}, reason)
                 self._settle(provider_ref, "expired")
 
     def _settle(self, provider_ref: str, by: str) -> None:

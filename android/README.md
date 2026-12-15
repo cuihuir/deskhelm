@@ -38,7 +38,7 @@ invitation parsing, saved pairing modes, and the relay TLS socket policy.
 1. Connect the phone and computer to the same reachable LAN. On the computer
    start your agent as usual, for example with `deskhelm codex`. For an
    isolated demo use `deskhelm simulate`.
-2. Open a second terminal and run `deskhelm pair`. The host requires the
+2. In a second terminal run `deskhelm serve`, then enter `2` for LAN pairing. The host requires the
    `openssl` command. The Linux installer includes QR generation. If
    DeskHelm cannot select a LAN address, pass
    `--host <computer-LAN-IPv4>`. The default TCP port is 8767. The phone
@@ -46,18 +46,19 @@ invitation parsing, saved pairing modes, and the relay TLS socket policy.
 3. In the Android app, tap **扫描配对二维码**, allow camera access and scan the
    terminal. The QR grants operator access to the selected Bridge for the
    device that redeems it first. Press Enter in the terminal to replace an
-   expired code. For manual entry, enter `1` in the pairing terminal and
+   expired code. For manual entry, enter `4` in the pairing terminal and
    use **粘贴配对码** in the app.
-4. Keep the agent and pairing terminal running while using the app. The
-   phone can reconnect after a restart at the same address and port. Use
-   `2` in the pairing terminal to see devices. Choose the device by number
-   and confirm with `1` to disconnect it and invalidate its credential. Type `q` to close
-   the listener.
+4. Keep the agent running. Use `0` to hide the connection menu and
+   `deskhelm serve` to reopen it. Paired phones can reconnect at the same
+   address and port. Enter `5` on the QR screen to see devices. Choose the device by number
+   and confirm with `1` to disconnect it and invalidate its credential.
+   Enter `q` to stop all the connections managed by `serve`.
 
 ## Pair through a public relay
 
-Configure your relay, then run this on the Linux host.
-[Self-hosted relay setup](../deploy/relay/README.md)
+[Configure your relay](../deploy/relay/README.md) and save the workstation
+launcher. Start `deskhelm serve` and enter `3`. To run a standalone relay
+without the connection menu, use this command instead.
 
 ```sh
 deskhelm link --relay PUBLIC_IPV4 --port ROUTE_PORT --ssh-port SSH_PORT \
@@ -91,6 +92,11 @@ drawer. The drawer puts pending requests first. Tap a request to open its
 conversation and jump to the request. Swipe left within the drawer, tap
 outside it, or press Android Back to close it. Horizontal code scrolling,
 editing gestures, and Android's edge Back gesture keep their own touch areas.
+
+When Claude Code calls `AskUserQuestion`, answer each item in **Agent 在提问**.
+Questions marked **可多选** start with no options checked. Select one or
+more options, add a written answer under **其他回答** if needed and tap
+**提交回答**. Answering in the Claude terminal also closes the form.
 
 Settings, the computer picker and New slide in from the right. Drag the
 page to the right to reveal the screen you came from. Release after a short
@@ -141,7 +147,10 @@ terminal to invalidate the device credential on the host.
 On a Linux desktop with Kitty and the desired vendor command on `PATH`,
 run `deskhelm serve` for loopback Web, LAN and the configured relay. Enter
 `2` for LAN or `3` for public pairing. On either QR screen, `4` shows the
-link, `5` manages devices and `6` refreshes the code.
+link, `5` manages devices and `6` refreshes the code. Enter `7` on the
+overview to add or remove persistent roots by number. Explicit launch
+flags override saved roots for one run.
+
 Each authenticated operator on these listeners can browse and launch under
 the selected roots. Add `--no-relay` for local use or run `deskhelm pair`
 for LAN alone. Use `--launch-project` for one exact directory.

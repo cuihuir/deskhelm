@@ -349,6 +349,62 @@ with socket.socket(socket.AF_UNIX) as sock:
         self.assertEqual(decision.result(timeout=2).code, "dispatched")
         self._until(lambda: not self.client.console().approvals(key))
 
+    def test_questions_are_one_blocking_input_and_only_an_answer_completes_them(self):
+        key = self._select(approvals=True, controls=["questions"])
+        self._event("turn_start", turn_id="ask-turn")
+        questions = [
+            {"header": "Theme", "question": "Which theme?", "multiSelect": False,
+             "options": [{"label": "Blue"}, {"label": "Green", "description": "Forest green"}]},
+            {"header": "Formats", "question": "Which formats?", "multiSelect": True,
+             "options": [{"label": "PNG"}, {"label": "SVG"}, {"label": "PDF"}]},
+        ]
+        ask = {"id": "tool-ask", "tool": "AskUserQuestion", "questions": questions}
+        with patch.object(live_host, "_PERMISSION_EXCHANGE_SECONDS", 0.1):
+            self.assertEqual(self._post("/permission", **ask), (200, {"wait": True}))
+            self.assertEqual(self._post("/permission", **{**ask, "questions": questions[::-1]}), (200, {}))
+        ticket = self._until(lambda: self.client.console().session(key)["approvals"])[0]
+        self.assertEqual(ticket["kind"], "input")
+        self.assertNotIn("Which theme?", repr(self.client.console().session(key)))
+        opened = self._until(lambda: [e["payload"] for e in self.interactions if e["kind"] == "user_input_required"])
+        self.assertEqual(len(opened), 1)
+        self.assertTrue(opened[0]["blocking"])
+        single, multi = opened[0]["questions"]
+        self.assertEqual((single["title"], single["header"], single["options"][1]["description"]),
+                         ("Which theme?", "Theme", "Forest green"))
+        self.assertNotIn("multi", single)
+        self.assertTrue(multi["multi"] and multi["other"])
+        target = {"approval_id": ticket["approval_id"]}
+        self.assertEqual(self.client.command("approve", key, target).code, "approval_not_found")
+        for invalid in ({"0": ["Green"]}, {"0": ["Green", "Blue"], "1": ["PNG"]}):
+            self.assertEqual(self.client.command("answer", key, {**target, "answers": invalid}).code, "undelivered")
+        remote = self.work.submit(self._post, "/permission", **ask)
+        answers = {"0": ["Green"], "1": ["PNG", "PDF", "WebP"]}
+        reply = self.work.submit(self.client.command, "answer", key, {**target, "answers": answers})
+        self.assertEqual(remote.result(timeout=2), (200, {"answers": {
+            "Which theme?": "Green", "Which formats?": "PNG, PDF, WebP",
+        }}))
+        self.assertFalse(reply.done())
+        self.assertEqual(self._post("/permission-result", id=ask["id"], status="accepted"), (200, {}))
+        self.assertEqual(reply.result(timeout=2).code, "dispatched")
+        closed = self._until(lambda: [e["payload"] for e in self.interactions if e["kind"] == "input_resolved"])
+        self.assertEqual(closed, [{"request_id": ticket["approval_id"], "by": "deskhelm", "answers": answers}])
+        self.assertEqual(self._post("/permission", **ask), (200, {}))
+
+    def test_native_question_settlement_fences_late_replies(self):
+        key = self._select(approvals=True, controls=["questions"])
+        self._event("turn_start", turn_id="ask-turn")
+        question = {"question": "Which theme?", "options": [{"label": "Blue"}, {"label": "Green"}]}
+        ask = {"id": "ask", "tool": "AskUserQuestion", "questions": [question]}
+        remote = self.work.submit(self._post, "/permission", **ask)
+        ticket = self._until(lambda: self.client.console().session(key)["approvals"])[0]
+        self._event("permission_end", id="ask", reason="native")
+        self.assertEqual(remote.result(timeout=1), (200, {}))
+        self._until(lambda: not self.client.console().session(key)["approvals"])
+        payload = {"approval_id": ticket["approval_id"], "answers": {"0": ["Blue"]}}
+        self.assertEqual(self.client.command("answer", key, payload).code, "approval_already_decided")
+        closed = self._until(lambda: [e["payload"] for e in self.interactions if e["kind"] == "input_resolved"])
+        self.assertEqual(closed, [{"request_id": ticket["approval_id"], "by": "native"}])
+
     def test_an_approval_ends_when_the_mod_stops_asking_or_its_limit_passes(self):
         key = self._select(approvals=True)
         self._event("turn_start", turn_id="tool-turn")

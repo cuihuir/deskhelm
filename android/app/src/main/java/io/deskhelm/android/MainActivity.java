@@ -712,14 +712,14 @@ public final class MainActivity extends Activity {
     }
 
     private void buildPairingForm(LinearLayout form, boolean firstPairing) {
-        ui.add(form, ui.label("在电脑终端运行以下命令，用手机扫描显示的二维码。", 16, ui.secondary), 16);
-        TextView terminal = ui.label("deskhelm pair", 16, ui.text);
+        ui.add(form, ui.label("在电脑终端运行以下命令，打开连接管理。", 16, ui.secondary), 16);
+        TextView terminal = ui.label("deskhelm serve", 16, ui.text);
         terminal.setTypeface(android.graphics.Typeface.MONOSPACE);
         terminal.setBackground(ui.shape(ui.code, ui.outline, 12));
         terminal.setTextIsSelectable(true);
         ui.pad(terminal, 16, 12, 16, 12);
         ui.add(form, terminal, 8);
-        ui.add(form, ui.label("局域网配对需要手机与主机连到同一网络。", 14, ui.secondary), 8);
+        ui.add(form, ui.label("同一局域网输入 2，已配置公网中继输入 3。按回车后用手机扫码。", 14, ui.secondary), 8);
 
         scan = ui.button("扫描配对二维码", true);
         scan.setOnClickListener(view -> startScan());
@@ -786,7 +786,7 @@ public final class MainActivity extends Activity {
             hideKeyboard();
         } else {
             String label = pairing ? "配对码" : "连接链接";
-            link.setHint(pairing ? "主机二维码中的配对码" : "deskhelm web 打印的连接链接");
+            link.setHint(pairing ? "主机二维码中的配对码" : "电脑上显示的 Web 登录链接");
             link.setContentDescription(label);
             connect.setText(pairing ? "配对" : "连接");
             link.requestFocus();
@@ -1999,7 +1999,7 @@ public final class MainActivity extends Activity {
         JSONArray agents = array(catalog, "vendors");
         OperatorLaunch.Folder folder = host.launchFolder;
         if (folder == null && projects.length() == 0) {
-            ui.add(secondaryBody, ui.label("电脑尚未开放工作目录。请在电脑启动连接服务时添加 --launch-root 名称=/绝对路径。",
+            ui.add(secondaryBody, ui.label("请在电脑运行 deskhelm serve，输入 7 授权工作目录，再重新打开新建会话。",
                     16, ui.secondary), 16);
             return;
         }
@@ -2226,7 +2226,7 @@ public final class MainActivity extends Activity {
             case "launch_directory_limit": return "目录过深或项目过多，请在电脑上指定更小的根目录。";
             case "launch_failed": return "启动失败，请在电脑上检查工作目录和 Kitty。";
             case "launch_busy": return "此目录已有该 Agent 的启动窗口，或电脑正忙。请先检查会话列表。";
-            case "launch_epoch_changed":
+            case "launch_epoch_changed": return "电脑的目录或连接已更新，请重新选择工作目录。";
             case "bridge_unavailable": return "电脑正在重新同步，请稍后再试。";
             case "command_not_sent": return "连接不可用，新建请求未发送。";
             default: return fallback;

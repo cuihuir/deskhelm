@@ -202,3 +202,10 @@ shows the visible text of thinking blocks with the replies.
 
 [0061 · Working directories for Android and Web](0061-operator-directory-browser.md)
 defines opt-in roots, directory browsing and verified session selection.
+
+[0062 · Reopen the connection menu](0062-reattachable-serve.md)
+separates the terminal from its listeners and records how confirmed working
+directories persist and change while the service is running.
+
+[0063 · Claude questions on Android and Web](0063-claude-operator-questions.md)
+routes a complete answer to the original Claude tool call on both transports.

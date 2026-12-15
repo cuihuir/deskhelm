@@ -81,7 +81,7 @@ function knownEffort(scope) {
 }
 
 async function controls($, pinned) {
-  const names = ["interrupt", "steer"];
+  const names = ["interrupt", "steer", "questions"];
   try {
     const [row, commands] = await Promise.all([modelRow($), $.command.list()]);
     if (row && !row.isLocked) names.push("model");
@@ -290,6 +290,17 @@ async function submitHeld($, scope) {
 }
 
 function approvalDetail(tool, input) {
+  if (tool === "AskUserQuestion") {
+    // PermissionRequest has no tool id. Match the entire ordered group to
+    // exactly one pending main-loop call, without sending unrelated input.
+    if (!Array.isArray(input?.questions) || input.answers || !input.questions.length || input.questions.length > 8
+        || input.questions.some(q => !q || q.secret || q.isSecret || !Array.isArray(q.options)
+          || q.options.length > 16 || q.options.some(option => !option))) return;
+    return JSON.stringify(input.questions.map(q => [
+      q.question, q.header, q.multiSelect === true,
+      q.options.map(option => [option.label, option.description]),
+    ]));
+  }
   if (tool === "Bash" || tool === "PowerShell") return input?.command;
   if (tool === "Read" || tool === "Write" || tool === "Edit" || tool === "MultiEdit") return input?.file_path;
   if (tool === "NotebookEdit") return input?.notebook_path;
@@ -319,7 +330,7 @@ function permissionEnded($, scope, tool, why) {
   void event($, scope, "permission_end", { id: ticket.id, reason: why });
 }
 
-async function offerPermission($, next, scope, tool) {
+async function offerPermission($, next, scope, tool, input) {
   let finish;
   const ended = new Promise(resolve => { finish = resolve; });
   const ticket = { id: tool.id, finish };
@@ -329,16 +340,20 @@ async function offerPermission($, next, scope, tool) {
   try {
     await eventTail;
     let response;
+    const asking = tool.name === "AskUserQuestion";
+    const request = asking ? { questions: input.questions } : { detail: tool.detail };
     // One exchange stays within the HTTP call's limit. While the terminal's
     // dialog waits, the host keeps the card open and the mod asks again.
     do {
       if (tool.ticket !== ticket || current !== scope || next.signal.aborted) return;
       response = await Promise.race([
-        post($, "/permission", scope, { id: ticket.id, tool: tool.name, detail: tool.detail }),
+        post($, "/permission", scope, { id: ticket.id, tool: tool.name, ...request }),
         ended,
       ]);
     } while (response?.wait === true);
-    if (response?.decision !== "approve" && response?.decision !== "reject") return;
+    if (asking) {
+      if (!response?.answers || !input.questions.every(q => typeof response.answers[q.question] === "string")) return;
+    } else if (response?.decision !== "approve" && response?.decision !== "reject") return;
     const valid = await $.session.id() === scope.id
       && current === scope && tool.ticket === ticket && !next.signal.aborted;
     if (!valid) {
@@ -346,6 +361,9 @@ async function offerPermission($, next, scope, tool) {
       return;
     }
     void post($, "/permission-result", scope, { id: ticket.id, status: "accepted" });
+    if (asking) {
+      return { decision: { behavior: "allow", updatedInput: { ...input, answers: response.answers } } };
+    }
     if (response.decision === "approve") return { decision: { behavior: "allow" } };
     return { decision: { behavior: "deny", message: "Rejected in DeskHelm." } };
   } finally {
@@ -534,7 +552,8 @@ export function register(on) {
     const scope = current;
     const detail = approvalDetail(e.tool, e);
     if (!scope?.turn || e.agentId || next.origin.plugin !== "engine" || !e.tool_use_id
-        || typeof detail !== "string" || !detail || detail.length > maxDetail || scope.tools.size >= 32) {
+        || typeof detail !== "string" || !detail || detail.length > (e.tool === "AskUserQuestion" ? maxText : maxDetail)
+        || scope.tools.size >= 32) {
       return next(e);
     }
     const tool = { id: e.tool_use_id, name: e.tool, detail };
@@ -564,7 +583,7 @@ export function register(on) {
         || current !== scope || !scope.ready || scope.tools.get(tool.id) !== tool || next.signal.aborted) {
       return native;
     }
-    const decision = await offerPermission($, next, scope, tool);
+    const decision = await offerPermission($, next, scope, tool, e.tool_input);
     return decision ? { ...native, ...decision } : native;
   }).catch(($, e, next) => next(e));
 }

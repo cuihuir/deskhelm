@@ -1,29 +1,30 @@
-"""One foreground terminal for the browser, LAN and optional public relay."""
+"""A reattachable connection menu for Web, Android LAN and the public relay."""
 
 from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack
 import errno
+from hashlib import sha256
+import json
+import os
 from pathlib import Path
-import select
 import sys
 from threading import Event, Thread
 
-from deskhelm_host.bridge_process import ensure_bridge
 from deskhelm_protocol.paths import default_socket_path
-from deskhelm_web.directories import LaunchDirectories, launch_arguments
+from deskhelm_web.directories import Directory, LaunchDirectories, launch_arguments
 from deskhelm_web.http import default_web_token_path, load_web_token, normalize_web_port
 from deskhelm_web.lan import LanSurface
 from deskhelm_web.preferences import load_web_port, web_port_path
 from deskhelm_web.server import WebSurface
 
-from .link import SshTunnel, _MAX_RETRY_SECONDS, _POLL_SECONDS, _stop_signals, saved_relay
-from .pair import DeviceMenu, PAIR_ACTIONS, PairingView, _pairing_screen, menu, start_lan
+from .link import SshTunnel, _MAX_RETRY_SECONDS, _POLL_SECONDS, saved_relay
+from .pair import DeviceMenu, PAIR_ACTIONS, PairingView, menu, start_lan
+from .serve_roots import RootMenu
 
 _PAGES = {"1": "web", "2": "lan", "3": "relay"}
 _PAGE_LABELS = ("Web 总览", "局域网配对", "公网配对")
-_CONTROLS = menu(*_PAGE_LABELS)
 _PAIR_CONTROLS = menu(*_PAGE_LABELS, *PAIR_ACTIONS)
 _ERRORS = (OSError, RuntimeError, ValueError)
 
@@ -84,12 +85,19 @@ class _Console:
         self.page = "web"
         self.qr: PairingView | None = None
         self.devices: DeviceMenu | None = None
+        self.screen: tuple[os.terminal_size, bool] | None = None
+        self.directories: RootMenu | None = None
+        self.editing = False
 
     def start(self, args: argparse.Namespace, stack: ExitStack) -> None:
         path = args.socket
+        self.directories = RootMenu(path, args.launch_project, args.launch_root, self._apply_roots)
+        if getattr(args, "lan_error", ""):
+            self.status["lan"] = args.lan_error
         if not args.no_lan:
             try:
-                self.lan = start_lan(path, args.host, args.lan_port, args.launch_project, args.launch_root)
+                self.lan = start_lan(path, args.host, args.lan_port, args.launch_project, args.launch_root,
+                                     remember=getattr(args, "remember_host", False))
                 if self.lan is not None:
                     stack.callback(self.lan.close)
                     self.status["lan"] = f"{self.lan.host}:{self.lan.port}"
@@ -111,8 +119,20 @@ class _Console:
         except _ERRORS as error:
             self.status["web"] = _failure(error)
 
-        if args.no_relay:
-            return
+        if not args.no_relay:
+            self._start_relay(args, stack)
+            if self.forward is not None:
+                self.status["relay"] = self.forward.status
+        if not self.directories.explicit and self.directories.roots:
+            self._apply_roots(self.directories.roots)
+
+    def _apply_roots(self, roots: dict[str, Directory]) -> None:
+        for surface in (self.web, self.lan, self.forward.web if self.forward else None):
+            if surface is not None:
+                surface.replace_launch_roots(roots)
+
+    def _start_relay(self, args: argparse.Namespace, stack: ExitStack) -> None:
+        path = args.socket
         try:
             config = saved_relay()
             if config is None:
@@ -144,29 +164,57 @@ class _Console:
             print("\033[2J\033[HDeskHelm  ·  连接管理\n")
             print("Web 登录链接" if self.web is not None else "Web 状态")
             print(self.status["web"], end="\n\n")
-            print(menu(_PAGE_LABELS[0], f"{_PAGE_LABELS[1]}（{self.status['lan']}）",
-                       f"{_PAGE_LABELS[2]}（{self.status['relay']}）"))
-            print("\n输入编号后按回车。")
+            print("  1  Web 总览")
+            print(f"  2  局域网配对（{self.status['lan']}）")
+            print(f"  3  公网配对（{self.status['relay']}）")
+            count = len(self.directories.roots) if self.directories else 0
+            print(f"  7  工作目录（{'已授权 ' + str(count) + ' 个' if count else '未授权，选择后可新建会话'}）")
+            print("  0  收起菜单，保持服务运行")
+            print("  q  退出并停止服务")
+            if self.directories and self.directories.notice:
+                print(self.directories.notice)
+            if any("占用" in value or "already running" in value for value in self.status.values()):
+                print("旧版或单独运行的入口请先在原终端退出，再用 q 停止本次服务并重新启动。")
+            print("\n输入编号后按回车。随时运行 deskhelm serve 回到这里。")
         else:
             label = "局域网" if self.page == "lan" else "公网"
-            self.qr = PairingView(listener, label, _PAIR_CONTROLS)
+            self.qr = PairingView(listener, label, _PAIR_CONTROLS, screen=self.screen)
         print("> ", end="", flush=True)
 
-    def _switch(self, page: str) -> None:
+    @property
+    def in_submenu(self) -> bool:
+        return self.devices is not None or self.editing
+
+    def detach(self) -> None:
+        self.editing = False
+        if self.directories is not None:
+            self.directories.reset()
         previous = self._listener()
         if previous is not None:
             previous.clear_pairing()
         self.qr = None
         self.devices = None
+        self.page = "web"
+
+    def _switch(self, page: str) -> None:
+        self.detach()
         self.page = page
         self._show()
 
     def _command(self, command: str) -> None:
         listener = self._listener()
-        if self.devices is not None:
+        if self.editing and self.directories is not None:
+            if self.directories.finished(command):
+                self._switch("web")
+                return
+        elif self.devices is not None:
             if self.devices.finished(command):
                 self._switch(self.page)
                 return
+        elif command == "7" and self.directories is not None:
+            self.detach()
+            self.editing = True
+            self.directories.show()
         elif command in _PAGES or not command:
             self._switch(_PAGES.get(command, self.page))
             return
@@ -180,41 +228,28 @@ class _Console:
         elif self.qr is not None and command == "4":
             self.qr.show_link()
         else:
-            print(_PAIR_CONTROLS if listener is not None else _CONTROLS)
+            print("请输入菜单中的编号。")
         print("> ", end="", flush=True)
 
-    def run(self, stop: Event) -> None:
+    def tick(self) -> None:
         if self.forward is not None:
-            self.status["relay"] = self.forward.status
-        self._show()
-        while not stop.is_set():
-            if self.forward is not None:
-                status = "已连接" if self.forward.ready.is_set() else self.forward.status
-                if status != self.status["relay"]:
-                    self.status["relay"] = status
-                    if self.devices is None and (self.page != "lan" or self.lan is None):
-                        self._switch(self.page)
-            if self.qr is not None:
-                self.qr.update()
-            if not select.select([sys.stdin], [], [], _POLL_SECONDS)[0]:
-                continue
-            command = input().strip()
-            if command == "q":
-                return
-            try:
-                self._command(command)
-            except _ERRORS as error:
-                print(_failure(error))
-                print("> ", end="", flush=True)
+            status = "已连接" if self.forward.ready.is_set() else self.forward.status
+            if status != self.status["relay"]:
+                self.status["relay"] = status
+                if not self.in_submenu and (self.page != "lan" or self.lan is None):
+                    self._switch(self.page)
+        if self.qr is not None:
+            self.qr.update()
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="deskhelm serve", description="Start local Web, Android LAN and the configured public relay. "
-        "Directory grants apply to every enabled listener.")
+        prog="deskhelm serve", description="Start or reopen Web, Android LAN and the configured public relay. "
+        "Use 7 to manage shared working directories, 0 to detach, q to stop. "
+        "Explicit grants override saved directories for this run.")
     parser.add_argument("--socket", type=Path, default=default_socket_path(), help="Bridge socket")
     parser.add_argument("--web-port", type=int, help="override the saved loopback Web port")
-    parser.add_argument("--lan-port", type=int, default=8767, help="LAN HTTPS port (default 8767)")
+    parser.add_argument("--lan-port", type=int, help="LAN HTTPS port (default 8767)")
     lan = parser.add_mutually_exclusive_group()
     lan.add_argument("--host", help="Wi-Fi or Ethernet IPv4 for LAN only (override the saved choice)")
     lan.add_argument("--no-lan", action="store_true", help="skip Android LAN pairing")
@@ -227,19 +262,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--socket must be absolute")
     try:
         LaunchDirectories(args.launch_project, args.launch_root)
-        normalize_web_port(args.lan_port)
+        options = {k: v for k, v in vars(args).items()
+                   if k != "socket" and v is not None and v is not False and v != []}
+        args.options = sha256(json.dumps(options, sort_keys=True).encode()).hexdigest() if options else ""
+        args.lan_port = normalize_web_port(args.lan_port if args.lan_port is not None else 8767)
         if args.web_port is not None:
             normalize_web_port(args.web_port)
-        ensure_bridge(args.socket)
-        with ExitStack() as stack:
-            console = _Console()
-            console.start(args, stack)
-            if console.web is None and console.lan is None and console.forward is None:
-                for name, reason in console.status.items():
-                    print(f"deskhelm serve: {name}: {reason}", file=sys.stderr)
-                return 1
-            with _stop_signals() as stop, _pairing_screen():
-                console.run(stop)
+        from .serve_control import connect
+
+        return connect(args)
     except (EOFError, KeyboardInterrupt):
         pass
     except _ERRORS as error:

@@ -6,6 +6,7 @@ Agent 跑在你的 Linux 工作站。拿起手机或打开浏览器，就能接�
 <p align="center">
   <a href="#安装与试用"><strong>安装 Linux 版</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk"><strong>下载 Android 版</strong></a> &nbsp;·&nbsp;
+  <a href="#连接手机或浏览器"><strong>连接与扫码</strong></a> &nbsp;·&nbsp;
   <a href="#试用-web-演示">试用演示</a> &nbsp;·&nbsp;
   <a href="README.md">English</a>
 </p>
@@ -30,6 +31,10 @@ curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.
 
 手机安装签名版 **DeskHelm.apk**，支持 Android 8.0 及以上。从使用其他签名的测试版换到发布版后，需要重新扫码配对。[发布包与校验值](https://github.com/cuihuir/deskhelm/releases/latest) · [Android 安装说明](android/README.md#install-the-release)
 
+**从旧版升级到 0.8.0** 时，重新执行上面的安装命令，并更新 Android 应用。为让 Bridge 和 Claude 会话加载新的提问功能，可以等手头任务完成后重启电脑，再运行 `deskhelm serve`，刷新已打开的浏览器页面。[从旧菜单切换](#找不到二维码或端口已占用)
+
+要扫码或用浏览器登录，在电脑终端运行 `deskhelm serve`，直接打开[连接管理](#连接手机或浏览器)。
+
 ## 接入自己的会话
 
 先安装相应厂商的 CLI，然后启用一次 Shell 集成。Bash 用户把 `zsh` 改成 `bash`。
@@ -51,25 +56,54 @@ Claude Code 也可以在普通终端直接用 `deskhelm agent claude` 启动。�
 
 ## 连接手机或浏览器
 
-- **同一 Wi-Fi**。在工作站另开终端运行 `deskhelm pair`，用 Android App 扫一次性二维码。使用期间保持配对终端开启。
-- **从外网连接**。配置好自建中继后，在工作站运行 `deskhelm relay`，用 App 扫码。这条路径需要 Android 10 或更新版本。手机使用配对时获得的指纹校验工作站证书，两端之间的会话内容始终加密。中继能看到连接时间和流量大小。[中继配置与信任边界](deploy/relay/README.md)
-- **在浏览器里**。运行 `deskhelm web`，打开它打印的登录链接。想在本机终端查看各会话状态，可运行 `deskhelm dashboard`。
+**第一次启动、关窗后找回菜单、重新显示二维码，都在 Linux 电脑上运行同一条命令。**
 
-每台电脑首次连接都要单独扫码。之后在 App 里切换电脑，就能看到那台机器的会话和暂存在手机上的草稿。[Android 多电脑配对](android/README.md#browse-sessions-and-switch-computers)
+```sh
+deskhelm serve
+```
+
+如果 Agent 正在运行，请另开一个终端。首次启动会显示「连接管理」。如果提示选择网络，输入与手机在同一局域网的电脑地址编号，再按回车。DeskHelm 会记住选择。再次运行时，菜单会转到当前终端，原来的服务和端口保持不变，无需安装 tmux。
+
+| 想做什么 | 在「连接管理」输入编号并回车 |
+| --- | --- |
+| 电脑浏览器登录 | `1` 回到 Web 总览，用这台电脑的浏览器打开完整登录链接。 |
+| 手机连同一 Wi-Fi | `2` 显示局域网二维码。在 Android App 点「扫描配对二维码」。 |
+| 手机从外网连接 | `3` 显示公网二维码。需先[配置自建中继](deploy/relay/README.md)，手机需 Android 10 或更新版本。 |
+| 允许手机或 Web 新建会话 | `7` 在电脑上选择并确认工作目录。 |
+| 收起菜单，继续连接 | `0` 收起总览或二维码。也可以直接关闭这个终端窗口。 |
+| 停止连接服务 | `q` 停止 Web、局域网和公网中继连接。Bridge 和 Agent 会话继续运行。 |
+
+**Web、局域网和已配置的公网中继可以同时使用。** 切换页面只会作废上一张未使用的二维码。二维码两分钟内有效，显示「已过期」或「已失效」时按回车或输入 `6` 刷新。扫码困难时输入 `4` 显示配对链接，在 App 里点「粘贴配对码」。输入 `5` 可管理已配对设备。请勿分享登录链接、二维码或配对链接。
+
+每台电脑首次连接时单独扫码。同一地址和端口恢复服务后，已配对手机可直接重连。[切换电脑和草稿](android/README.md#browse-sessions-and-switch-computers)
 
 ### 从手机或 Web 新建会话
 
-在 Linux 桌面上用一条命令启动本机 Web、局域网配对和已配置的公网中继。以下示例假设项目放在 `~/project`，电脑已安装 Kitty 和相应的 Agent。
+1. 在 Linux 桌面安装 Kitty 和要使用的 Agent。运行 `deskhelm serve`，在总览输入 `7`。默认不开放任何目录。
+2. 如果项目放在 `~/project`，输入 `1` 选中它，再输入 `1` 确认。其他位置输入 `2`，按编号逐层浏览，选择当前目录后确认。第一个根目录在客户端显示为 `work`。
+3. 在手机顶栏或 Web 侧栏点「新建会话」，进入 `work` 并选择具体项目。手机上点「使用当前目录」。选择 Agent，点「创建会话」，打开后再发第一条消息。
+
+**授权会立即生效并保存在这台电脑上。** 所有已启用入口的已认证用户都能浏览这些目录和子目录、在其中启动 Agent，包括通过公网中继连接的用户。再次进入 `7` 可以添加其他目录，或输入已授权目录的编号并确认移除。移除不会关闭已有会话。[目录权限与启动限制](docs/decisions/0061-operator-directory-browser.md)
+
+### 找不到二维码或端口已占用
+
+- **找不到窗口**。在任意终端重新运行 `deskhelm serve`，输入 `2` 或 `3`。收起菜单后服务继续运行。电脑重启后，再运行同一条命令即可启动。
+- **从 v0.7.0 或单独的入口切换**。先在原终端退出旧的 `serve`、`pair`、`relay` 或 `link`（输入 `q`），单独的 `web` 用 Ctrl+C。保留 Agent 终端，再运行 `deskhelm serve`。旧版进程首次需要这样切换一次。
+- **端口被其他程序占用**。总览会指出哪个入口失败，其他可用入口照常工作。要换端口，先用 `q` 停止当前连接服务，再运行 `deskhelm serve --web-port 8876 --lan-port 8877`。默认 Web 端口是 `8766`，局域网端口是 `8767`。更改局域网地址或端口后需要重新扫码。
+- **没有可用的局域网地址**。确认电脑和手机在同一网络，启动时加 `--host 192.168.1.20`，把示例地址换成电脑的 Wi-Fi 或以太网 IPv4。
+
+<details>
+<summary>只用本地连接，或只为这次启动指定目录</summary>
+
+在启动时加 `--no-relay` 可跳过公网中继。只用电脑浏览器时加 `--no-lan --no-relay`。已运行的服务不会因再次打开菜单而更改参数，换参数前先用 `q` 停止。
 
 ```sh
-deskhelm serve --launch-root work="$HOME/project"
+deskhelm serve --no-relay --launch-root work="$HOME/project"
 ```
 
-首次遇到多个网络地址时，选择和手机同一网络的地址，之后会记住。保持这个终端开启。浏览器打开显示的链接。手机配对时在终端输入 `2`（局域网）或 `3`（公网）再回车。`1` 回到 Web 总览，`q` 退出。若已有单独运行的入口，先退出对应的旧命令，Agent 终端可保留。
+显式指定目录会在本次运行中替代已保存的授权。可多次指定 `--launch-root`。只允许在一个目录启动时用 `--launch-project demo="$HOME/project/demo"`。如需为不同入口分别授权，可单独运行 `deskhelm web`、`deskhelm pair` 或 `deskhelm link`。[命令参考](bridge/README.md)
 
-**这些目录对所有启用入口的已认证用户开放，包括已配置的公网中继。** 只在本地使用时加 `--no-relay`。重复指定 `--launch-root` 可开放多个根目录。只开放一个目录且不允许浏览其下级时，用 `--launch-project`。不指定目录时关闭新建功能。需要为各入口分别授权时，仍可单独运行 `web`、`pair` 或 `link`。
-
-在手机顶栏或 Web 侧栏点「新建会话」，从 `work` 逐层进入工作目录。手机点「使用当前目录」。选好 Agent 后点「创建会话」，等新会话打开再发第一条消息。[目录权限与启动限制](docs/decisions/0061-operator-directory-browser.md)
+</details>
 
 ## 会话如何同步
 
@@ -86,8 +120,10 @@ Bridge 在内存里暂存近期活动。可恢复的完整对话由厂商保存�
 | Agent | 在 Android 或 Web 上可以做什么 |
 | --- | --- |
 | **Codex（Alpha）** | 发消息、看 diff、回答受支持的批准请求和提问。会话支持时，还可以传文件或照片，以及切换模型和推理强度。 |
-| **Claude Code** | 发文字，对受支持的权限请求批准一次，也可以中断正在进行的一轮。空闲时还能切换模型和推理强度；与终端里的 `/model`、`/effort` 一样，Claude 会把选择保存为新会话的默认设置。斜杠命令、附件和交互提问在原生终端操作。 |
+| **Claude Code** | 发文字、回答提问、处理一次性权限请求和中断当前轮次。空闲时还能切换模型和推理强度，Claude 会把选择保存为新会话的默认设置。前台终端会话的斜杠命令和附件仍在电脑上操作。 |
 | **Grok CLI（实验性）** | 通过 `deskhelm agent grok` 使用 ACP 适配器。同一会话的原生恢复仍待验证。 |
+
+Claude 调用 `AskUserQuestion` 时，打开对应会话，在「Agent 在提问」卡片里逐题作答。标有「可多选」的题可以勾选多项，也可以填写「其他回答」。点一次「提交回答」，Claude 就会继续这一轮。在电脑终端回答后，手机和 Web 上的表单也会关闭。升级前已打开的 Claude 会话，请先在原终端回答待处理的问题，再重启或恢复会话以加载新功能。[提问与回答](docs/decisions/0063-claude-operator-questions.md)
 
 Agent 工作时发出的消息会排队，等这一轮结束后发送。Codex 和 Claude Code 还可以点“立即发送”，把消息加入正在进行的这一轮；Claude Code 会在下一步工具执行完后读到。排队中的消息可以撤回，撤回后文字回到输入框。[排队消息的工作方式](docs/decisions/0059-queued-prompts-and-send-now.md)
 
@@ -95,7 +131,7 @@ Agent 工作时发出的消息会排队，等这一轮结束后发送。Codex �
 
 ## 试用 Web 演示
 
-在一个终端运行 `deskhelm simulate`，另一个运行 `deskhelm web`。打开浏览器链接，选中演示会话，发送 `approve`，即可核对模拟命令、批准并看到结果。这个演示无需 Agent 账号。
+在一个终端运行 `deskhelm simulate`，另一个运行 `deskhelm serve`。打开总览里的 Web 链接，选中演示会话，发送 `approve`，即可核对模拟命令、批准并看到结果。这个演示无需 Agent 账号。
 
 ## 为什么做 DeskHelm
 

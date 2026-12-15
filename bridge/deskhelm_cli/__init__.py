@@ -21,7 +21,7 @@ commands:
   shell-init  enable interactive Codex and Claude launches in Bash or Zsh
   codex       run the managed Codex TUI here as one session (--voice adds voice)
   agent       run the Claude TUI or a Grok host, or hand off a Claude session by UUID
-  serve       run local Web, Android LAN and the configured relay in one terminal
+  serve       start or reopen the Web, Android LAN and relay connection menu
   web         serve the Bridge's web page (default http://127.0.0.1:8766)
   pair        pair an Android phone over local Wi-Fi using a terminal QR code
   relay       show the public pairing QR using this workstation's saved launcher

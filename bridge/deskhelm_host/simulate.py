@@ -46,7 +46,7 @@ class _Interrupted(Exception):
 
 
 class DemoSession:
-    runtime = RuntimeIdentity("deskhelm-simulate", "0.7.0", "simulate", "1")
+    runtime = RuntimeIdentity("deskhelm-simulate", "0.8.0", "simulate", "1")
     capabilities = CapabilityMatrix(
         version=1,
         steer=True,

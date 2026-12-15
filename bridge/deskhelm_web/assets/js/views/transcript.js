@@ -266,8 +266,8 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     return node;
   }
 
-  // One choice per question: an option, or a free-text answer where the agent
-  // takes one. The first option starts chosen, as in Codex's own picker.
+  // Radios keep Codex's first-option default. Multiple choice starts empty
+  // and keeps its selections alongside an optional written answer.
   function questionForm(item, status) {
     const draft = drafts.get(item.approval_id) || new Map();
     drafts.set(item.approval_id, draft);
@@ -277,9 +277,10 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       const answers = {};
       for (const question of status.questions) {
         const state = draft.get(question.id);
-        const answer = state.choice === "other" ? state.text.trim() : ((question.options[state.choice] || {}).label || "");
-        if (!answer) return null;
-        answers[question.id] = [answer];
+        const values = question.options.filter((_, index) => state.choices.has(index)).map(option => option.label);
+        if (state.choices.has("other")) values.push(state.text.trim());
+        if (!values.length || values.some(value => !value) || new Set(values).size !== values.length) return null;
+        answers[question.id] = values;
       }
       return answers;
     };
@@ -298,26 +299,40 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       },
     });
     status.questions.forEach((question, index) => {
-      if (!draft.has(question.id)) draft.set(question.id, { choice: question.options.length ? 0 : "other", text: "" });
+      const multi = question.multi === true;
+      if (!draft.has(question.id)) {
+        const initial = !question.options.length ? ["other"] : multi ? [] : [0];
+        draft.set(question.id, { choices: new Set(initial), text: "" });
+      }
       const state = draft.get(question.id);
       const group = `question-${item.approval_id}-${index}`;
+      const toggle = (choice, checked) => {
+        if (!multi) state.choices.clear();
+        if (checked) state.choices.add(choice);
+        else state.choices.delete(choice);
+        sync();
+      };
+      const control = choice => h("input", {
+        type: multi ? "checkbox" : "radio", name: group, checked: state.choices.has(choice),
+        on: { change: event => toggle(choice, event.target.checked) },
+      });
       const block = h(
         "fieldset",
         { class: "question", disabled: status.busy },
-        h("legend", { class: "question-title" }, question.header ? h("span", { class: "question-header", text: question.header }) : null, question.title),
+        h("legend", { class: "question-title" }, question.header ? h("span", { class: "question-header", text: question.header }) : null,
+          question.title, multi ? h("span", { class: "hint", text: "（可多选）" }) : null),
       );
       question.options.forEach((option, choice) => {
-        const radio = h("input", { type: "radio", name: group, checked: state.choice === choice, on: { change: () => { state.choice = choice; sync(); } } });
         block.append(h(
           "label",
           { class: "answer-option" },
-          radio,
+          control(choice),
           h("span", { class: "answer-option-text" }, h("span", { class: "answer-option-label", text: option.label }), option.description ? h("span", { class: "answer-option-description", text: option.description }) : null),
         ));
       });
       if (question.other) {
         const withOptions = question.options.length > 0;
-        const other = withOptions ? h("input", { type: "radio", name: group, checked: state.choice === "other", "aria-label": "其他回答" }) : null;
+        const other = withOptions ? control("other") : null;
         const field = h("input", {
           class: "answer-input",
           type: "text",
@@ -327,9 +342,8 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
           "aria-label": withOptions ? "其他回答" : question.title,
         });
         const pickOther = () => {
-          state.choice = "other";
           if (other) other.checked = true;
-          sync();
+          toggle("other", true);
         };
         field.addEventListener("input", () => {
           state.text = field.value;
@@ -337,10 +351,8 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
         });
         if (other) {
           field.addEventListener("focus", pickOther);
-          other.addEventListener("change", () => {
-            pickOther();
-            field.focus();
-          });
+          other.setAttribute("aria-label", "其他回答");
+          other.addEventListener("change", () => { if (other.checked) field.focus(); });
           block.append(h("div", { class: "answer-option is-other" }, other, field));
         } else {
           block.append(field);

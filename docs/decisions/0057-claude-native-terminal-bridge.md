@@ -55,8 +55,9 @@ Send idle-session text once using the mod's native
 `$.prompt.submit({ text, asUser: true })` call. Correlate the result with the
 Bridge command and suppress the corresponding vendor echo by its origin.
 Preserve keyboard input through the same native conversation. Use vendor events
-for reply and tool attribution. Use the terminal for slash commands, interactive
-questions and attachments. [ADR 0058](0058-claude-operator-settings-and-interrupt.md)
+for reply and tool attribution. Use the terminal for slash commands and
+attachments. [ADR 0063](0063-claude-operator-questions.md) adds operator
+answers to supported questions. [ADR 0058](0058-claude-operator-settings-and-interrupt.md)
 replaced the original rule that also kept model configuration and interrupt
 there. Keep event data and pending requests bounded. Vendor history and local
 configuration remain with Claude Code.

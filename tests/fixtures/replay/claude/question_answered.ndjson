@@ -1,0 +1,12 @@
+{"type":"header","format":"deskhelm-replay-v1","runtime":"claude","scenario":"question_answered","source_type":"synthetic","notes":"Synthetic. Claude Code 2.1.312 can_use_tool with grouped questions and one updatedInput response following the SDK user input contract. No recorded frames."}
+{"type":"outbound","frame":{"type":"control_request","request_id":"$initialize","request":{"subtype":"initialize"}}}
+{"type":"inbound","frame":{"type":"control_response","response":{"subtype":"success","request_id":"$initialize","response":{"commands":[]}}}}
+{"type":"inbound","frame":{"type":"system","subtype":"init","model":"example-model"}}
+{"type":"control","kind":"submit_prompt","text":"Set up the project"}
+{"type":"outbound","frame":{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Set up the project"}]}}}
+{"type":"inbound","frame":{"type":"control_request","request_id":"req-question","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","display_name":"AskUserQuestion","input":{"questions":[{"question":"Which theme?","header":"Theme","options":[{"label":"Blue","description":"Cool blue"},{"label":"Green","description":"Forest green"}],"multiSelect":false},{"question":"Which formats?","header":"Formats","options":[{"label":"PNG","description":"Raster"},{"label":"SVG","description":"Vector"}],"multiSelect":true}]},"tool_use_id":"toolu_question"}}}
+{"type":"events","kinds":["message","user_input_required"]}
+{"type":"control","kind":"answer","answers":{"0":["Green"],"1":["PNG","SVG"]}}
+{"type":"outbound","frame":{"type":"control_response","response":{"subtype":"success","request_id":"req-question","response":{"behavior":"allow","updatedInput":{"questions":[{"question":"Which theme?","header":"Theme","options":[{"label":"Blue","description":"Cool blue"},{"label":"Green","description":"Forest green"}],"multiSelect":false},{"question":"Which formats?","header":"Formats","options":[{"label":"PNG","description":"Raster"},{"label":"SVG","description":"Vector"}],"multiSelect":true}],"answers":{"Which theme?":"Green","Which formats?":"PNG, SVG"}}}}}}
+{"type":"inbound","frame":{"type":"result","subtype":"success","result":"Done."}}
+{"type":"events","kinds":["input_resolved","message","task_completed"]}

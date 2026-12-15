@@ -119,8 +119,12 @@ never part of `meta`.
 An input request's `questions` (at most 8) each have an `id`, a `title` of at
 most 1 KiB, an optional `header`, up to 16 `options` with a `label` and an
 optional `description`, `other` when a free-text answer is allowed (always
-when there are no options), and `secret`. `answers` map question ids to one
-or more answers of at most 4 KiB. A request that is not `blocking` lets the
+when there are no options), and `secret`. Optional `multi` (default false)
+allows selection of several options. `answers` maps each question id to a
+list of up to 16 nonempty answers of at most 4 KiB each. A Claude group
+requires every question id, with selected labels in display order followed
+by the optional written answer ([ADR 0063](../docs/decisions/0063-claude-operator-questions.md)).
+A request that is not `blocking` lets the
 vendor go on without the answer: its turn keeps working, and it outlives its
 turn. `failure` is one of `provider`,
 `usage_limit`, `auth`, `protocol`, `transport_lost`, `process_exit`, or

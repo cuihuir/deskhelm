@@ -44,6 +44,7 @@ from deskhelm_protocol import (
     SessionKey,
 )
 from deskhelm_web import WebSurface
+from deskhelm_web.directories import LaunchDirectories
 from playwright.sync_api import Page, Route, sync_playwright
 
 TOKEN = "check-web-page-token-0123456789"
@@ -1068,6 +1069,35 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     page.locator("#topbar h1", has_text="Claude").wait_for(timeout=5000)
     check("the selection survives a reload", page.locator(".msg.assistant", has_text="Second note.").count() == 1)
 
+    claude.emit(FactKind.REQUEST_OPENED, {
+        "provider_ref": "ask", "kind": "input", "summary": "Claude 在提问",
+        "expires_at": int(time.time() * 1000) + 60_000, "answerable": True,
+    }, {"questions": [
+        {"id": "0", "title": "Which theme?", "options": [{"label": "Blue"}, {"label": "Green"}], "other": True},
+        {"id": "1", "title": "Which formats?", "header": "Formats", "multi": True, "other": True,
+         "options": [{"label": "PNG", "description": "Raster"}, {"label": "SVG"}, {"label": "PDF"}]},
+    ]})
+    group = page.locator(".question-card.is-live", has_text="Which formats?")
+    group.wait_for(timeout=5000)
+    submit = group.locator(".question-actions .button.primary")
+    checks = group.locator("input[type=checkbox]")
+    check("a Claude group requires a selection on each multiple-choice question",
+          submit.is_disabled() and checks.count() == 4 and "可多选" in group.text_content())
+    for label in ("Green", "PDF", "PNG"):
+        group.locator(".answer-option", has_text=label).click()
+    checks.last.check()
+    check("selecting another answer requires text", submit.is_disabled())
+    group.locator(".answer-input").last.fill("WebP")
+    checks.nth(1).check()
+    checks.nth(1).uncheck()
+    check("typing another answer preserves the checked formats",
+          submit.is_enabled() and checks.first.is_checked() and checks.nth(2).is_checked())
+    submit.click()
+    answer = claude.take(EffectKind.ANSWER)
+    check("the group sends one answer with options in question order and the custom answer",
+          (answer["provider_ref"], answer["answers"]) == ("ask", {"0": ["Green"], "1": ["PNG", "PDF", "WebP"]}))
+    group.wait_for(state="detached", timeout=5000)
+
     # Theme.
     before = page.locator("html").get_attribute("data-theme")
     page.click("#theme-toggle")
@@ -1113,7 +1143,8 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     check("the rebuilt approval reaches the vendor request", (decision["provider_ref"], decision["decision"]) == ("r2", "approve"))
 
 
-def check_launch(desktop: Page, mobile: Page, path: Path, links: list[BridgeLink], check: Check, shots: Path | None) -> None:
+def check_launch(desktop: Page, mobile: Page, path: Path, links: list[BridgeLink], check: Check,
+                 shots: Path | None, web: WebSurface) -> None:
     def open_picker(page):
         if not page.locator("#new-session").is_visible():
             page.locator(".topbar button.only-narrow").click()
@@ -1125,6 +1156,19 @@ def check_launch(desktop: Page, mobile: Page, path: Path, links: list[BridgeLink
         picker.get_by_role("button", name="应用开发").click()
         picker.get_by_role("button", name="demo project").wait_for()
         return picker
+
+    web.replace_launch_roots({})
+    desktop.locator("#new-session").click()
+    picker = desktop.get_by_role("dialog", name="新建会话")
+    picker.get_by_text("deskhelm serve", exact=False).wait_for()
+    check("an empty catalog points to the connection menu and working directory number",
+          "输入 7" in picker.inner_text() and not picker.get_by_role("button", name="创建会话").is_visible())
+    web.replace_launch_roots(LaunchDirectories([], [f"workspace={path.parent}"]).grants)
+    picker.get_by_role("button", name="重新读取").click()
+    picker.get_by_role("button", name="workspace").wait_for()
+    check("a newly confirmed root appears without reconnecting or starting an agent",
+          not (path.parent / "started").exists())
+    picker.get_by_role("button", name="关闭").click()
 
     picker = open_picker(mobile)
     check("the phone layout browses only directories and fits the screen",
@@ -1195,7 +1239,7 @@ def main() -> int:
                                                  catalog=frozenset({"models", "mcp", "skills"}),
                                                  user_input=InputSupport.ANSWERABLE,
                                                  prompt_attachment=True)),
-            "claude": ScriptedDriver(capabilities()),
+            "claude": ScriptedDriver(capabilities(user_input=InputSupport.ANSWERABLE)),
             "grok": ScriptedDriver(capabilities()),
         }
         links = [host(path, key, drivers[key.agent_id]) for key in (CODEX, CLAUDE, GROK)]
@@ -1242,7 +1286,7 @@ def main() -> int:
                         ))
                         links.append(host(path, key, native_driver))
                     check_presence(page, mobile, links, check, args.screenshots)
-                    check_launch(page, mobile, path, links, check, args.screenshots)
+                    check_launch(page, mobile, path, links, check, args.screenshots, web)
                 finally:
                     if args.screenshots:
                         page.screenshot(path=str(args.screenshots / "last.png"))
