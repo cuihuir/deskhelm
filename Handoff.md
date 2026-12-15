@@ -8,15 +8,26 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
 
-Preparing v0.9.2 (Android version code 9) with a short list of changes in
-the signed APK. Manual checks and the permission prompt preview the list.
-Unattended upgrades show it on first open and Settings keeps it offline.
-Isolated Android 15 fixtures verified permission and manual previews,
-deferral, automatic installation with OS confirmation, first-open display
-and no repeated dialog. Verify the public OTA from v0.9.1 after publication.
+[DeskHelm v0.9.2](https://github.com/cuihuir/deskhelm/releases/tag/v0.9.2)
+is GitHub Latest at `fd4ff4c` (Android code 9). The signed APK carries the
+short list in `android/app/src/main/assets/update-notes.txt`. The first
+upgrade from 0.9.1 shows it after installation. Future manual updates
+preview it before installation. Unseen notes appear once on first open
+and remain available offline in **设置 → 关于 DeskHelm → 本次更新**.
+
+The public 0.9.1 app upgraded itself from GitHub on an Android 15 emulator.
+The installed APK matched the signed asset byte for byte, the app ID and
+first-install time stayed unchanged, and job 801 was scheduled. Verified all
+three lines on first open and no dialog on relaunch. Separate fixtures
+verified manual preview, permission, deferral and no repeat after preview.
+All 562 tests and Android checks passed. Release lint reported 0 errors and
+13 warnings, including the intentional worker-thread write before install.
+Verified the release signer, public API, both download routes and a fresh
+Linux install with menu reattachment. The owner will update the handset
+via OTA. No live service change is needed.
 
 [DeskHelm v0.9.1](https://github.com/cuihuir/deskhelm/releases/tag/v0.9.1)
-is published as Latest at `dc4d35c`. Android and Web show the startup order
+shipped at `dc4d35c`. Android and Web show the startup order
 on **仅发现** rows, with Claude handoff instructions collapsed by default.
 The primary hint ships with each client. The HTTP server supplies the optional
 Claude handoff. The handset owner confirmed the previous v0.9.0 OTA.
@@ -34,7 +45,7 @@ With a 300 ms response delay, the field was initially empty, then restored
 the exact text. Use a bounded value assertion if revisiting this test.
 
 [DeskHelm v0.9.0](https://github.com/cuihuir/deskhelm/releases/tag/v0.9.0)
-is published as Latest at `92ef2f5`. Both download routes and GitHub's public
+shipped at `92ef2f5`. Both download routes and GitHub's public
 update API matched all three staged assets. On Android 15, the public 0.8.0
 app fetched 0.9.0 from GitHub and upgraded itself after installation consent.
 The installed APK matched the signed asset byte for byte. The app ID and
@@ -61,7 +72,7 @@ in an isolated systemd job. The installed launcher passed cold start and
 independent recovery of discovery and Bridge with the same Web port.
 
 [DeskHelm v0.8.0](https://github.com/cuihuir/deskhelm/releases/tag/v0.8.0)
-is published as Latest at `2539d24`. Both the versioned and Latest links
+shipped at `2539d24`. Both the versioned and Latest links
 served the exact installer, APK and checksums. The public GitHub release API
 returned all three matching digest, size and URL records. The downloaded
 Linux installer worked in a fresh home. Starting and reopening the same
