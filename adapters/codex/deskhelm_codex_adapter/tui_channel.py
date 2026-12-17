@@ -36,6 +36,7 @@ class NativeTuiCallbacks:
     select: Callable[[dict[str, Any] | None], bool]
     receive: Callable[[dict[str, Any]], None]
     flush: Callable[[NativeTuiSender], None]
+    disconnected: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,13 +160,16 @@ class NativeTuiChannel:
             or params.get("environments") is not None
         )
 
-    def retire(self) -> None:
+    def retire(self, *, disconnected: bool = False) -> None:
         was_selected = bool(self._thread_id)
         self._epoch += 1
         self._thread_id = ""
         self._cwd = ""
         self._workspace_roots = None
-        if was_selected:
+        if was_selected and disconnected and self._callbacks.disconnected is not None:
+            disconnected_callback = self._callbacks.disconnected
+            self._call(lambda _: disconnected_callback(), None)
+        elif was_selected:
             self._call(self._callbacks.select, None)
 
     def confirm(self, epoch: int, result: dict[str, Any], thread: dict[str, Any]) -> None:

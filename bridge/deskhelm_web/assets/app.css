@@ -304,7 +304,7 @@ button:disabled { cursor: default; opacity: 0.5; }
 .msg-state { display: flex; gap: 10px; margin: 4px 4px 0; color: var(--text-3); font-size: 12px; }
 .msg.user.is-failed .msg-state { color: var(--danger); }
 .msg.user.is-unknown .msg-state { color: var(--warn); }
-.msg.system p { margin: 0; color: var(--text-3); font-size: 12.5px; text-align: center; }
+.msg.system p { margin: 0; color: var(--text-3); font-size: 12.5px; text-align: center; white-space: pre-line; }
 .msg.assistant { position: relative; }
 .msg-actions {
   position: absolute; top: -12px; right: 0; display: flex; gap: 2px; padding: 2px;

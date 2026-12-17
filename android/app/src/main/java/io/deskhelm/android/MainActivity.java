@@ -1218,6 +1218,13 @@ public final class MainActivity extends Activity {
             }
 
             @Override
+            public boolean canDismiss(String key, String epoch, String approvalId) {
+                if (!current() || !epoch.equals(epoch()) || !key.equals(displayedKey) || model.drawerOpen) return false;
+                JSONObject session = findSession(model.snapshot(), key);
+                return session != null && MainActivity.this.canDismiss(session, liveTicket(session, approvalId));
+            }
+
+            @Override
             public String responseState(String key, String epoch, String approvalId) {
                 if (!current() || !epoch.equals(epoch())) return "";
                 if (pending(key, "", approvalId)) return "正在提交…";
@@ -1386,7 +1393,7 @@ public final class MainActivity extends Activity {
         List<JSONObject> observed = new ArrayList<>();
         JSONObject noticeSession = null;
         JSONArray signature = new JSONArray().put(model.host().selected).put(model.view.ready)
-                .put(model.observedExpanded);
+                .put(model.observedExpanded).put(epoch()).put(displayedGeneration);
         for (int index = 0; index < sessions.length(); index++) {
             JSONObject session = sessions.optJSONObject(index);
             String key = string(session, "key");
@@ -1402,7 +1409,8 @@ public final class MainActivity extends Activity {
                     .put(sessionActivity(session)).put(readOnly).put(needsAttention);
             for (JSONObject ticket : tickets) {
                 row.put(new JSONArray().put(string(ticket, "approval_id"))
-                        .put(string(ticket, "kind")).put(ticketDetail(session, ticket)));
+                        .put(string(ticket, "kind")).put(ticketDetail(session, ticket))
+                        .put(dismissible(ticket)).put(canDismiss(session, ticket)));
             }
             signature.put(row);
         }
@@ -1528,9 +1536,7 @@ public final class MainActivity extends Activity {
             ui.add(group, row, 0);
             for (JSONObject ticket : tickets) {
                 String id = string(ticket, "approval_id");
-                boolean question = "input".equals(string(ticket, "kind"));
-                TextView request = ui.label((question ? "问题 · " : "审批 · ") + ticketDetail(session, ticket),
-                        14, ui.warning);
+                TextView request = ui.label(ticketDetail(session, ticket), 14, ui.warning);
                 request.setMinHeight(ui.dp(48));
                 request.setGravity(Gravity.CENTER_VERTICAL);
                 request.setMaxLines(3);
@@ -1541,7 +1547,25 @@ public final class MainActivity extends Activity {
                 request.setOnClickListener(view -> select(key, id));
                 LinearLayout.LayoutParams requestParams = new LinearLayout.LayoutParams(MATCH, WRAP);
                 requestParams.setMargins(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(8));
-                group.addView(request, requestParams);
+                if (dismissible(ticket)) {
+                    LinearLayout line = ui.row();
+                    line.setBackground(ui.shape(ui.warningSurface, 0, 12));
+                    line.addView(request, new LinearLayout.LayoutParams(0, WRAP, 1));
+                    ImageButton clear = ui.iconButton(OperatorUi.Icon.CLOSE, "清除提问提醒", 0, ui.warning);
+                    clear.setTooltipText("标记为已处理，不发送回答");
+                    ui.enable(clear, canDismiss(session, ticket));
+                    String shownEpoch = epoch();
+                    String shownHost = displayedHost;
+                    long generation = displayedGeneration;
+                    clear.setOnClickListener(view -> {
+                        if (model.drawerOpen && shownHost.equals(displayedHost) && generation == displayedGeneration)
+                            command("dismiss_input", key, shownEpoch, id, null, "");
+                    });
+                    line.addView(clear, ui.dp(48), ui.dp(48));
+                    group.addView(line, requestParams);
+                } else {
+                    group.addView(request, requestParams);
+                }
             }
             ui.add(sessionRows, group, 6);
             if (!attention) sessionRows.addView(ui.divider());
@@ -1564,18 +1588,27 @@ public final class MainActivity extends Activity {
 
     private String ticketDetail(JSONObject session, JSONObject ticket) {
         JSONObject snapshot = model.snapshot();
-        if (snapshot != null && "approval".equals(string(ticket, "kind"))) {
-            JSONArray items = array(snapshot.optJSONObject("transcripts"), string(session, "key"));
-            String id = string(ticket, "approval_id");
-            for (int index = 0; index < items.length(); index++) {
-                JSONObject item = items.optJSONObject(index);
-                if (id.equals(string(item, "approval_id"))) {
-                    String detail = string(item, "detail");
-                    if (!detail.isEmpty()) return detail;
-                }
+        JSONArray items = array(snapshot == null ? null : snapshot.optJSONObject("transcripts"), string(session, "key"));
+        String id = string(ticket, "approval_id");
+        JSONObject match = null;
+        for (int index = items.length() - 1; index >= 0; index--) {
+            JSONObject item = items.optJSONObject(index);
+            if (id.equals(string(item, "approval_id"))) {
+                match = item;
+                break;
             }
         }
-        return first(string(ticket, "summary"), "查看请求");
+        if (!"input".equals(string(ticket, "kind"))) {
+            return "审批 · " + first(string(match, "detail"), first(string(ticket, "summary"), "查看请求"));
+        }
+        JSONArray questions = array(match, "questions");
+        if (questions.length() == 0) return "问题 · " + first(string(match, "detail"), "查看提问");
+        JSONObject question = questions.optJSONObject(0);
+        String title = question == null || question.optBoolean("secret") ? "私密问题"
+                : first(string(question, "title"), first(string(question, "header"), "查看提问"));
+        String action = TranscriptView.canAnswer(session, ticket, questions) ? "待回答" : "请在电脑终端回答";
+        String count = questions.length() > 1 ? "（共 " + questions.length() + " 题）" : "";
+        return action + count + " · " + title;
     }
 
     private static boolean ambiguous(JSONObject session, JSONArray sessions) {
@@ -2652,6 +2685,9 @@ public final class MainActivity extends Activity {
             send.setTooltipText(sendLabel);
         }
         String hint = queues ? "正在工作，消息会排队到这一轮结束" : "输入指令";
+        if (session != null && "disconnected".equals(string(session, "lifecycle")) && !presenceOnly(session)) {
+            hint = "正在重连，暂时无法发送";
+        }
         if (!hint.contentEquals(prompt.getHint())) prompt.setHint(hint);
         sendNow.setVisibility(hasContent && steerable(session) ? View.VISIBLE : View.GONE);
         ui.enable(sendNow, sendable);
@@ -2667,13 +2703,17 @@ public final class MainActivity extends Activity {
     private void command(String kind, String key, String epoch, String approvalId, JSONObject answers, String text,
                          PromptAttachment file, PromptAttachment.Encoded attachment, boolean steer) {
         JSONObject session = findSession(model.snapshot(), key);
-        if (!displayedHost.equals(model.hostId()) || !key.equals(displayedKey) || !epoch.equals(epoch()) || !canControl(session)
+        boolean dismiss = "dismiss_input".equals(kind);
+        if (!displayedHost.equals(model.hostId()) || !epoch.equals(epoch()) || session == null
                 || pending(key, kind, approvalId)) return;
+        if (dismiss) {
+            if ((!model.drawerOpen && !key.equals(displayedKey)) || !canDismiss(session, liveTicket(session, approvalId))) return;
+        } else if (!key.equals(displayedKey) || !canControl(session)) return;
         boolean submit = "submit_prompt".equals(kind);
         if (submit && !validPrompt(text, file != null)) return;
         if (file != null && (!supportsAttachment(session) || model.attachments.get(currentAttachmentScope()) != file)) return;
         if ("interrupt".equals(kind) && (!busy(session) || !capability(session, "interrupt").equals("true"))) return;
-        if (!approvalId.isEmpty() && !canRespond(key, epoch, approvalId, "answer".equals(kind))) return;
+        if (!dismiss && !approvalId.isEmpty() && !canRespond(key, epoch, approvalId, "answer".equals(kind))) return;
 
         String commandId = UUID.randomUUID().toString();
         JSONObject body = put(new JSONObject(), "kind", kind);
@@ -2755,10 +2795,24 @@ public final class MainActivity extends Activity {
         return string(model.snapshot(), "epoch");
     }
 
+    static boolean dismissible(JSONObject ticket) {
+        return "input".equals(string(ticket, "kind")) && ticket.optBoolean("dismissible");
+    }
+
+    private boolean canDismiss(JSONObject session, JSONObject ticket) {
+        String id = string(ticket, "approval_id");
+        return dismissible(ticket) && activeSession(session) && !pending(string(session, "key"), "", id)
+                && !model.host().delivered.containsKey(id);
+    }
+
     private boolean canControl(JSONObject session) {
+        return !model.drawerOpen && activeSession(session);
+    }
+
+    private boolean activeSession(JSONObject session) {
         if (!started || model.view == null || !model.view.ready || session == null
                 || displayedGeneration != model.view.generation
-                || model.drawerOpen || model.screen != Screen.CONVERSATION
+                || model.screen != Screen.CONVERSATION
                 || !"active".equals(string(session, "lifecycle")) || presenceOnly(session)) return false;
         String agent = string(session, "agent_id");
         String id = string(session, "session_id");
@@ -2837,8 +2891,8 @@ public final class MainActivity extends Activity {
     }
 
     private String sessionActivity(JSONObject session) {
-        if ("disconnected".equals(string(session, "lifecycle"))) return "已断开";
         if (presenceOnly(session)) return DISCOVERED_LABEL;
+        if ("disconnected".equals(string(session, "lifecycle"))) return "正在重连";
         String activity = string(session, "activity");
         return word(model.snapshot(), "activity", activity, activity);
     }
@@ -2851,7 +2905,7 @@ public final class MainActivity extends Activity {
         }
         if (!model.view.ready || !"active".equals(string(session, "lifecycle"))) {
             activityIndicator.show(ui.secondary, false);
-            setText(activityStatus, "已离线");
+            setText(activityStatus, presenceOnly(session) ? DISCOVERED_LABEL : "正在重连");
             activityStatus.setTextColor(ui.secondary);
             return;
         }
@@ -2938,6 +2992,7 @@ public final class MainActivity extends Activity {
     private static String resultFallback(String code) {
         switch (code) {
             case "dispatched": return "已交给 Agent";
+            case "dismissed": return "已手动处理，未发送回答";
             case "command_not_sent": return "连接不可用，操作未发送";
             case "catalog_changed": return "模型列表已更新，请重新选择";
             case "unauthorized": return "连接已失效，操作未发送";

@@ -893,8 +893,10 @@ public final class OperatorClient {
             if (send.approvalId != null) {
                 JSONObject ticket = ticket(session, send.approvalId);
                 if (ticket == null) return "approval_not_found";
-                String expectedKind = send.kind.equals("answer") ? "input" : "approval";
-                if (!ticket.optBoolean("answerable") || !expectedKind.equals(ticket.opt("kind"))) return "unsupported";
+                boolean dismiss = send.kind.equals("dismiss_input");
+                String expectedKind = dismiss || send.kind.equals("answer") ? "input" : "approval";
+                if (!ticket.optBoolean(dismiss ? "dismissible" : "answerable")
+                        || !expectedKind.equals(ticket.opt("kind"))) return "unsupported";
                 if (ticket.optLong("expires_at") <= System.currentTimeMillis()) return "expired";
             }
             if (begin) return reserved == send && send.start() ? null : "command_not_sent";
@@ -998,6 +1000,7 @@ public final class OperatorClient {
                 case "approve":
                 case "reject":
                 case "answer":
+                case "dismiss_input":
                     approvalId = OperatorProjection.identity(OperatorProjection.text(value, "approval_id"));
                     break;
                 case "focus":

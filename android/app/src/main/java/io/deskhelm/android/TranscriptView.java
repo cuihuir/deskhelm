@@ -57,6 +57,7 @@ final class TranscriptView extends FrameLayout {
 
     interface Actions {
         boolean canRespond(String key, String epoch, String approvalId, boolean question);
+        boolean canDismiss(String key, String epoch, String approvalId);
         String responseState(String key, String epoch, String approvalId);
         void respond(String kind, String key, String epoch, String approvalId, JSONObject answers);
         AnswerDraft draft(String sessionKey, String questionKey, int defaultChoice);
@@ -625,13 +626,38 @@ final class TranscriptView extends FrameLayout {
         });
     }
 
+    static boolean canAnswer(JSONObject session, JSONObject ticket, JSONArray questions) {
+        if (ticket == null || !ticket.optBoolean("answerable") || questions.length() == 0
+                || !"answerable".equals(capability(session, "user_input"))) return false;
+        for (int index = 0; index < questions.length(); index++) {
+            JSONObject question = questions.optJSONObject(index);
+            if (question == null || question.optBoolean("secret") || string(question, "id").isEmpty()) return false;
+        }
+        return true;
+    }
+
     private Node question(String itemId, JSONObject item, JSONObject session, JSONObject ticket,
                           JSONObject snapshot, String signature) {
         String id = string(item, "approval_id");
         LinearLayout card = card(ticket == null ? ui.surface : ui.warningSurface);
         TextView heading = ui.heading(ticket == null ? "Agent 的提问" : "Agent 在提问", 18);
         if (ticket != null) heading.setTextColor(ui.warning);
-        ui.add(card, heading, 0);
+        String key = showingKey;
+        String epoch = showingEpoch;
+        Runnable syncClear;
+        if (MainActivity.dismissible(ticket)) {
+            ImageButton clear = ui.iconButton(OperatorUi.Icon.CLOSE, "清除提问提醒", 0, ui.warning);
+            syncClear = () -> ui.enable(clear, actions.canDismiss(key, epoch, id));
+            LinearLayout header = ui.row();
+            header.addView(heading, new LinearLayout.LayoutParams(0, WRAP, 1));
+            clear.setTooltipText("标记为已处理，不发送回答");
+            clear.setOnClickListener(view -> actions.respond("dismiss_input", key, epoch, id, null));
+            header.addView(clear, ui.dp(48), ui.dp(48));
+            ui.add(card, header, 0);
+        } else {
+            syncClear = null;
+            ui.add(card, heading, 0);
+        }
         JSONArray questions = array(item, "questions");
         if (questions.length() == 0) {
             String summary = string(item, "prompt");
@@ -639,16 +665,7 @@ final class TranscriptView extends FrameLayout {
             if (!summary.isEmpty()) ui.add(card, selectable(summary, 15, ui.text), 4);
             if (!detail.isEmpty()) ui.add(card, collapsibleCode(new CodeKey(itemId, 0), detail), 8);
         }
-        boolean answerable = ticket != null && ticket.optBoolean("answerable") && questions.length() > 0
-                && "answerable".equals(capability(session, "user_input"));
-        for (int index = 0; index < questions.length(); index++) {
-            JSONObject question = questions.optJSONObject(index);
-            if (question == null || question.optBoolean("secret") || string(question, "id").isEmpty()) {
-                answerable = false;
-                break;
-            }
-        }
-        if (!answerable) {
+        if (!canAnswer(session, ticket, questions)) {
             for (int index = 0; index < questions.length(); index++) {
                 JSONObject question = questions.optJSONObject(index);
                 String questionId = string(question, "id");
@@ -663,11 +680,9 @@ final class TranscriptView extends FrameLayout {
             }
             String state = ticket == null ? resolution(item, snapshot, true) : "请在 Agent 自己的界面里回答。";
             ui.add(card, ui.label(state, 14, ui.secondary), 8);
-            return new Node(card, signature, null);
+            return new Node(card, signature, syncClear);
         }
 
-        String key = showingKey;
-        String epoch = showingEpoch;
         Button submit = ui.button("提交回答", true);
         List<QuestionField> fields = new ArrayList<>();
         Runnable sync = () -> ui.enable(submit, collect(fields) != null && actions.canRespond(key, epoch, id, true));
@@ -687,6 +702,7 @@ final class TranscriptView extends FrameLayout {
         TextView feedback = requestFeedback(card);
         return new Node(card, signature, () -> {
             sync.run();
+            if (syncClear != null) syncClear.run();
             syncFeedback(feedback, actions.responseState(key, epoch, id));
         });
     }

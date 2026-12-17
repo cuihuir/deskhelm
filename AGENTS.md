@@ -249,6 +249,10 @@ Hardware transport decisions remain open.
   session's `user_input` is `answerable`. A request that is not `blocking`
   lets the agent work on, outlives its turn, and makes the session wait for
   input only once no turn runs.
+- Only operators can use `dismiss_input` on a non-blocking input ticket.
+  Check `dismissible` on the surface and revalidate in the Bridge. Resolve
+  locally as `dismissed` without answers or a host effect. Never dismiss a
+  blocking question, an approval, or a request with an answer in flight.
 
 ### Session Hosts and Drivers
 
@@ -256,6 +260,11 @@ Hardware transport decisions remain open.
   the vendor process and the driver; its Bridge connection is the session
   lease. After a Bridge restart the host keeps its vendor process,
   reconnects, and reopens its session with its open requests.
+- Suspend a managed lease on temporary loss of Claude heartbeat or Codex
+  subscription proof. Keep its key only for the same verified selection.
+  Cancel unsent effects on lease loss. Never reissue a command to recover.
+  Test the Claude mod retry path with `node tests/claude_live_recovery.mjs`
+  and the isolated host tests. Test a Bridge restart separately.
 - Every host and surface defaults to `bridge.sock` in the DeskHelm runtime
   directory. A host starts the Bridge only before its first open, with output
   in `bridge.log`, and never restarts one that later stops. A socket held by
@@ -269,9 +278,13 @@ Hardware transport decisions remain open.
   and a tool's start fact carries its command or path there. A tool's
   complete fact states `completed`, `failed`, or `declined` (refused before
   it ran), and an exit code comes only from the vendor. Do not publish
-  reasoning, working directories, image bytes, local image paths, or vendor
-  error text. The Claude foreground route shows the visible text of a thinking
-  block, never hidden thinking or signatures (ADR 0060).
+  reasoning, working directories, image bytes, local image paths, or raw
+  diagnostics. For a failed turn, send the vendor's bounded, filtered display
+  message once as operator-only system content before the terminal fact
+  (`deskhelm_host.errors`). Keep the failure code in metadata. Never use
+  process stderr, request bodies or headers as error notices. The Claude
+  foreground route shows the visible text of a thinking block, never hidden
+  thinking or signatures (ADR 0060).
 - Publish each accepted prompt once as a complete user message correlated by
   its command id; one matching vendor echo is not published again (ADR 0042).
 - Never place prompts in process arguments. Prefer bounded stdin, suppress
@@ -351,6 +364,9 @@ Hardware transport decisions remain open.
   undelivered and a fresh read starts. It never writes Codex configuration,
   calls MCP tools, returns skill bodies, or follows a vendor cursor.
   `/compact`, `/plan`, and `/fast` remain deferred.
+- The Codex “Implement this plan?” picker is local to the TUI. Send one
+  operator notice after a successful turn with a completed `plan` item.
+  Do not create a question ticket or infer a pending decision from prose.
 
 ### Claude and Grok
 
@@ -369,7 +385,9 @@ Hardware transport decisions remain open.
   echo by origin. Publish each stored main-loop text block, the visible text
   of a thinking block, tool use and tool result while the turn runs. Skip
   empty or redacted thinking, signatures, subagent rows and engine
-  stand-ins, and mark a tool declined only after a DeskHelm refusal. Offer
+  stand-ins. Capture the main turn's `classic.StopFailure` separately and
+  emit its notice only on a matching `turn.complete` with reason `error`.
+  Mark a tool declined only after a DeskHelm refusal. Offer
   model, effort, interrupt and steer as the mod declares them. The mod holds
   one prompt sent now, appends it as a user row with `$.session.append` after
   the next main-loop tool batch and names it in a toast, or submits it once
@@ -638,7 +656,10 @@ Run these from the Agent project directory; every Bridge command takes
   native Codex before forwarding the resume. Pass initial prompts and unsupported
   arguments directly to the installed executable. Keep shell-routed terminals independent in
   the same directory, with one upstream TUI connection, vendor permissions,
-  native thread history and selection-bound controls. Test the shell
+  native thread history and selection-bound controls. Keep questions
+  answerable even under `--yolo`. Proxy non-secret `item/tool/requestUserInput`
+  on that connection only for shell launches. Keep answers separate from
+  approval decisions and suppress a late second response. Test the shell
   boundary with `uv run --locked python -m unittest tests.test_codex_shell`.
 - After installing shell integration, start `deskhelm`, enter `0`, and run `claude` or
   `claude --resume <UUID>` in the original project. The foreground route

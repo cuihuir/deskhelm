@@ -16,6 +16,15 @@ command lines, paths, tool arguments, thoughts, working directories, and
 vendor error text stay out of content-free facts. Prompts reach the vendor
 on stdin, never in process arguments.
 
+When a turn fails, the Android and Web conversation shows the Agent's
+display message as a plain-text system row before the failure status.
+Claude Code's terminal reports it through `classic.StopFailure`. Its
+stream-json route can repeat the same message in the assistant and result
+frames. Codex uses `turn.error.message` and ACP uses the prompt RPC error
+message. The host limits the first line to 512 characters and filters
+locations and common credential formats. Only the operator interaction
+stream receives this detail. The failure code still works without it.
+
 A driver completes a streamed reply with its whole text and sends only new
 tool output, or the whole output marked `replace` when the vendor replaced it
 (Grok sends the whole content on each update). A tool's start fact carries

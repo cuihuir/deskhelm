@@ -288,7 +288,7 @@ export function mountComposer(store, root, actions) {
     unknown.hidden = !store.state.unknown.has(key);
     prompt.disabled = !ready;
     if (!session) prompt.placeholder = "先选择一个会话";
-    else if (session.lifecycle !== "active") prompt.placeholder = "这个会话已断开";
+    else if (session.lifecycle !== "active") prompt.placeholder = "正在重连，暂时无法发送";
     else if (!ready) prompt.placeholder = "正在连接…";
     else if (busy) prompt.placeholder = `${session.label} 正在工作，消息会排队到这一轮结束`;
     else prompt.placeholder = `给 ${session.label} 发送指令`;

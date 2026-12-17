@@ -273,6 +273,7 @@ class ObservedSessionTests(unittest.TestCase):
             "approve": {"approval_id": "request"},
             "reject": {"approval_id": "request"},
             "answer": {"approval_id": "request", "answers": {"question": ["yes"]}},
+            "dismiss_input": {"approval_id": "request"},
             "configure_session": {"model": "test"},
         }
         for kind, payload in commands.items():
@@ -625,6 +626,45 @@ class QuestionTests(unittest.TestCase):
         meta = _input_meta(self.harness, provider_ref, blocking=blocking)
         self.harness.fact("host", "request_opened", meta, {"detail": "Which board?", "questions": [QUESTION]})
         return self.harness.core.session(KEY)["approvals"][-1]["approval_id"]
+
+    def test_dismiss_is_local_shared_idempotent_and_survives_host_reconnect(self) -> None:
+        h = self.harness
+        h.client("phone", streams=("console", "interaction"))
+        meta = {**_input_meta(h), "answerable": False}
+        h.fact("host", "request_opened", meta, {"questions": [QUESTION]})
+        ticket, = h.core.session(KEY)["approvals"]
+        self.assertTrue(ticket["dismissible"])
+        target = {"approval_id": ticket["approval_id"]}
+        for _ in range(2):
+            h.command("phone", "dismiss_input", target)
+        results = h.take("phone", "command_result")
+        self.assertEqual([(r["status"], r["code"], r["duplicate"]) for r in results],
+                         [("accepted", "dismissed", False), ("accepted", "dismissed", True)])
+        events = [f["event"] for f in h.take("web", "interaction")]
+        self.assertEqual([e["kind"] for e in events], ["user_input_required", "input_resolved"])
+        self.assertEqual(events[-1]["payload"], {"request_id": ticket["approval_id"], "by": "dismissed"})
+        self.assertEqual(h.core.session(KEY)["activity"], "idle")
+        self.assertEqual(h.take("host", "effect"), [])
+        h.drop("host")
+        h.host("replacement", open_requests=[{**meta, "questions": [QUESTION]}])
+        self.assertEqual(h.core.session(KEY)["approvals"], [])
+        self.assertNotIn("replacement", h.closed)
+
+    def test_dismiss_refuses_approvals_blocking_input_other_tiers_and_in_flight_answers(self) -> None:
+        h = self.harness
+        first = self.question()
+        blocking = self.question("call-2", blocking=True)
+        approval = h.approval("host")
+        h.command("voice", "dismiss_input", {"approval_id": first})
+        self.assertEqual(h.take("voice", "command_result")[-1]["code"], "not_permitted")
+        for target in (blocking, approval):
+            h.command("web", "dismiss_input", {"approval_id": target}, command_id=target)
+            self.assertEqual(h.take("web", "command_result")[-1]["code"], "unsupported")
+        h.command("web", "answer", {"approval_id": first, "answers": {"0": ["A"]}})
+        h.command("web", "dismiss_input", {"approval_id": first}, command_id="late")
+        self.assertEqual(h.take("web", "command_result")[-1]["code"], "approval_already_decided")
+        self.assertEqual([e["kind"] for e in h.take("host", "effect")], ["answer"])
+        self.assertEqual(len(h.core.session(KEY)["approvals"]), 3)
 
     def test_a_question_is_answered_by_question_id(self) -> None:
         harness = self.harness

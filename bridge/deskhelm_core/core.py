@@ -132,6 +132,7 @@ class Ticket:
             "summary": self.summary,
             "expires_at": self.expires_at,
             "answerable": self.answerable,
+            **({"dismissible": True} if self.kind is RequestKind.INPUT and not self.blocking else {}),
         }
 
 
@@ -162,6 +163,8 @@ class SessionRecord:
     last_outcome: dict[str, Any] | None = None
     tickets: dict[str, Ticket] = field(default_factory=dict)
     decided: dict[str, int] = field(default_factory=dict)
+    # A reconnect may reannounce the same unanswered native request.
+    dismissed: dict[str, int] = field(default_factory=dict)
     attention: bool = False
     host_seq: int = 0
     disconnected_at: int | None = None
@@ -296,6 +299,8 @@ class Core:
                 for approval_id, expires_at in record.decided.items()
                 if expires_at > now
             }
+            if record.dismissed:
+                record.dismissed = {ref: expiry for ref, expiry in record.dismissed.items() if expiry > now}
             if expired:
                 self._recompute(record)
             if (
@@ -510,6 +515,9 @@ class Core:
     def _open_ticket(
         self, record: SessionRecord, request: OpenRequest, now: int, *, announce: bool
     ) -> None:
+        if (request.kind is RequestKind.INPUT and not request.blocking
+                and record.dismissed.get(request.provider_ref) == request.expires_at):
+            return
         if record.ticket_for(request.provider_ref) is not None:
             return
         if len(record.tickets) >= self.limits.max_tickets or request.expires_at <= now:
@@ -729,6 +737,10 @@ class Core:
             self._receipts[scope] = _Receipt(fingerprint, retained_until, result=result)
             self._send(connection, {**result, "duplicate": False})
             return
+        if command.kind is CommandKind.DISMISS_INPUT:
+            self._answer_now(connection, scope, command, self._dismiss_input(record, command.payload["approval_id"], now),
+                             fingerprint, retained_until, keep=ResultCode.DISMISSED)
+            return
         if command.kind is CommandKind.WITHDRAW_PROMPT:
             self._answer_now(connection, scope, command, self._withdraw(record, command.payload["prompt_id"], now),
                              fingerprint, retained_until, keep=ResultCode.WITHDRAWN)
@@ -752,6 +764,23 @@ class Core:
         kind, payload, approval_id = plan
         self._receipts[scope] = _Receipt(fingerprint, retained_until, waiters=[connection])
         self._dispatch(record, command, kind, payload, approval_id, scope, now, queued=queued)
+
+    def _dismiss_input(self, record: SessionRecord, approval_id: str, now: int) -> ResultCode:
+        """Retire an operator reminder locally without answering the vendor."""
+        ticket = record.tickets.get(approval_id)
+        if ticket is None or ticket.expires_at <= now:
+            return ResultCode.APPROVAL_NOT_FOUND
+        if ticket.kind is not RequestKind.INPUT or ticket.blocking:
+            return ResultCode.UNSUPPORTED
+        if ticket.reserved:
+            return ResultCode.APPROVAL_ALREADY_DECIDED
+        del record.tickets[approval_id]
+        record.dismissed[ticket.provider_ref] = ticket.expires_at
+        while len(record.dismissed) > MAX_OPEN_REQUESTS:
+            del record.dismissed[next(iter(record.dismissed))]
+        self._resolved(record, ticket, "dismissed", now)
+        self._recompute(record)
+        return ResultCode.DISMISSED
 
     def _answer_now(
         self,

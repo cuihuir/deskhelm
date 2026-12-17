@@ -15,6 +15,13 @@ let sequence = 0;
 let retiredId;
 let pickingSession = false;
 let polling = false;
+let retryTicks = 0;
+let retryDelay = 1;
+
+function retryLater() {
+  retryTicks = retryDelay;
+  retryDelay = Math.min(16, retryDelay * 2);
+}
 let eventTail = Promise.resolve();
 let eventCount = 0;
 
@@ -114,47 +121,67 @@ async function select($, id) {
   const [cwd, surfaces] = await Promise.all([$.session.cwd(), $.session.surfaces()]);
   if (surfaces[0] !== "terminal" || await $.session.id() !== id) return;
   const pinned = await pinnedEffort($);
-  const scope = { id, number: ++sequence, ready: false, tools: new Map(), pinned };
+  const available = await controls($, pinned);
+  if (await $.session.id() !== id || id === retiredId || pickingSession) return;
+  // Keep the active turn, never transfer a command or permission to a new selection.
+  const scope = { id, number: ++sequence, ready: false, selecting: true,
+    turn: current?.turn, tools: new Map(), pinned };
   scope.effort = knownEffort(scope);
   current = scope;
-  const response = await event($, scope, "select", { cwd, approvals: true, controls: await controls($, pinned) });
+  retiredId = undefined;
+  const response = await event($, scope, "select", {
+    cwd, approvals: true, controls: available, turn_id: scope.turn,
+  });
+  if (current !== scope) return;
+  scope.selecting = false;
   scope.ready = response !== null && response !== staleScope;
   if (scope.ready) await publishCatalog($, scope);
+  else retryLater();
 }
 
 async function poll($) {
   if (polling) return;
+  if (retryTicks > 0) {
+    retryTicks -= 1;
+    return;
+  }
   polling = true;
   try {
     const id = await $.session.id();
     if (current && current.id !== id) retire($, current);
     if (id === retiredId) return;
-    if (!current && !pickingSession) await select($, id);
+    if (!current?.ready && !pickingSession) await select($, id);
     const scope = current;
     if (!scope?.ready) return;
     if (scope.steerAfterTurn && !scope.turn && !scope.submitting && !scope.configuring && !pickingSession) {
       void submitHeld($, scope);
     }
+    let proof;
+    if (scope.verify) {
+      const [cwd, surfaces] = await Promise.all([$.session.cwd(), $.session.surfaces()]);
+      if (current !== scope || await $.session.id() !== scope.id || pickingSession) return;
+      proof = { cwd, terminal: surfaces[0] === "terminal" };
+    }
     const response = await post($, "/poll", scope, {
+      ...proof,
       busy: Boolean(pickingSession || scope.turn || scope.submitting || scope.configuring || scope.tools.size
         || scope.steer || scope.steerAfterTurn),
       wait: true,
     });
-    if (response === staleScope && current === scope) {
-      // The vendor may reconnect after the host has expired this lease.
-      if (scope.turn) {
-        scope.ready = false;
-        scope.rebindAfterTurn = true;
-      } else {
-        current = undefined;
-      }
+    if (current !== scope) return;
+    if (response === staleScope || response === null) {
+      if (response === staleScope) scope.ready = false;
+      retryLater();
       return;
     }
+    retryDelay = 1;
+    scope.verify = response.verify === true;
     if (response?.command?.kind === "prompt") void submit($, scope, response.command);
     else if (response?.command?.kind === "configure") void configure($, scope, response.command);
     else if (response?.command?.kind === "interrupt") void interrupt($, scope, response.command);
     else if (response?.command?.kind === "steer") void steer($, scope, response.command);
   } catch {
+    retryLater();
     // The native terminal remains available when the mod API is unavailable.
   } finally {
     polling = false;
@@ -513,16 +540,28 @@ export function register(on) {
   }).catch(($, e, next) => next(e));
 
   on("turn.start", ($, e, next) => {
-    if (current?.ready && !e.agentId) {
+    if (current && !e.agentId) {
       current.turn = e.turnId;
+      current.failure = "";
       const data = { turn_id: e.turnId };
       if (current.submitting?.observed && current.submitting.observed === e.text) {
         data.command_id = current.submitting.id;
       }
-      void event($, current, "turn_start", data);
+      if (current.ready || current.selecting) void event($, current, "turn_start", data);
     }
     return next(e);
   });
+
+  // Claude Code 2.1.312 leaves turn.complete.answer empty on API failures.
+  // StopFailure carries the visible message after retries are exhausted.
+  on("classic.StopFailure", ($, e, next) => {
+    const scope = current;
+    if (scope?.ready && scope.turn && !e.agent_id && e.session_id === scope.id) {
+      const text = e.last_assistant_message || e.error_details || e.error;
+      if (typeof text === "string") scope.failure = text.slice(0, 4096);
+    }
+    return next(e);
+  }).catch(($, e, next) => next(e));
 
   on("turn.complete", ($, e, next) => {
     const scope = current;
@@ -535,15 +574,15 @@ export function register(on) {
         scope.steerAfterTurn = scope.steer;
         scope.steer = undefined;
       }
-      if (scope.rebindAfterTurn) {
-        current = undefined;
-      } else {
+      if (scope.ready || scope.selecting) {
         void event($, scope, "turn_complete", {
           turn_id: e.turnId,
           reason: e.reason,
+          failure: e.reason === "error" ? scope.failure : "",
           answer: typeof e.answer === "string" ? e.answer.slice(0, maxText) : "",
         });
       }
+      scope.failure = "";
     }
     return next(e);
   });

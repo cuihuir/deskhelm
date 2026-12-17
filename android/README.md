@@ -128,6 +128,17 @@ Scroll up in a conversation to read earlier replies without following new
 messages. Tap the floating down arrow (**回到最新消息**) above the composer
 to jump to the latest reply and resume following. It hides near the bottom.
 
+In **需要处理**, each question shows its first title and the number of
+questions if grouped. Tap **待回答** to jump to the corresponding form.
+**请在电脑终端回答** means the phone cannot submit that request. For Codex,
+use the form to associate an answer with its question. A regular chat
+message does not identify which pending question to close.
+
+If you handled a non-blocking question elsewhere, tap **×** beside it in
+**需要处理** or on its question card. Android and Web keep the question
+marked **已手动处理**. This clears the shared reminder without sending a
+reply. Blocking questions and approvals have no such button.
+
 When Claude Code calls `AskUserQuestion`, answer each item in **Agent 在提问**.
 Questions marked **可多选** start with no options checked. Select one or
 more options, add a written answer under **其他回答** if needed and tap

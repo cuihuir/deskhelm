@@ -192,7 +192,8 @@ A `SessionView` carries the key, `runtime`, `capabilities`, `lifecycle`
 `waiting_approval`, `waiting_input`, `observed`; a question that is not blocking reads
 `waiting_input` only once no turn runs), `turn_id`, `last_outcome`,
 `approvals` (each with `approval_id`, `kind`, `summary`, `expires_at`,
-`answerable`), `attention`, `opened_at`, `catalog_rev`, which counts the
+`answerable`, and optional `dismissible` for non-blocking input only),
+`attention`, `opened_at`, `catalog_rev`, which counts the
 catalogs the host has pushed (0 before the first), so a client knows when to
 query the catalog again, and `queued`, the number of prompts waiting for the
 session's turn to end.
@@ -248,6 +249,7 @@ has let it go.
 | `interrupt` | — | operator, device |
 | `approve`, `reject` | `approval_id` | operator, voice, device |
 | `answer` | `approval_id` of an input request, `answers` by question id | operator |
+| `dismiss_input` | `approval_id` of a non-blocking input request | operator |
 | `configure_session` | `model` and/or `effort` | operator |
 
 `issued_by` must equal the client's `client_id`. Every valid command gets one
@@ -256,6 +258,14 @@ has let it go.
 host's `effect_result`. An `answer` that names a question its request did not
 ask is `invalid_command`; one for a session whose `user_input` is not
 `answerable` is `unsupported`.
+
+Only offer manual dismissal when the ticket advertises `dismissible: true`.
+The Bridge accepts `dismiss_input` for an unexpired non-blocking input with
+no answer in flight, even if the native terminal owns the answer. It returns
+`dismissed` and publishes `input_resolved` with `by: "dismissed"` and no
+answers. No effect goes to the host. Within a session the Bridge remembers
+up to `MAX_OPEN_REQUESTS` dismissed provider references and their original
+expiry times in memory to suppress duplicate announcements on reconnect.
 
 A `submit_prompt` without `steer` waits in the session's queue while the
 session cannot start a turn: a turn runs, an approval, a blocking question or
@@ -274,7 +284,7 @@ leaves (ADR 0059).
 
 | Code | Meaning |
 |---|---|
-| `focused`, `dispatched`, `queued`, `withdrawn` | accepted |
+| `focused`, `dispatched`, `queued`, `withdrawn`, `dismissed` | accepted |
 | `queue_full` | the session already holds eight waiting prompts |
 | `prompt_not_queued` | the named prompt is on its way or no longer waits |
 | `expired`, `issuer_mismatch`, `invalid_command` | the envelope is wrong |
@@ -309,6 +319,12 @@ sessions; without it, a choice applies to the session's later turns only.
 - When a host connection closes, its session becomes `disconnected`, its
   approvals are dropped, and in-flight effects answer `dispatch_failed`. A
   disconnected session is removed after two minutes unless a host reopens it.
+  During that interval operator surfaces show 正在重连, keep the available
+  window visible and disable controls. A host may drop its socket without
+  sending `session_close` on temporary loss of native proof. Only the same
+  verified selection may reopen that key. Unsent effects from the old
+  connection must not be forwarded on the new one. A Bridge restart loses
+  the window.
   An observed session is removed immediately when its host disconnects.
 - Expired requests leave the console on the next tick. When a turn ends, its
   open requests are cancelled, except those that are not blocking.

@@ -213,6 +213,13 @@ and Claude Code, choose **立即发送** (send now) to add it to the running tur
 instead; Claude Code reads it after its next tool step. You can withdraw a
 waiting message, and it returns to the composer. [How queued messages work](docs/decisions/0059-queued-prompts-and-send-now.md)
 
+**What does 正在重连 (reconnecting) mean?** Leave the original terminal open.
+DeskHelm pauses controls while it checks the connection. The running Bridge
+keeps recent messages in memory for up to two minutes after disconnect.
+Controls return when the same session reconnects. A Bridge restart clears
+this window. Check the terminal before resending anything with an unknown
+outcome.
+
 **Why does a session say 仅发现 (discovered only)?** Run `deskhelm` first,
 then start `codex` or `claude` in a [terminal with shell integration](#start-codex-in-any-terminal-on-linux).
 An independently started session stays in its original terminal. To continue

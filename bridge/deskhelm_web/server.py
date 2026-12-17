@@ -370,7 +370,7 @@ def _control(value: object) -> tuple[str, SessionKey, dict[str, Any], str | None
         if not isinstance(prompt_id, str) or not COMMAND_ID.fullmatch(prompt_id):
             raise ValueError("prompt_id is invalid")
         return kind, key, {"prompt_id": prompt_id}, command_id
-    if kind in ("approve", "reject"):
+    if kind in ("approve", "reject", "dismiss_input"):
         return kind, key, {"approval_id": _identity(value.get("approval_id"))}, command_id
     if kind == "answer":
         # Answers by question id; the protocol's own check bounds them.
@@ -405,7 +405,8 @@ def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, previe
         # Older HTTP processes forward vendor flags but accept only prompt text.
         "max_attachment_bytes": MAX_FILE_BYTES if capabilities.get("prompt_attachment") else 0,
         "approvals": [
-            {name: ticket.get(name) for name in ("approval_id", "kind", "summary", "expires_at", "answerable")}
+            {name: ticket[name] for name in ("approval_id", "kind", "summary", "expires_at", "answerable", "dismissible")
+             if name in ticket}
             for ticket in view.get("approvals", [])
             if ticket.get("expires_at", 0) > now
         ],

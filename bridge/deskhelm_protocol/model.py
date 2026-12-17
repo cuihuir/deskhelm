@@ -541,6 +541,7 @@ class CommandKind(StrEnum):
     APPROVE = "approve"
     REJECT = "reject"
     ANSWER = "answer"
+    DISMISS_INPUT = "dismiss_input"
     CONFIGURE_SESSION = "configure_session"
     WITHDRAW_PROMPT = "withdraw_prompt"
     STEER_PROMPT = "steer_prompt"
@@ -662,6 +663,7 @@ _COMMAND_PAYLOADS = {
     CommandKind.APPROVE: _decision_payload,
     CommandKind.REJECT: _decision_payload,
     CommandKind.ANSWER: _answer_payload,
+    CommandKind.DISMISS_INPUT: _decision_payload,
     CommandKind.CONFIGURE_SESSION: _configure_payload,
     CommandKind.WITHDRAW_PROMPT: _queued_prompt_payload,
     CommandKind.STEER_PROMPT: _queued_prompt_payload,
@@ -700,8 +702,9 @@ class ResultCode(StrEnum):
     INVALID_COMMAND = "invalid_command"
     QUEUED = "queued"
     WITHDRAWN = "withdrawn"
+    DISMISSED = "dismissed"
     QUEUE_FULL = "queue_full"
     PROMPT_NOT_QUEUED = "prompt_not_queued"
 
 
-ACCEPTED_CODES = frozenset({ResultCode.FOCUSED, ResultCode.DISPATCHED, ResultCode.QUEUED, ResultCode.WITHDRAWN})
+ACCEPTED_CODES = frozenset({ResultCode.FOCUSED, ResultCode.DISPATCHED, ResultCode.QUEUED, ResultCode.WITHDRAWN, ResultCode.DISMISSED})

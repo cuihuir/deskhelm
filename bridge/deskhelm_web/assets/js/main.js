@@ -35,8 +35,9 @@ async function respond(kind, session, epoch, approvalId, answers) {
   if (epoch !== store.state.epoch || !store.canControl(session) || store.state.selected !== session.key
       || store.state.deciding.has(approvalId)) return;
   const ticket = store.selected().approvals.find((entry) => entry.approval_id === approvalId);
-  if (!ticket || !ticket.answerable || ticket.expires_at <= Date.now()
-      || ticket.kind !== (kind === "answer" ? "input" : "approval")) return;
+  const dismiss = kind === "dismiss_input";
+  if (!ticket || ticket.expires_at <= Date.now() || (dismiss ? !ticket.dismissible : !ticket.answerable)
+      || ticket.kind !== (dismiss || kind === "answer" ? "input" : "approval")) return;
   store.setDeciding(approvalId, true);
   await run(kind, session, { approval_id: approvalId, answers });
   if (epoch === store.state.epoch) store.setDeciding(approvalId, false);

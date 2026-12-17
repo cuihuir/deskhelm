@@ -763,6 +763,38 @@ class _NativeProxyFixture(unittest.TestCase):
 
 
 class NativeCodexTuiProxyTests(_NativeProxyFixture):
+    def test_questions_use_the_original_rpc_once_and_leave_secrets_in_the_tui(self):
+        self._select(1, "thread-a")
+        params = {"threadId": "thread-a", "turnId": "turn", "questions": [
+            {"id": "color", "question": "Color?", "options": [{"label": "red"}]},
+            {"id": "why", "question": "Why?", "options": None},
+        ]}
+        request = {"method": "item/tool/requestUserInput", "id": 20, "params": params}
+        self.upstream.send(request)
+        self.assertEqual(self.tui.receive_message(1), request)
+        ticket = self.approvals.get(timeout=1)
+        with self.assertRaises(ControlUndelivered):
+            self.proxy.resolve_approval(ticket.token, "accept")
+        with self.assertRaises(ControlUndelivered):
+            self.proxy.resolve_input(ticket.token, {"color": ("red",)})
+        self.proxy.resolve_input(ticket.token, {"color": ("red",), "why": ("I like it",)})
+        response = {"id": 20, "result": {"answers": {
+            "color": {"answers": ["red"]}, "why": {"answers": ["I like it"]},
+        }}}
+        self.assertEqual(self.upstream.receive(), response)
+        resolved = {"method": "serverRequest/resolved", "params": {"threadId": "thread-a", "requestId": 20}}
+        self.upstream.send(resolved)
+        self.assertEqual(self.tui.receive_message(1), resolved)
+        self.tui.send_message(response)
+        self.assertIsNone(self.upstream.receive(timeout_seconds=0.1))
+
+        request["id"] = 21
+        params["questions"][1]["isSecret"] = True
+        self.upstream.send(request)
+        self.assertEqual(self.tui.receive_message(1), request)
+        with self.assertRaises(Empty):
+            self.approvals.get(timeout=0.1)
+
     def test_shares_native_connection_and_routes_colliding_rpc_ids(self) -> None:
         initialize = {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "codex-tui"}}}
         self.tui.send_message(initialize)

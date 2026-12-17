@@ -21,6 +21,7 @@ import uuid
 
 from deskhelm_host.attachments import resolve_attachment
 from deskhelm_host.driver import FactSink, SessionState
+from deskhelm_host.errors import emit_turn_error
 from deskhelm_host.vendor import MAX_LINE_BYTES, VendorClosed, VendorProcess
 from deskhelm_protocol.model import MAX_DETAIL_CHARS
 from deskhelm_protocol.model import MAX_TEXT_CHARS as MAX_REPLY_CHARS
@@ -163,7 +164,7 @@ class AcpSession:
         cwd: Path,
         *,
         runtime_version: str,
-        adapter_version: str = "0.9.2",
+        adapter_version: str = "0.9.3",
         vendor: VendorProcess | None = None,
         clock: Callable[[], int] = lambda: int(time.time() * 1000),
     ) -> None:
@@ -436,7 +437,10 @@ class AcpSession:
         if self._interrupting or stop in {"cancelled", "canceled"}:
             meta: dict[str, Any] = {"status": "interrupted"}
         elif result is None or stop in {"refusal", "error", "failed"}:
-            message = str((value.get("error") or {}).get("message", "")) if isinstance(value.get("error"), dict) else ""
+            error = value.get("error")
+            message = error.get("message") if isinstance(error, dict) else None
+            message = message if isinstance(message, str) else ""
+            emit_turn_error(self._emit, message)
             failure = Failure.USAGE_LIMIT if "limit" in message.lower() else Failure.PROVIDER
             meta = {"status": "failed", "failure": failure.value}
         else:

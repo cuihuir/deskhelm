@@ -20,6 +20,7 @@ from typing import Any, Callable
 import uuid
 
 from deskhelm_host.driver import FactSink, SessionState
+from deskhelm_host.errors import emit_turn_error
 from deskhelm_protocol import (
     ApprovalOverflow,
     ApprovalSupport,
@@ -154,13 +155,14 @@ class CodexSession:
         *,
         socket_path: Path,
         runtime_version: str,
-        adapter_version: str = "0.9.2",
+        adapter_version: str = "0.9.3",
         tui_proxy_socket_path: Path | None = None,
         approvals: ApprovalSupport = ApprovalSupport.ANSWERABLE,
         user_input: InputSupport = InputSupport.ANSWERABLE,
         refresh_catalog: bool = True,
         clock: Callable[[], int] = lambda: int(time.time() * 1000),
         bind: Callable[[SessionKey | None], None] | None = None,
+        suspend: Callable[[], None] | None = None,
         session_id_prefix: str | None = None,
         **adapter_options: Any,
     ) -> None:
@@ -186,6 +188,7 @@ class CodexSession:
             client_version=adapter_version,
             tui_proxy_socket_path=tui_proxy_socket_path,
             on_binding=self._on_binding if bind is not None else None,
+            on_disconnect=self._on_disconnect if suspend is not None else None,
             on_model_settings_changed=lambda: self._refresh_catalog(retry_if_busy=True),
             **adapter_options,
         )
@@ -193,6 +196,8 @@ class CodexSession:
         self._clock = clock
         self._lock = Lock()
         self._bind = bind
+        self._suspend = suspend
+        self._suspended: SessionKey | None = None
         self._session_id_prefix = session_id_prefix or "codex"
         self._initial_binding: SessionKey | None = None
         self._binding: SessionKey | None = None
@@ -251,6 +256,9 @@ class CodexSession:
 
         return self._adapter.perform_bound(perform)
 
+    def lease_lost(self, key: SessionKey) -> None:
+        self._adapter.cancel_unsent(lambda: self._binding == key)
+
     def initial_binding(self) -> SessionKey | None:
         with self._lock:
             return self._initial_binding
@@ -302,7 +310,7 @@ class CodexSession:
             # prompt instead of steering.
             before = self._adapter.pending_user_input_count() if inputs else 0
             outcome = self._call(self._adapter.submit_prompt, ControlKind.SUBMIT_PROMPT, payload, command_id)
-            answered = outcome is EffectOutcome.ACCEPTED and before == 1 and self._adapter.pending_user_input_count() == 0
+            answered = outcome is EffectOutcome.ACCEPTED and before == 1
         except ValueError:
             pass
         finally:
@@ -334,14 +342,7 @@ class CodexSession:
         )
         outcome = self._call(handler, kind, payload, command_id, expires_at=request.expires_at)
         if outcome is EffectOutcome.ACCEPTED:
-            def forget(sent: bool) -> None:
-                if sent:
-                    with self._lock:
-                        if self._requests.get(provider_ref) is request:
-                            self._requests.pop(provider_ref)
-
-            if not self._adapter.after_delivery(forget):
-                forget(True)
+            self._forget_after_delivery(provider_ref, request)
         return outcome
 
     def _answer(self, command_id: str, provider_ref: str, answers: dict[str, list[str]]) -> EffectOutcome:
@@ -352,9 +353,18 @@ class CodexSession:
         payload = AnswerInputPayload(provider_ref, {question_id: tuple(items) for question_id, items in answers.items()})
         outcome = self._call(self._adapter.answer_input, ControlKind.ANSWER_INPUT, payload, command_id)
         if outcome is EffectOutcome.ACCEPTED:
-            with self._lock:
-                self._requests.pop(provider_ref, None)
+            self._forget_after_delivery(provider_ref, request)
         return outcome
+
+    def _forget_after_delivery(self, provider_ref: str, request: OpenRequest) -> None:
+        def forget(sent: bool) -> None:
+            if sent:
+                with self._lock:
+                    if self._requests.get(provider_ref) is request:
+                        self._requests.pop(provider_ref)
+
+        if not self._adapter.after_delivery(forget):
+            forget(True)
 
     def _configure(self, payload: dict[str, Any]) -> EffectOutcome:
         with self._lock:
@@ -421,12 +431,26 @@ class CodexSession:
 
     # Adapter output ----------------------------------------------------
 
+    def _on_disconnect(self) -> None:
+        with self._lock:
+            if self._binding is None or self._suspend is None:
+                return
+            self._suspended, self._binding = self._binding, None
+            self._selection_epoch += 1
+            self._ready = self._attention = False
+            self._turn = self._pending_turn = None
+            self._submitting.clear()
+            self._requests.clear()
+            self._catalog, self._catalog_at = None, 0.0
+            self._suspend()
+
     def _on_binding(self, thread_id: str, subscribed: bool, turn_id: str) -> None:
         bind = self._bind
         if bind is None:
             return
         with self._lock:
             if thread_id != self._selection:
+                self._suspended = None
                 self._selection = thread_id
                 self._selection_epoch += 1
                 self._binding = None
@@ -440,7 +464,8 @@ class CodexSession:
                 return
             suffix = uuid.uuid4().hex
             prefix = self._session_id_prefix[: MAX_IDENTITY_CHARS - len(suffix) - 1].rstrip()
-            binding = SessionKey(self._key.agent_id, f"{prefix}-{suffix}", self._key.project_id)
+            binding = self._suspended or SessionKey(self._key.agent_id, f"{prefix}-{suffix}", self._key.project_id)
+            self._suspended = None
             self._binding = binding
             if self._initial_binding is None:
                 self._initial_binding = binding
@@ -582,6 +607,9 @@ class CodexSession:
         opened_by = self._turn.command_id if self._turn is not None else self._pending_turn
         if code in _TURN_ENDINGS:
             status, failure = _TURN_ENDINGS[code]
+            if code == "codex_turn_failed":
+                emit_turn_error(self._emit, message)
+                message = ""
         elif correlation and correlation == opened_by:
             status, failure = "failed", _COMMAND_FAILURES.get(code, Failure.PROVIDER)
             self._ensure_turn_locked()

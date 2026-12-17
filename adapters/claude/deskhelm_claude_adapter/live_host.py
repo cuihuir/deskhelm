@@ -20,6 +20,7 @@ from typing import Any, Callable
 from uuid import UUID, uuid4
 
 from deskhelm_host.driver import SessionState
+from deskhelm_host.errors import emit_turn_error
 from deskhelm_host.link import BridgeLink
 from deskhelm_protocol import (
     ApprovalOverflow, ApprovalSupport, CapabilityMatrix, EffectKind, EffectOutcome, FactKind,
@@ -35,6 +36,7 @@ from .live_transport import LiveTransport, live_marker_address, process_start_ti
 from .questions import QUESTION_TOOL, answer_map, questions
 
 _HEARTBEAT_SECONDS = 12
+_RECOVERY_SECONDS = 120
 _POLL_WAIT_SECONDS = 4
 _OFFER_SECONDS = 2
 _ACK_SECONDS = 4
@@ -175,7 +177,7 @@ class LiveClaude:
         self, project: Path, bridge: Path, version: str, pid: int, start_time: int,
         executable: str | None = None,
     ) -> None:
-        self.runtime = RuntimeIdentity("deskhelm-claude-live", "0.9.2", "claude-code", version[:128] or "claude-code")
+        self.runtime = RuntimeIdentity("deskhelm-claude-live", "0.9.3", "claude-code", version[:128] or "claude-code")
         self.capabilities = _capabilities()
         self._project = project.resolve()
         self._pid = pid
@@ -187,6 +189,7 @@ class LiveClaude:
         self._native_id: UUID | None = None
         self._sequence = 0
         self._last_seen = 0.0
+        self._paused = False
         self._reservation: ExitStack | None = None
         self._marker: socket.socket | None = None
         self._turn: str | None = None
@@ -204,10 +207,12 @@ class LiveClaude:
         self._reply: str | None = None
         self._tools: dict[str, str] = {}
         self._declined: set[str] = set()
+        self._gap_messages: list[tuple[dict[str, Any], dict[str, Any]]] | None = None
         self._first_facts: list[tuple[FactKind, dict[str, Any], dict[str, Any]]] | None = None
         self.link = BridgeLink(
             bridge, None, self, client_id=f"claude-live-{uuid4().hex}",
             perform_bound=self.perform_bound, capture_state=self.state, io_timeout=1,
+            lease_lost=self._lease_lost,
         )
 
     def _select(self, message: dict[str, Any], native_id: UUID, sequence: int) -> bool:
@@ -218,6 +223,7 @@ class LiveClaude:
         cwd = message.get("cwd")
         if not isinstance(cwd, str) or not Path(cwd).is_absolute() or Path(cwd).resolve() != self._project:
             return False
+        turn = identity_field(message["turn_id"], "turn id") if "turn_id" in message else None
         reservation = ExitStack()
         try:
             reserve = reservation.enter_context(native_session_lease(None, resume=False, executable=""))
@@ -239,27 +245,47 @@ class LiveClaude:
         ) if isinstance(controls, list) else frozenset())
         self._first_facts = []
         self.link.bind(self._key)
+        if turn is not None:
+            self._event({"type": "turn_start", "turn_id": turn})
         return True
 
+    def _pause(self) -> None:
+        if self._paused:
+            return
+        self._paused = True
+        if self._gap_messages is None:
+            self._gap_messages = []
+        self.link.suspend()
+        self._cancel_pending()
+
+    def _lease_lost(self, key: SessionKey) -> None:
+        with self._changed:
+            if key == self._key:
+                self._cancel_pending()
+
+    def _cancel_pending(self) -> None:
+        for pending in (self._submit, self._control):
+            if pending is not None:
+                _settle(pending.result, "unknown" if pending.offered else "undelivered")
+        self._submit = None
+        self._control = None
+        for ref, permit in tuple(self._permissions.items()):
+            if permit.result is not None:
+                self._end_permission(ref, "cancelled", "unknown" if permit.offered else "undelivered")
+        self._changed.notify_all()
+
     def _retire(self) -> None:
+        self._paused = False
         if self._steer is not None and self._key is not None and not self._steer.published:
             self._message("system", f"DeskHelm could not hand this message to Claude: {self._steer.text}")
         self._steer = None
         self._key = None
         self._native_id = None
         self._turn = None
-        self._first_facts = None
+        self._first_facts = self._gap_messages = None
         self._poll_waiter = None
         self.link.bind(None)
-        if self._submit is not None:
-            _settle(self._submit.result, "unknown" if self._submit.offered else "undelivered")
-            self._submit = None
-        if self._control is not None:
-            _settle(self._control.result, "unknown" if self._control.offered else "undelivered")
-            self._control = None
-        for permit in self._permissions.values():
-            if permit.result is not None:
-                _settle(permit.result, "unknown" if permit.offered else "undelivered")
+        self._cancel_pending()
         self._permissions.clear()
         self._seen_permissions.clear()
         self._catalog = None
@@ -286,9 +312,11 @@ class LiveClaude:
             if self._key is None:
                 return
             now = time.monotonic()
-            if not self._foreground() or now - self._last_seen >= _HEARTBEAT_SECONDS:
+            if not self._foreground() or now - self._last_seen >= _RECOVERY_SECONDS:
                 self._retire()
                 return
+            if now - self._last_seen >= _HEARTBEAT_SECONDS:
+                self._pause()
             if self._submit is not None and now >= self._submit.deadline:
                 _settle(self._submit.result, "unknown" if self._submit.offered else "undelivered")
                 self._submit = None
@@ -303,10 +331,10 @@ class LiveClaude:
                     self._end_permission(provider_ref, "expired")
                 elif not permit.offered and not permit.asking and now - permit.asked >= _PERMISSION_GRACE_SECONDS:
                     self._end_permission(provider_ref, "cancelled")
-            if self.link.connected_session() != self._key:
-                self._close_marker()
+            if self._paused or self.link.connected_session() != self._key:
                 return
             self._flush_first_facts()
+            self._flush_gap_messages()
             if self._marker is None and self._native_id is not None:
                 marker = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
                 try:
@@ -332,6 +360,11 @@ class LiveClaude:
                 permit.request for permit in self._permissions.values() if not permit.offered
             ), catalog=self._catalog)
 
+    def _flush_gap_messages(self) -> None:
+        for meta, content in self._gap_messages or ():
+            self.link.emit(FactKind.MESSAGE, meta, content)
+        self._gap_messages = None
+
     def _flush_first_facts(self) -> None:
         if self._first_facts is not None:
             for kind, meta, content in self._first_facts:
@@ -348,6 +381,15 @@ class LiveClaude:
             else:
                 self._first_facts.append((kind, meta, content or {}))
                 return
+        # A final answer may be the first event after wake, before the
+        # verification poll. Keep only bounded display messages. Turn state
+        # and requests are rebuilt from state(), never replayed as commands.
+        if self._gap_messages is not None and kind is FactKind.MESSAGE:
+            if self.link.connected_session() != self._key:
+                self._gap_messages.append((meta, content or {}))
+                del self._gap_messages[:-_MAX_STARTUP_FACTS]
+                return
+            self._flush_gap_messages()
         self.link.emit(kind, meta, content)
 
     def perform_bound(
@@ -364,7 +406,7 @@ class LiveClaude:
         detected = conflict.check(native_id, self._pid)
         with self._changed:
             now = time.monotonic()
-            if session != self._key or not self._foreground() or now - self._last_seen >= _HEARTBEAT_SECONDS:
+            if session != self._key or self._paused or not self._foreground() or now - self._last_seen >= _HEARTBEAT_SECONDS:
                 return EffectOutcome.UNDELIVERED
             if detected:
                 self._message("system", "Another Claude process has this session open. DeskHelm paused prompts, "
@@ -454,9 +496,20 @@ class LiveClaude:
                 if self._native_id != native_id or self._sequence != sequence or self._key is None:
                     return 409, {}
                 if time.monotonic() - self._last_seen >= _HEARTBEAT_SECONDS:
-                    self._retire()
-                    return 409, {}
-                self._last_seen = time.monotonic()
+                    self._pause()
+                if self._paused and path == "/poll":
+                    if "cwd" not in message:
+                        return 200, {"verify": True}
+                    cwd = Path(message["cwd"])
+                    if (not cwd.is_absolute() or cwd.resolve() != self._project
+                            or message.get("terminal") is not True
+                            or self._writer_conflict.check(native_id, self._pid)):
+                        self._retire()
+                        return 409, {}
+                    self._paused = False
+                    self.link.bind(self._key)
+                if not self._paused:
+                    self._last_seen = time.monotonic()
                 if path == "/event":
                     self._event(message)
                 elif path == "/poll":
@@ -552,6 +605,7 @@ class LiveClaude:
         if reason == "aborted":
             meta["status"] = "interrupted"
         elif reason == "error":
+            emit_turn_error(self._emit, message.get("failure") or message.get("answer"))
             meta.update(status="failed", failure=Failure.PROVIDER.value)
         else:
             # The answer repeats the last reply block, unless the mod dropped
@@ -669,7 +723,7 @@ class LiveClaude:
             self._poll_waiter = connection
             try:
                 deadline = time.monotonic() + _POLL_WAIT_SECONDS
-                while self._key == key and self._submit is None and self._control is None and self._turn is None:
+                while self._key == key and not self._paused and self._submit is None and self._control is None and self._turn is None:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break

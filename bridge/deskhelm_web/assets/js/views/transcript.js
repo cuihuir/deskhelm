@@ -236,6 +236,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
 
   function input(item) {
     const status = questionStatus(item);
+    const viewedEpoch = epoch;
     cardStates.set(`${key}\u001f${item.id}`, status.signature);
     const node = h(
       "div",
@@ -246,6 +247,11 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
         icon("question"),
         h("strong", { text: status.ticket ? "Agent 在提问" : "Agent 的提问" }),
         status.ticket ? h("span", { class: "approval-time", dataset: { expires: String(status.ticket.expires_at) }, text: countdown(status.ticket.expires_at) }) : null,
+        status.ticket?.dismissible ? h("button", {
+          class: "icon-button dismiss-input", type: "button", disabled: status.busy,
+          title: "标记为已处理，不向 Agent 发送回答", "aria-label": "清除提问提醒",
+          on: { click: () => actions.respond("dismiss_input", status.session, viewedEpoch, item.approval_id) },
+        }, icon("cross")) : null,
       ),
     );
     if (!status.questions.length) {

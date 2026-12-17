@@ -50,8 +50,10 @@ Selections require a writable user root in the launch directory.
 The explicit full-access launch checks Codex's effective sandbox and approval
 policy before granting operator controls. Other CLI argument combinations
 still participate in terminal presence discovery (ADR 0052).
-Read-only history, a cached subagent pane, and synchronous
-questions belong to the native UI. Keyboard and operator submissions can
+Read-only history, cached subagent panes and secret questions stay in the
+native UI. Web and Android can answer non-secret questions (ADR 0046).
+Route synchronous replies through the original TUI request, with one winner
+between the keyboard and the operator. Keyboard and operator submissions can
 contain identical text; correlate operator echoes by the vendor's client
 message ID. Unsupported selection or a lost connection must fence pending
 operator writes while allowing the native terminal to continue.

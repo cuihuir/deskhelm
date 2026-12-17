@@ -50,6 +50,7 @@ class BridgeLink:
         perform_bound: Callable[
             [SessionKey, EffectKind, dict[str, Any]], EffectOutcome | Future[EffectOutcome]
         ] | None = None,
+        lease_lost: Callable[[SessionKey], None] | None = None,
         capture_state: Callable[[Callable[[], None]], SessionState] | None = None,
         reconnect_initial: float = 0.2,
         reconnect_max: float = 5.0,
@@ -61,6 +62,7 @@ class BridgeLink:
         self.client_id = client_id
         self.ensure_bridge = ensure_bridge
         self._perform_bound = perform_bound
+        self._lease_lost = lease_lost
         self._capture_state = capture_state
         self.reconnect_initial = reconnect_initial
         self.reconnect_max = reconnect_max
@@ -68,6 +70,7 @@ class BridgeLink:
         self.opened = Event()
         self._stop = Event()
         self._changed = Event()
+        self._paused = False
         self._lock = Lock()
         self._sock: socket.socket | None = None
         self._socket_session: SessionKey | None = None
@@ -80,11 +83,22 @@ class BridgeLink:
         self._thread = Thread(target=self._run, name="deskhelm-host-link", daemon=True)
         self._thread.start()
 
+    def suspend(self) -> None:
+        """Drop just the transport lease until the driver verifies its selection."""
+        with self._lock:
+            self._paused = True
+            self.opened.clear()
+            self._opening_facts = None
+            self._changed.set()
+            if self._sock is not None:
+                _shutdown(self._sock)
+
     def bind(self, session: SessionKey | None) -> None:
         """Select the next lease. Its predecessor's receipts stay on its socket."""
         with self._lock:
-            if session == self.session:
+            if session == self.session and not self._paused:
                 return
+            self._paused = False
             self.session = session
             self._opening_facts = None
             self.opened.clear()
@@ -138,7 +152,7 @@ class BridgeLink:
         while not self._stop.is_set():
             sock: socket.socket | None = None
             with self._lock:
-                session = self.session
+                session = None if self._paused else self.session
                 self._changed.clear()
             try:
                 # Only the first open may start a Bridge. A Bridge that later
@@ -215,7 +229,7 @@ class BridgeLink:
             ],
         }
         with self._lock:
-            if session != self.session or self._stop.is_set():
+            if session != self.session or self._changed.is_set() or self._stop.is_set():
                 raise OSError("the binding changed before the session opened")
             sock.sendall(encode_frame(opening))
         result = _expect(sock, decoder, frames, MessageType.SESSION_OPEN_RESULT)
@@ -224,7 +238,7 @@ class BridgeLink:
         with self._lock:
             self._sock, self._seq = sock, 0
             self._socket_session = session
-            if session != self.session or self._stop.is_set():
+            if session != self.session or self._changed.is_set() or self._stop.is_set():
                 return
             if self._opening_overflow:
                 # Snapshot again rather than replay an incomplete fact stream.
@@ -244,7 +258,7 @@ class BridgeLink:
 
     def _buffer_opening_facts(self, session: SessionKey) -> None:
         with self._lock:
-            if session != self.session or self._stop.is_set():
+            if session != self.session or self._changed.is_set() or self._stop.is_set():
                 raise OSError("the binding changed before the session opened")
             self._opening_facts = []
             self._opening_overflow = False
@@ -271,6 +285,9 @@ class BridgeLink:
                     raise LinkRefused(str(frame.get("code") or "error"))
 
     def _perform(self, sock: socket.socket, session: SessionKey, frame: dict[str, Any]) -> None:
+        with self._lock:
+            if self._changed.is_set() or self._sock is not sock:
+                return
         effect_id = frame.get("effect_id")
         try:
             kind = EffectKind(frame.get("kind"))
@@ -350,6 +367,10 @@ class BridgeLink:
                     pass
             _shutdown(sock)
             sock.close()
+        # Drivers may take their own locks and complete futures that call back
+        # into this link. Fence unsent work before opening the next socket.
+        if previous is not None and self._lease_lost is not None and not retired and not self._stop.is_set():
+            self._lease_lost(previous)
 
 
 def _expect(

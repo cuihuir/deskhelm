@@ -1037,6 +1037,13 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     check("a question answered in the agent's own interface shows that answer",
           "9090" in native.locator(".question-answer").text_content())
 
+    question("q4", "Already handled?", ["A", "B"])
+    handled = page.locator(".question-card", has_text="Already handled?")
+    handled.get_by_role("button", name="清除提问提醒").click(timeout=5000)
+    handled.locator(".approval-state", has_text="已手动处理").wait_for(timeout=5000)
+    check("dismissing a question retains the card without dispatching an answer",
+          not handled.locator("form").count() and codex.performed.empty())
+
     # Focus, details, and switching.
     page.click("#topbar .button.ghost")
     page.locator("#topbar .button.ghost.is-on").wait_for(timeout=5000)
@@ -1300,6 +1307,17 @@ def main() -> int:
                     view.goto(f"http://127.0.0.1:{web.port}/?token={TOKEN}")
                 try:
                     run(page, mobile, drivers, check, args.screenshots, restart_bridge)
+                    user_message(codex, "gap", "Before the transport gap")
+                    retained = page.locator(".items", has_text="Before the transport gap")
+                    retained.wait_for(timeout=5000)
+                    links[0].suspend()
+                    page.locator("#session-list .session", has_text="正在重连").wait_for(timeout=5000)
+                    check("reconnecting keeps the transcript and disables sending",
+                          retained.is_visible() and page.locator("#prompt").is_disabled())
+                    links[0].bind(CODEX)
+                    page.locator("#prompt:not([disabled])").wait_for(timeout=5000)
+                    check("same-session reconnect restores control without a prompt",
+                          retained.is_visible() and codex.performed.empty())
                     for key in (*NATIVE_GROK, NATIVE_CODEX, *NATIVE_CLAUDE):
                         native_driver = ScriptedDriver(capabilities(
                             interrupt=False, approvals=ApprovalSupport.NONE, presence_only=True

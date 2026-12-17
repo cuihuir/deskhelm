@@ -258,7 +258,7 @@ class Transcript:
     def _input_resolution(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         item = self._items.get("i:" + _identity(payload.get("request_id")))
         by = payload.get("by")
-        if item is None or by not in _RESOLUTIONS:
+        if item is None or (by != "dismissed" and by not in _RESOLUTIONS):
             return []
         item["resolution"] = by
         item["answers"] = _answers(payload.get("answers"))

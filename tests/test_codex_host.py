@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import Future
 import io
+import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -19,7 +20,7 @@ from deskhelm_codex_adapter.host import accepts_remote_tui_options, codex_socket
 from deskhelm_codex_adapter.tui_permissions import CodexLaunchPermissions
 from deskhelm_core.server import BridgeServer
 from deskhelm_host import BridgeLink
-from deskhelm_protocol import ApprovalSupport, EffectKind, EffectOutcome, FactKind, ResolvedBy, SessionKey
+from deskhelm_protocol import ApprovalSupport, EffectKind, EffectOutcome, FactKind, InputSupport, ResolvedBy, SessionKey
 from tests.helpers.v2 import command, operator, session_view
 
 
@@ -238,6 +239,7 @@ class CodexHostTests(unittest.TestCase):
                     native_callbacks=callbacks, native_workspace=cwd,
                     fallback_startup_resume=mock.ANY if resume else None,
                 )
+                self.assertIs(driver.call_args.kwargs["user_input"], InputSupport.ANSWERABLE)
                 self.assertIs(driver.call_args.kwargs["approvals"], ApprovalSupport.NONE if yolo else ApprovalSupport.ANSWERABLE)
 
 
@@ -262,6 +264,8 @@ class _ScriptedAppServer:
             message = self.incoming.get(timeout=timeout_seconds)
         except Empty:
             return None
+        if isinstance(message, OSError):
+            raise message
         if message is None:
             self.paused.set()
             self.release.wait(3)
@@ -289,6 +293,9 @@ class _ScriptedProxy:
     def resolve_approval(self, token, decision, *, receipt=None):
         self.decisions.put((token, decision, receipt))
 
+    def resolve_input(self, token, answers, *, receipt=None):
+        self.decisions.put((token, answers, receipt))
+
     def approval(self, thread, token="approval"):
         self.approve(ProxiedApprovalRequest(
             token, token, "item/commandExecution/requestApproval",
@@ -311,6 +318,7 @@ class CodexNativeChannelBindingTests(unittest.TestCase):
         self.driver = CodexSession(
             SessionKey("codex", "local", "demo"), socket_path=Path("/tmp/deskhelm-native-test.sock"),
             runtime_version="codex-cli 0.173.0", bind=self.bindings.append, refresh_catalog=False,
+            suspend=lambda: self.bindings.append(None),
             native_tui_factory=create_proxy, native_cwd=self.cwd,
             transport_factory=lambda: self.fail("native TUI must not open an independent RPC transport"),
         )
@@ -328,6 +336,155 @@ class CodexNativeChannelBindingTests(unittest.TestCase):
     def _submit(self, key, command_id, steer=False):
         payload = {"command_id": command_id, "text": "hello", **({"steer": True} if steer else {})}
         return self.driver.perform_bound(key, EffectKind.SUBMIT, payload)
+
+    def test_completed_plan_explains_the_terminal_picker_once_without_submitting(self):
+        self._select("a", status="active")
+        params = {"threadId": "a", "turnId": "t"}
+        for item_id in ("plan-1", "plan-2"):
+            self.callbacks.receive({"method": "item/completed", "params": {
+                **params, "item": {"type": "plan", "id": item_id, "text": "Proposed plan"}}})
+        self.assertFalse(any(meta.get("role") == "system" for _, meta, _ in self.facts if meta))
+        for turn_id in ("t", "next"):
+            self.callbacks.receive({"method": "turn/completed", "params": {
+                "threadId": "a", "turn": {"id": turn_id, "status": "completed", "items": []}}})
+        notice, = [body["text"] for kind, meta, body in self.facts
+                   if kind is FactKind.MESSAGE and meta["role"] == "system"]
+        self.assertIn("电脑的 Codex 终端", notice)
+        self.assertIn("Implement this plan?", notice)
+        self.assertEqual(len(notice.splitlines()), 4)
+        self.assertFalse(self.driver.state().open_requests)
+        self.callbacks.flush(self.sender)
+        self.assertEqual(self.sent, [])
+
+    def test_no_terminal_picker_notice_for_interruption_prose_or_an_old_selection(self):
+        self._select("a")
+        for turn_id, item_type, status in (("t", "plan", "interrupted"), ("u", "agentMessage", "completed"),
+                                           ("v", "plan", "completed")):
+            self.callbacks.receive({"method": "item/completed", "params": {
+                "threadId": "a", "turnId": turn_id,
+                "item": {"type": item_type, "id": "item-" + turn_id, "text": "Implement this plan?"}}})
+            if turn_id == "v":
+                self._select("b")
+            self.callbacks.receive({"method": "turn/completed", "params": {
+                "threadId": "b" if turn_id == "v" else "a",
+                "turn": {"id": turn_id, "status": status, "items": []}}})
+        self.assertFalse(any(meta.get("role") == "system" for _, meta, _ in self.facts if meta))
+
+    def test_native_async_questions_use_the_selected_turn_and_survive_failed_delivery(self):
+        key = self._select("a", status="active")
+        question = {"method": "item/completed", "params": {"threadId": "a", "turnId": "t", "item": {
+            "type": "agentMessage", "id": "call_1", "text": "Choose", "questions": [
+                {"title": "Which?", "options": ["A", "B"]}, {"title": "Why?", "options": None},
+            ]}}}
+        self.callbacks.receive(question)
+        request, = self.driver.state().open_requests
+        self.assertTrue(request.answerable)
+        self.assertFalse(request.blocking)
+        self.assertEqual(request.questions[0]["options"][1]["label"], "B")
+        payload = {"command_id": "c1", "provider_ref": request.provider_ref, "answers": {"0": ["B"], "1": ["理由"]}}
+        failed = self.driver.perform_bound(key, EffectKind.ANSWER, payload)
+        self.callbacks.flush(mock.Mock(send_message=mock.Mock(side_effect=ControlUndelivered())))
+        self.assertIs(failed.result(), EffectOutcome.UNDELIVERED)
+        self.assertTrue(self.driver.state().open_requests)
+        pending = self.driver.perform_bound(key, EffectKind.ANSWER, dict(payload, command_id="c2"))
+        self.callbacks.flush(self.sender)
+        self.assertIs(pending.result(), EffectOutcome.ACCEPTED)
+        sent, = self.sent
+        self.assertEqual(sent["method"], "turn/steer")
+        self.assertEqual(sent["params"]["expectedTurnId"], "t")
+        replies = json.loads(sent["params"]["input"][0]["text"].splitlines()[1])
+        self.assertEqual([reply["answer"] for reply in replies], ["B", "理由"])
+        self.assertEqual(json.loads(replies[1]["questionItemId"]), ["request_user_input_async", "call_1", 1])
+        self.callbacks.receive(question)
+        self.assertFalse(self.driver.state().open_requests)
+
+    def test_keyboard_answer_cancels_an_unwritten_async_reply(self):
+        key = self._select("a")
+        self.callbacks.receive({"method": "item/completed", "params": {"threadId": "a", "item": {
+            "type": "agentMessage", "id": "call_1", "text": "Choose",
+            "questions": [{"title": "Which?", "options": ["A", "B"]}]}}})
+        request, = self.driver.state().open_requests
+        pending = self.driver.perform_bound(key, EffectKind.ANSWER, {
+            "command_id": "c1", "provider_ref": request.provider_ref, "answers": {"0": ["B"]}})
+        reply = json.dumps([{"answer": "A", "question": "Which?",
+                             "questionItemId": json.dumps(["request_user_input_async", "call_1", 0])}])
+        text = f"<send_user_message_question_reply>\n{reply}\n</send_user_message_question_reply>"
+        self.callbacks.receive({"method": "item/completed", "params": {"threadId": "a", "item": {
+            "type": "userMessage", "id": "reply", "content": [{"type": "text", "text": text}]}}})
+        self.callbacks.flush(self.sender)
+        self.assertTrue(pending.cancelled())
+        self.assertEqual(self.sent, [])
+        self.assertFalse(self.driver.state().open_requests)
+        self.assertEqual([body for kind, _, body in self.facts if kind is FactKind.REQUEST_RESOLVED],
+                         [{"answers": {"0": ["A"]}}])
+        next_prompt = self._submit(key, "next")
+        self.callbacks.flush(self.sender)
+        self.assertIs(next_prompt.result(), EffectOutcome.ACCEPTED)
+
+    def test_native_input_uses_proxy_receipt_and_keyboard_can_still_answer(self):
+        key = self._select("a")
+        params = {"threadId": "a", "turnId": "t", "questions": [
+            {"id": "color", "question": "Color?", "options": [{"label": "red"}]}]}
+        self.proxy.approve(ProxiedApprovalRequest("token", 4, "item/tool/requestUserInput", params))
+        request, = self.driver.state().open_requests
+        self.assertTrue(request.answerable and request.blocking)
+        payload = {"command_id": "c1", "provider_ref": request.provider_ref, "answers": {"color": ["red"]}}
+        pending = self.driver.perform_bound(key, EffectKind.ANSWER, payload)
+        token, answers, receipt = self.proxy.decisions.get(timeout=1)
+        self.assertEqual((token, answers), ("token", {"color": ("red",)}))
+        self.assertIs(pending, receipt)
+        receipt.cancel()
+        self.assertTrue(self.driver.state().open_requests)
+        self.proxy.resolve(token, ResolvedBy.NATIVE)
+        self.assertFalse(self.driver.state().open_requests)
+        self.assertIs(self.driver.perform_bound(key, EffectKind.ANSWER, payload), EffectOutcome.UNDELIVERED)
+        self.callbacks.flush(self.sender)
+        self.assertEqual(self.sent, [])
+
+    def test_nonblocking_native_rpc_stays_answerable_after_turn_completion(self):
+        key = self._select("a", status="active")
+        params = {"threadId": "a", "turnId": "t", "isBlocking": False,
+                  "questions": [{"id": "why", "question": "Why?", "options": None}]}
+        self.proxy.approve(ProxiedApprovalRequest("token", 5, "item/tool/requestUserInput", params))
+        self.callbacks.receive({"method": "turn/completed", "params": {
+            "threadId": "a", "turn": {"id": "t", "status": "completed", "items": []}}})
+        request, = self.driver.state().open_requests
+        self.assertFalse(request.blocking)
+        pending = self.driver.perform_bound(key, EffectKind.ANSWER, {
+            "command_id": "c2", "provider_ref": request.provider_ref, "answers": {"why": ["free text"]}})
+        token, answers, receipt = self.proxy.decisions.get(timeout=1)
+        self.assertEqual((token, answers), ("token", {"why": ("free text",)}))
+        receipt.set_result(EffectOutcome.ACCEPTED)
+        self.assertIs(pending.result(), EffectOutcome.ACCEPTED)
+        self.assertFalse(self.driver.state().open_requests)
+
+    def test_lost_bridge_lease_cancels_only_its_unsent_writes(self):
+        key = self._select("a")
+        pending = self._submit(key, "lost")
+        self.driver.lease_lost(key)
+        self.assertTrue(pending.cancelled())
+        self.callbacks.flush(self.sender)
+        self.assertEqual(self.sent, [])
+        new_key = self._select("b")
+        next_write = self._submit(new_key, "new")
+        self.driver.lease_lost(key)
+        self.callbacks.flush(self.sender)
+        self.assertEqual(next_write.result(timeout=1), EffectOutcome.ACCEPTED)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_native_transport_requires_new_proof_and_drops_unsent_work(self):
+        key = self._select("a")
+        queued = self._submit(key, "old")
+        self.callbacks.disconnected()
+        self.assertTrue(queued.cancelled())
+        self.assertIsNone(self.bindings[-1])
+        self.assertIs(self._submit(key, "stale"), EffectOutcome.UNDELIVERED)
+        self.assertEqual(self._select("a"), key)
+        self.callbacks.flush(self.sender)
+        self.assertEqual(self.sent, [])
+        self.callbacks.disconnected()
+        self.assertIsNone(self._select("a", Path("/work/other")))
+        self.assertNotEqual(self._select("a"), key)
 
     def test_native_selection_is_passive_and_rejects_previous_lease(self):
         self.callbacks.flush(self.sender)
@@ -445,12 +602,13 @@ class CodexBindingTests(unittest.TestCase):
             runtime_version="synthetic", tui_proxy_factory=lambda: self.proxy,
             transport_factory=self._transport, discovery_interval_seconds=0.05,
             refresh_catalog=False, bind=lambda key: self.link.bind(key),
+            suspend=lambda: self.link.suspend(),
             session_id_prefix="phone",
             require_tui_selection=require_tui_selection,
         )
         self.link = BridgeLink(
             self.path, None, self.driver, client_id="binding-host",
-            perform_bound=self._perform, capture_state=self.driver.state,
+            perform_bound=self._perform, capture_state=self.driver.state, lease_lost=self.driver.lease_lost,
             reconnect_initial=0.01, reconnect_max=0.05,
         )
         self.link.start()
@@ -504,6 +662,19 @@ class CodexBindingTests(unittest.TestCase):
 
         frame = peer.next(where=lambda frame: frame.get("stream") == "console" and present(frame))
         return session_view(frame, key)
+
+    def test_subscription_loss_requires_proof_before_reopening_the_same_key(self):
+        key = self._confirm(self.app, "thread-a")
+        peer = self._peer()
+        self._view(peer, key)
+        self.app.incoming.put(OSError("synthetic transport loss"))
+        replacement = self._app()
+        request = replacement.request("thread/resume")
+        self.assertIsNone(self.link.connected_session())
+        peer.next(where=lambda frame: frame.get("stream") == "console"
+                  and (session_view(frame, key) or {}).get("lifecycle") == "disconnected")
+        self.assertEqual(self._confirm(replacement, "thread-a", request), key)
+        self.assertTrue(self.performed.empty())
 
     def test_missing_rollout_keeps_a_fresh_tui_thread_off_the_bridge(self):
         request = self.app.request("thread/resume")

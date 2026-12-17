@@ -148,6 +148,28 @@ class ClaudeLiveHostTests(unittest.TestCase):
         self.assertEqual(self._messages(), ["Native first", "Native reply", "Remote", "Remote reply"])
         self.assertEqual(tuple(self.client.console().sessions), (key,))
 
+    def test_api_failure_is_one_operator_notice_before_the_failed_turn(self):
+        key = self._select()
+        detail = ("API Error: Connection dropped (ECONNRESET). Check the gateway set in "
+                  "ANTHROPIC_BASE_URL, then try again.")
+        self._event("turn_start", turn_id="one")
+        self._event("turn_complete", turn_id="stale", reason="error", failure="stale")
+        self._event("turn_complete", turn_id="one", reason="error", answer="", failure=detail)
+        self._event("turn_complete", turn_id="one", reason="error", failure=detail)
+        self._until(lambda: any(e["kind"] == "task_failed" for e in self.interactions))
+        self.assertEqual(self._messages(), [detail])
+        self.assertNotIn("ECONNRESET", str(self.client.console().session(key)))
+        transcript = Transcript()
+        for event in self.interactions * 2:
+            transcript.apply(event)
+        notice, outcome = transcript.items()
+        self.assertEqual((notice["role"], notice["text"]), ("system", detail))
+        self.assertEqual((outcome["status"], outcome["code"]), ("failed", "provider"))
+        self._event("turn_start", turn_id="two")
+        self._event("turn_complete", turn_id="two", reason="aborted", failure=detail)
+        self._until(lambda: self.client.console().session(key)["last_outcome"]["status"] == "interrupted")
+        self.assertEqual(self._messages(), [detail])
+
     def test_reply_blocks_and_tools_reach_the_operator_while_the_turn_runs(self):
         key = self._select()
         self._event("user", text="Check it")
@@ -607,6 +629,63 @@ with socket.socket(socket.AF_UNIX) as sock:
         self.assertEqual(offered, {"id": "model-only", "kind": "configure", "model": "sonnet"})
         self.assertEqual(self._post("/result", id="model-only", status="accepted"), (200, {}))
         self.assertEqual(change.result(timeout=2).code, "dispatched")
+
+    def test_heartbeat_gap_reopens_same_turn_only_after_proof(self):
+        key = self._select()
+        self._event("user", text="Before gap")
+        self._event("turn_start", turn_id="ongoing")
+        self._until(lambda: self.client.console().session(key)["activity"] == "working")
+        self.host._last_seen -= 45
+        self._until(lambda: self.client.console().session(key)["lifecycle"] == "disconnected")
+        self.assertEqual(self._post("/poll"), (200, {"verify": True}))
+        self.assertEqual(self._post("/poll", selection=2, cwd=str(self.project), terminal=True), (409, {}))
+        self.assertIsNone(self.host.link.connected_session())
+        self.assertEqual(self._post("/poll", cwd=str(self.project), terminal=True), (200, {}))
+        self._until(lambda: self.client.console().session(key)["activity"] == "working")
+        self._event("turn_complete", turn_id="ongoing", reason="answer", answer="After gap")
+        self._until(lambda: "After gap" in self._messages())
+        self.assertEqual(self._messages(), ["Before gap", "After gap"])
+
+    def test_answer_arriving_before_the_verification_poll_is_kept_once(self):
+        key = self._select()
+        self._event("turn_start", turn_id="ending")
+        self._until(lambda: self.client.console().session(key)["activity"] == "working")
+        self.host._last_seen -= 45
+        self._event("turn_complete", turn_id="ending", reason="answer", answer="Done during wake")
+        self.assertEqual(self._post("/poll"), (200, {"verify": True}))
+        self.assertEqual(self._post("/poll", cwd=str(self.project), terminal=True), (200, {}))
+        self._until(lambda: "Done during wake" in self._messages())
+        self.assertEqual(self._messages(), ["Done during wake"])
+        self.assertEqual(self.client.console().session(key)["activity"], "idle")
+
+    def test_reselection_can_report_a_turn_already_running(self):
+        self._event("select", cwd=str(self.project), turn_id="existing")
+        key = self._until(lambda: next(iter(self.client.console().sessions), None))
+        self._until(lambda: self.client.console().session(key)["activity"] == "working")
+        self._event("turn_complete", turn_id="existing", reason="answer", answer="Finished")
+        self._wait_for_completed_turn(key)
+        self.assertEqual(self._messages(), ["Finished"])
+
+    def test_gap_fences_submit_and_rejects_changed_directory(self):
+        key = self._select()
+        pending = self.host.perform_bound(key, EffectKind.SUBMIT, {"command_id": "old", "text": "once"})
+        self.host._last_seen -= 45
+        self.assertEqual(self._post("/poll"), (200, {"verify": True}))
+        self.assertEqual(pending.result(timeout=1), EffectOutcome.UNDELIVERED)
+        self.assertEqual(self._post("/poll", cwd="/other", terminal=True), (409, {}))
+        self.assertEqual(self._post("/poll", cwd=str(self.project), terminal=True), (409, {}))
+        self.assertIsNone(self.host.link.connected_session())
+
+    def test_bridge_restart_drops_unoffered_submit(self):
+        key = self._select()
+        pending = self.host.perform_bound(key, EffectKind.SUBMIT, {"command_id": "lost", "text": "once"})
+        self.bridge.close()
+        self.assertEqual(pending.result(timeout=1), EffectOutcome.UNDELIVERED)
+        replacement = BridgeServer(self.bridge.socket_path)
+        replacement.start()
+        self.addCleanup(replacement.close)
+        self._until(lambda: self.host.link.connected_session() == key)
+        self.assertEqual(self._post("/poll"), (200, {}))
 
     def test_bridge_restart_reopens_the_same_key_with_native_turn_and_pending_approval(self):
         key = self._select(approvals=True, controls=["model", "effort", "interrupt"])

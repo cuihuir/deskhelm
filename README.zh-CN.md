@@ -146,6 +146,8 @@ Claude 调用 `AskUserQuestion` 时，打开对应会话，在「Agent 在提问
 
 Agent 工作时发出的消息会排队，等这一轮结束后发送。Codex 和 Claude Code 还可以点“立即发送”，把消息加入正在进行的这一轮；Claude Code 会在下一步工具执行完后读到。排队中的消息可以撤回，撤回后文字回到输入框。[排队消息的工作方式](docs/decisions/0059-queued-prompts-and-send-now.md)
 
+**显示「正在重连」怎么办？** 保持原终端打开，等待连接恢复。此时手机和 Web 暂停发送，原 Bridge 在断线后最多保留两分钟的近期消息。确认是同一个会话后会自动恢复控制。Bridge 重启会清空这些内存记录。若上一条消息的发送结果不明，请先在终端确认，避免重复发送。
+
 **为什么会话显示「仅发现」？** 先在电脑上运行 `deskhelm`，再在[启用了 Shell 集成的终端](#接入自己的会话)启动 `codex` 或 `claude`，新会话就能在手机和 Web 上交互。已经独立运行的会话不会自动接入。想继续原来的 Claude 对话，可在对应条目展开「如何继续原对话？」。[Claude 手动交接](docs/decisions/0056-claude-native-session-handoff.md)
 
 ## 试用 Web 演示

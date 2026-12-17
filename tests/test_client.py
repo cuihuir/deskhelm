@@ -278,7 +278,7 @@ class TextTests(unittest.TestCase):
     def test_every_outcome_has_one_wording(self) -> None:
         self.assertEqual(result_text("undelivered"), "Agent 当前无法接收这个操作")
         self.assertEqual(result_text("something_new"), "something_new")
-        self.assertEqual(activity_text({"lifecycle": "disconnected", "activity": "idle"}), "已断开")
+        self.assertEqual(activity_text({"lifecycle": "disconnected", "activity": "idle"}), "正在重连")
         self.assertEqual(outcome_text({"status": "failed", "failure": "usage_limit"}), "这一轮失败：用量已到上限")
         self.assertEqual(outcome_text(None), "")
 

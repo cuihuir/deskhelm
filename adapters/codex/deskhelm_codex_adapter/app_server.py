@@ -91,6 +91,13 @@ _COMMAND_APPROVAL_SUMMARY = "Codex command execution approval"
 _FILE_APPROVAL_SUMMARY = "Codex file change approval"
 _PERMISSIONS_APPROVAL_SUMMARY = "Codex permissions approval"
 _USER_INPUT_PROMPT = "Codex requested user input"
+_PLAN_NOTICE = (
+    "计划已生成。请在电脑的 Codex 终端查看「Implement this plan?」菜单，用方向键选择后按回车。"
+    "此菜单只能在终端操作。\n"
+    "1. 在当前会话实施计划\n"
+    "2. 新开会话实施计划，不带入当前上下文\n"
+    "3. 留在 Plan 模式，继续规划"
+)
 
 MAX_IDENTIFIER_CHARS = 512
 MAX_PROMPT_CHARS = 64 * 1024
@@ -156,16 +163,18 @@ class _PendingUserInput:
     rpc_key: tuple[str, str]
     question_ids: tuple[str, ...]
     contains_secret: bool
+    blocking: bool
     expires_at: int
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _AsyncQuestion:
     """A question Codex asked without waiting, with its titles by question id."""
 
     call_id: str
     titles: dict[str, str]
     expires_at: int
+    delivery: Future[EffectOutcome] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,7 +188,7 @@ class CodexAppServerAdapter:
     socket_path: Path
     session: SessionKey
     source_version: str
-    client_version: str = "0.9.2"
+    client_version: str = "0.9.3"
     thread_id: str = ""
     approval_timeout_ms: int = 300_000
     user_input_timeout_ms: int = 300_000
@@ -195,6 +204,8 @@ class CodexAppServerAdapter:
     tui_proxy_socket_path: Path | None = None
     tui_proxy_factory: Callable[[], TuiApprovalProxy] | None = None
     on_binding: Callable[[str, bool, str], None] | None = None
+    on_disconnect: Callable[[], None] | None = None
+    _native_reconnecting: bool = field(default=False, init=False)
     on_model_settings_changed: Callable[[], None] | None = None
     require_tui_selection: bool = False
     native_tui_factory: Callable[[NativeTuiCallbacks], TuiApprovalProxy] | None = None
@@ -236,6 +247,7 @@ class CodexAppServerAdapter:
     _performing_effect: bool = field(default=False, init=False)
     _current_receipt: Future[EffectOutcome] | None = field(default=None, init=False, repr=False)
     _active_turn_id: str = field(default="", init=False)
+    _plan_turn_id: str = field(default="", init=False)
     _active_correlation_id: str = field(default="", init=False)
     _native_active_turn_unconfirmed: bool = field(default=False, init=False)
     _turn_submission_pending: str = field(default="", init=False)
@@ -421,6 +433,7 @@ class CodexAppServerAdapter:
                 if self.native_tui_factory is not None:
                     proxy = self.native_tui_factory(NativeTuiCallbacks(
                         select=self._select_native_tui,
+                        disconnected=self._disconnect_native_tui,
                         receive=self._receive_native_tui,
                         flush=self._flush_native_tui,
                     ))
@@ -488,11 +501,20 @@ class CodexAppServerAdapter:
         for callback in unregister:
             callback()
 
+    def _disconnect_native_tui(self) -> None:
+        with self._lock:
+            self._connected = self._initialized = False
+            self._native_reconnecting = self.on_disconnect is not None
+            self._change_selection_locked("", disconnected=self._native_reconnecting)
+
     def _select_native_tui(self, result: dict[str, Any] | None) -> bool:
         """Bind to the TUI's confirmed selection on its existing subscription."""
         with self._lock:
             self._connected = self._initialized = False
-            self._change_selection_locked("")
+            reconnecting = self._native_reconnecting
+            self._native_reconnecting = False
+            if not reconnecting or result is None or self._stop.is_set():
+                self._change_selection_locked("")
             if result is None or self._stop.is_set():
                 return False
             thread = result.get("thread")
@@ -587,7 +609,7 @@ class CodexAppServerAdapter:
         with self._lock:
             thread_id = self._require_attached_thread_locked()
             self._purge_user_inputs_locked(now_ms)
-            pending_inputs = tuple(self._pending_user_inputs.values())
+            pending_inputs = tuple(item for item in self._pending_user_inputs.values() if item.blocking)
             display = payload.text
             echo = payload.text
             if pending_inputs:
@@ -602,19 +624,7 @@ class CodexAppServerAdapter:
                     raise RuntimeError(
                         "structured user input requires the Codex TUI"
                     )
-                self._queue_message_locked(
-                    {
-                        "id": pending.rpc_id,
-                        "result": {
-                            "answers": {
-                                pending.question_ids[0]: {
-                                    "answers": [payload.text]
-                                }
-                            }
-                        },
-                    }
-                )
-                del self._pending_user_inputs[pending.rpc_key]
+                self._respond_input_locked(pending, {pending.question_ids[0]: (payload.text,)})
                 if (
                     self._active_turn_id
                     and self._active_correlation_id == self._active_turn_id
@@ -707,14 +717,22 @@ class CodexAppServerAdapter:
             self._purge_questions_locked(now_ms)
             question = self._pending_questions.get(payload.request_id)
             if question is not None:
-                if not set(payload.answers) <= set(question.titles):
-                    raise ValueError("the answers name an unknown question")
+                if question.delivery is not None and not question.delivery.done():
+                    raise ControlUndelivered("an answer is already pending")
+                if payload.answers.keys() != question.titles.keys():
+                    raise ValueError("the answers must match the pending questions")
                 prompt = [{"type": "text", "text": _question_reply(question, payload.answers)}]
                 self._send_user_message_locked(thread_id, prompt, command.command_id)
-                del self._pending_questions[payload.request_id]
-                self._answered_questions[question.call_id] = None
-                while len(self._answered_questions) > MAX_PENDING_QUESTIONS:
-                    self._answered_questions.pop(next(iter(self._answered_questions)))
+                question.delivery = self._current_receipt
+
+                def remember(sent: bool) -> None:
+                    with self._lock:
+                        if sent and self._pending_questions.get(payload.request_id) is question:
+                            del self._pending_questions[payload.request_id]
+                            self._remember_answer_locked(question.call_id)
+
+                if not self.after_delivery(remember):
+                    remember(True)
                 return
             pending = next(
                 (
@@ -728,20 +746,33 @@ class CodexAppServerAdapter:
                 raise RuntimeError("the Codex question is no longer open")
             if pending.contains_secret:
                 raise ValueError("a secret question is answered in the Codex TUI")
-            if not set(payload.answers) <= set(pending.question_ids):
-                raise ValueError("the answers name an unknown question")
-            self._queue_message_locked(
-                {
-                    "id": pending.rpc_id,
-                    "result": {
-                        "answers": {
-                            question_id: {"answers": list(items)}
-                            for question_id, items in payload.answers.items()
-                        }
-                    },
-                }
-            )
-            del self._pending_user_inputs[pending.rpc_key]
+            if payload.answers.keys() != set(pending.question_ids):
+                raise ValueError("the answers must match the pending questions")
+            self._respond_input_locked(pending, payload.answers)
+
+    def _respond_input_locked(self, pending: _PendingUserInput, answers: dict[str, tuple[str, ...]]) -> None:
+        if pending.rpc_key[0] == "proxy":
+            if self._tui_proxy is None:
+                raise ControlUndelivered("Codex TUI proxy is unavailable")
+            self._tui_proxy.resolve_input(pending.rpc_key[1], answers, receipt=self._receipt_locked())
+        else:
+            self._queue_message_locked({
+                "id": pending.rpc_id,
+                "result": {"answers": {key: {"answers": list(items)} for key, items in answers.items()}},
+            })
+
+        def forget(sent: bool) -> None:
+            with self._lock:
+                if sent and self._pending_user_inputs.get(pending.rpc_key) is pending:
+                    del self._pending_user_inputs[pending.rpc_key]
+
+        if not self.after_delivery(forget):
+            forget(True)
+
+    def _remember_answer_locked(self, call_id: str) -> None:
+        self._answered_questions[call_id] = None
+        while len(self._answered_questions) > MAX_PENDING_QUESTIONS:
+            self._answered_questions.pop(next(iter(self._answered_questions)))
 
     def interrupt(self, command: ControlCommand) -> None:
         self._validate_target(command)
@@ -921,7 +952,7 @@ class CodexAppServerAdapter:
     def pending_user_input_count(self) -> int:
         with self._lock:
             self._purge_user_inputs_locked(int(time.time() * 1000))
-            return len(self._pending_user_inputs)
+            return sum(item.blocking for item in self._pending_user_inputs.values())
 
     def _decide_approval(self, command: ControlCommand, decision: str) -> None:
         self._validate_target(command)
@@ -1028,6 +1059,8 @@ class CodexAppServerAdapter:
         with self._lock:
             if self._transport is transport:
                 self._transport = None
+            if self._subscribed_thread_id and self.on_disconnect is not None:
+                self.on_disconnect()
             if self._attached_thread_id:
                 self._resume_thread_id = self._attached_thread_id
             catalog_waiters = [
@@ -1054,6 +1087,7 @@ class CodexAppServerAdapter:
             self._connected = False
             self._initialized = False
             self._attached_thread_id = ""
+            self._plan_turn_id = ""
             self._subscribed_thread_id = ""
             self._vendor_model_settings = None
             self._active_turn_id = ""
@@ -1153,9 +1187,11 @@ class CodexAppServerAdapter:
             except Empty:
                 return
             receipt = outbound.receipt
-            if receipt is not None and not receipt.set_running_or_notify_cancel():
-                continue
             request_id = outbound.message.get("id")
+            if receipt is not None and not receipt.set_running_or_notify_cancel():
+                if "method" in outbound.message:
+                    self._discard_unsent_request(request_id)
+                continue
             if self.native_tui_factory is not None and request_id not in self._pending_client_requests:
                 if receipt is not None:
                     receipt.set_result(EffectOutcome.UNDELIVERED)
@@ -1163,14 +1199,7 @@ class CodexAppServerAdapter:
             try:
                 transport.send_message(outbound.message)
             except ControlUndelivered:
-                request = self._pending_client_requests.pop(request_id, None)
-                if request is not None:
-                    if request.wait is not None:
-                        request.wait.fail("catalog_unavailable")
-                    if request.kind == _TURN_START and self._turn_submission_pending == request.command_id:
-                        self._turn_submission_pending = ""
-                    if request.kind == _TURN_STEER and self._active_correlation_id == request.command_id:
-                        self._active_correlation_id = self._active_turn_id
+                self._discard_unsent_request(request_id)
                 if receipt is not None:
                     receipt.set_result(EffectOutcome.UNDELIVERED)
                 continue
@@ -1180,6 +1209,17 @@ class CodexAppServerAdapter:
                 raise
             if receipt is not None:
                 receipt.set_result(EffectOutcome.ACCEPTED)
+
+    def _discard_unsent_request(self, request_id: int) -> None:
+        with self._lock:
+            request = self._pending_client_requests.pop(request_id, None)
+            if request is not None:
+                if request.wait is not None:
+                    request.wait.fail("catalog_unavailable")
+                if request.kind == _TURN_START and self._turn_submission_pending == request.command_id:
+                    self._turn_submission_pending = ""
+                if request.kind == _TURN_STEER and self._active_correlation_id == request.command_id:
+                    self._active_correlation_id = self._active_turn_id
 
     def _handle_message(self, message: dict[str, Any]) -> None:
         method = message.get("method")
@@ -1519,6 +1559,7 @@ class CodexAppServerAdapter:
                     return
                 self._attached_thread_id = ""
                 self._subscribed_thread_id = ""
+                self._plan_turn_id = ""
                 self._vendor_model_settings = None
                 if not self.thread_id:
                     self._resume_thread_id = ""
@@ -1541,11 +1582,15 @@ class CodexAppServerAdapter:
             if thread_id != self._attached_thread_id:
                 return
             correlation_id = self._active_correlation_id or turn_id
+            proposed_plan = self._plan_turn_id == turn_id
+            self._plan_turn_id = ""
             self._active_turn_id = ""
             self._active_correlation_id = ""
             self._native_active_turn_unconfirmed = False
             self._turn_submission_pending = ""
-            self._pending_user_inputs.clear()
+            self._pending_user_inputs = {
+                key: item for key, item in self._pending_user_inputs.items() if not item.blocking
+            }
             resolved_approvals = tuple(self._pending_approvals)
             self._pending_approvals.clear()
             self._approvals_by_rpc.clear()
@@ -1559,6 +1604,19 @@ class CodexAppServerAdapter:
             for request_id in resolved_approvals:
                 router.resolve_approval(request_id, ResolvedBy.CANCELLED)
         if status == "completed":
+            # This is a local TUI picker, not an answerable server request.
+            if proposed_plan:
+                self._publish_event(InteractionEvent(
+                    kind=InteractionKind.MESSAGE,
+                    agent_id=self.session.agent_id,
+                    session_id=self.session.session_id,
+                    project_id=self.session.project_id,
+                    source=self.source,
+                    source_version=self.source_version,
+                    sequence=self._next_sequence(),
+                    correlation_id=f"plan-notice-{turn_id}",
+                    payload=MessagePayload(role=MessageRole.SYSTEM, phase=MessagePhase.COMPLETE, text=_PLAN_NOTICE),
+                ))
             self._publish_terminal(
                 InteractionKind.TASK_COMPLETED,
                 "",
@@ -1573,9 +1631,10 @@ class CodexAppServerAdapter:
                 correlation_id,
             )
         else:
+            error = turn.get("error")
             self._publish_terminal(
                 InteractionKind.TASK_FAILED,
-                "Codex turn failed",
+                _clip_text(error.get("message"), 4096) if isinstance(error, dict) else "",
                 "codex_turn_failed",
                 correlation_id,
             )
@@ -1621,6 +1680,7 @@ class CodexAppServerAdapter:
         request: ProxiedApprovalRequest,
     ) -> None:
         if request.method not in {
+            _USER_INPUT_METHOD,
             _COMMAND_APPROVAL_METHOD,
             _FILE_APPROVAL_METHOD,
             _PERMISSIONS_APPROVAL_METHOD,
@@ -1648,6 +1708,10 @@ class CodexAppServerAdapter:
             if not self._attached_thread_id:
                 self._attach_discovered_thread_locked(thread_id)
                 self._next_discovery_at = time.monotonic()
+            if request.method == _USER_INPUT_METHOD:
+                if self.native_tui_factory is not None:
+                    self._handle_user_input_request(request.rpc_id, ("proxy", request.token), request.params)
+                return
             self._handle_approval_request(
                 request.rpc_id,
                 ("proxy", request.token),
@@ -1661,6 +1725,8 @@ class CodexAppServerAdapter:
         rpc_key = ("proxy", token)
         with self._lock:
             request_id = self._approvals_by_rpc.pop(rpc_key, "")
+            if self._pending_user_inputs.pop(rpc_key, None) is not None:
+                request_id = _deskhelm_request_id(self.session, rpc_key)
             if not request_id:
                 return
             self._pending_approvals.pop(request_id, None)
@@ -1695,7 +1761,7 @@ class CodexAppServerAdapter:
             self._turn_submission_pending = ""
             self._next_discovery_at = time.monotonic()
 
-    def _change_selection_locked(self, thread_id: str) -> None:
+    def _change_selection_locked(self, thread_id: str, *, disconnected: bool = False) -> None:
         # The old transport can remain subscribed to its thread, so rebind on
         # a fresh transport. Clear its queued work before exposing the change.
         self._cancel_effects_locked()
@@ -1704,6 +1770,7 @@ class CodexAppServerAdapter:
         self._attached_thread_id = self._subscribed_thread_id = ""
         self._resume_thread_id = thread_id
         self._active_turn_id = self._active_correlation_id = self._turn_submission_pending = ""
+        self._plan_turn_id = ""
         self._native_active_turn_unconfirmed = False
         self._waiting_on_approval = False
         self._pending_approvals.clear()
@@ -1722,7 +1789,9 @@ class CodexAppServerAdapter:
                 request.wait.fail("catalog_unavailable")
         self._pending_client_requests.clear()
         self._drain_queue_locked()
-        if self.on_binding is not None:
+        if disconnected and self.on_disconnect is not None:
+            self.on_disconnect()
+        elif self.on_binding is not None:
             self.on_binding(thread_id, False, "")
 
     def _handle_approval_request(
@@ -1808,8 +1877,9 @@ class CodexAppServerAdapter:
     ) -> None:
         questions = params.get("questions")
         if not isinstance(questions, list) or not 1 <= len(questions) <= 3:
-            with self._lock:
-                self._queue_error_response_locked(rpc_id)
+            if rpc_key[0] != "proxy":
+                with self._lock:
+                    self._queue_error_response_locked(rpc_id)
             return
         question_ids: list[str] = []
         shaped: list[dict[str, Any]] = []
@@ -1838,6 +1908,7 @@ class CodexAppServerAdapter:
                 rpc_key=rpc_key,
                 question_ids=tuple(question_ids),
                 contains_secret=contains_secret,
+                blocking=rpc_key[0] != "proxy" or params.get("isBlocking") is not False,
                 expires_at=now_ms + timeout_ms,
             )
             self._pending_user_inputs[rpc_key] = pending
@@ -1853,7 +1924,7 @@ class CodexAppServerAdapter:
                 sequence=self._next_sequence(),
                 occurred_at=now_ms,
                 correlation_id=request_id,
-                payload=UserInputPayload(prompt=_USER_INPUT_PROMPT, questions=tuple(shaped)),
+                payload=UserInputPayload(prompt=_USER_INPUT_PROMPT, questions=tuple(shaped), blocking=pending.blocking),
             )
         )
 
@@ -1865,22 +1936,22 @@ class CodexAppServerAdapter:
             return False
         questions: list[dict[str, Any]] = []
         # A question's id is its index in the call, which the reply names.
-        for index, value in enumerate(raw if isinstance(raw, list) else []):
+        if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_QUESTIONS:
+            return False
+        for index, value in enumerate(raw):
             title = _clip_line(value.get("title"), MAX_QUESTION_CHARS) if isinstance(value, dict) else ""
-            if not title or len(questions) >= MAX_QUESTIONS:
-                continue
+            if not title or (value.get("options") is not None and not isinstance(value["options"], list)):
+                return False
             labels = (_clip_line(option, MAX_OPTION_CHARS) for option in value.get("options") or [])
             options = [{"label": label, "description": ""} for label in labels if label][:MAX_QUESTION_OPTIONS]
             # Codex takes a free-text answer as well as a suggested one.
             questions.append({"id": str(index), "header": "", "title": title, "options": options,
                               "other": True, "secret": False})
-        if not questions:
-            return False
         now_ms = int(time.time() * 1000)
         request_id = _deskhelm_request_id(self.session, ("async", call_id))
         with self._lock:
             self._purge_questions_locked(now_ms)
-            if request_id in self._pending_questions:
+            if request_id in self._pending_questions or call_id in self._answered_questions:
                 return True
             if len(self._pending_questions) >= MAX_PENDING_QUESTIONS:
                 return False
@@ -1917,10 +1988,13 @@ class CodexAppServerAdapter:
         with self._lock:
             for call_id, answers in by_call.items():
                 if call_id in self._answered_questions:
-                    del self._answered_questions[call_id]
                     continue
                 request_id = _deskhelm_request_id(self.session, ("async", call_id))
-                if self._pending_questions.pop(request_id, None) is not None:
+                question = self._pending_questions.pop(request_id, None)
+                if question is not None:
+                    if question.delivery is not None:
+                        question.delivery.cancel()
+                    self._remember_answer_locked(call_id)
                     answered.append((request_id, answers))
                 else:
                     unknown.extend(answer for items in answers.values() for answer in items)
@@ -2137,6 +2211,11 @@ class CodexAppServerAdapter:
         self._current_receipt = receipt
         return receipt
 
+    def cancel_unsent(self, still_selected: Callable[[], bool]) -> None:
+        with self._lock:
+            if still_selected():
+                self._cancel_effects_locked()
+
     def _cancel_effects_locked(self) -> None:
         for receipt in self._effect_receipts:
             receipt.cancel()
@@ -2233,6 +2312,12 @@ class CodexAppServerAdapter:
             drafts = _thread_item_drafts(method, item)
         except (TypeError, ValueError):
             return
+        # Only a live proposed plan counts, never a task list or prose about planning.
+        if drafts and method == "item/completed" and item.get("type") == "plan":
+            with self._lock:
+                turn_id = params_value.get("turnId", self._active_turn_id)
+                if isinstance(turn_id, str) and turn_id and len(turn_id) <= MAX_IDENTIFIER_CHARS:
+                    self._plan_turn_id = turn_id
         for kind, correlation_id, payload in drafts:
             if isinstance(payload, MessagePayload) and payload.role is MessageRole.USER:
                 replies = _question_replies(payload.text)

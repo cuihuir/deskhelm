@@ -110,11 +110,18 @@ with no request id; the proxy supplies the real request.
 
 ## Questions
 
-Codex asks in two ways, and the page answers both (ADR 0046). An
-`item/tool/requestUserInput` request waits for its answer, which DeskHelm
-sends on its JSON-RPC channel by question id. A request with a secret
-question stays in the TUI, and while one question is open, a prompt answers
-it.
+Codex 0.177.4 opens “Implement this plan?” locally in the TUI. After a
+live `plan` item and successful turn completion, Web and Android show the
+three choices as a terminal reminder. The app-server does not report the
+picker opening or closing. The reminder never sends input or blocks a turn.
+
+Web and Android can answer both kinds of Codex questions (ADR 0046),
+including in shell-launched sessions with `--yolo`. Each
+`item/tool/requestUserInput` answer goes back by question ID on the
+original JSON-RPC channel. Shell launches share the TUI connection, so
+a keyboard answer closes the card and a late second response is suppressed.
+A group containing a secret stays in the TUI. A plain prompt can answer a
+single blocking question.
 
 The `request_user_input_async` tool does not wait. Its `agentMessage` carries
 `questions`, and DeskHelm shows them as a card in place of that message,

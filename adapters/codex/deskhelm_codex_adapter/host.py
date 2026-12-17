@@ -191,13 +191,14 @@ def run_codex_host(
         native_cwd=cwd if native_launch else None,
         require_tui_selection=managed_permissions,
         approvals=ApprovalSupport.NONE if yolo else ApprovalSupport.ANSWERABLE,
-        user_input=InputSupport.NATIVE_UI if native_launch else InputSupport.ANSWERABLE,
+        user_input=InputSupport.ANSWERABLE,
         bind=lambda binding: link.bind(binding),
+        suspend=lambda: link.suspend(),
         session_id_prefix=session_id_prefix,
     )
     link = BridgeLink(
         socket_path, None, driver, client_id=client_id, ensure_bridge=ensure_bridge if start_bridge else None,
-        perform_bound=driver.perform_bound, capture_state=driver.state,
+        perform_bound=driver.perform_bound, capture_state=driver.state, lease_lost=driver.lease_lost,
     )
     terminal = termios.tcgetattr(sys.stdin.fileno())
     stderr = sys.stderr

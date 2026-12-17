@@ -22,6 +22,7 @@ RESULT_TEXT = {
     "dispatch_failed": "操作可能没有完成，请查看 Agent",
     "queued": "已排队，这一轮结束后发送",
     "withdrawn": "已撤回",
+    "dismissed": "已手动处理，未发送回答",
     "queue_full": "排队的消息已满，请等这一轮结束",
     "prompt_not_queued": "这条消息已经发出，或不在队列里",
     # Codes the client itself reports.
@@ -76,6 +77,7 @@ RESOLUTION_TEXT = {
     "approve": "已批准",
     "reject": "已拒绝",
     "answered": "已回答",
+    "dismissed": "已手动处理",
     "answered_native": "已在 Agent 里回答",
     "native": "已在 Agent 里处理",
     "cancelled": "已取消",
@@ -109,10 +111,10 @@ def result_text(code: str) -> str:
 
 
 def activity_text(view: dict[str, Any]) -> str:
-    if view.get("lifecycle") == "disconnected":
-        return "已断开"
     if presence_only(view):
         return ACTIVITY_TEXT["observed"]
+    if view.get("lifecycle") == "disconnected":
+        return "正在重连"
     return ACTIVITY_TEXT.get(str(view.get("activity")), str(view.get("activity") or ""))
 
 

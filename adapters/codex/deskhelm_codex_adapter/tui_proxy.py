@@ -36,6 +36,7 @@ from .tui_permissions import CodexLaunchPermissions
 _COMMAND_APPROVAL_METHOD = "item/commandExecution/requestApproval"
 _FILE_APPROVAL_METHOD = "item/fileChange/requestApproval"
 _PERMISSIONS_APPROVAL_METHOD = "item/permissions/requestApproval"
+_USER_INPUT_METHOD = "item/tool/requestUserInput"
 _SERVER_REQUEST_RESOLVED = "serverRequest/resolved"
 _APPROVAL_METHODS = {
     _COMMAND_APPROVAL_METHOD,
@@ -86,6 +87,10 @@ class TuiApprovalProxy(Protocol):
         self, token: str, decision: str, *, receipt: Future[EffectOutcome] | None = None
     ) -> None: ...
 
+    def resolve_input(
+        self, token: str, answers: dict[str, tuple[str, ...]], *, receipt: Future[EffectOutcome] | None = None
+    ) -> None: ...
+
     def close(self) -> None: ...
 
 
@@ -96,6 +101,7 @@ class _PendingApproval:
     rpc_key: tuple[str, str]
     expires_at: int
     method: str
+    question_ids: tuple[str, ...] = ()
     requested_permissions: dict[str, Any] | None = None
     native_epoch: int | None = None
 
@@ -127,9 +133,9 @@ class _UpstreamMessage:
 
 
 @dataclass(frozen=True, slots=True)
-class _VoiceDecision:
+class _QueuedResponse:
     pending: _PendingApproval
-    decision: str
+    result: dict[str, Any]
     receipt: Future[EffectOutcome] | None
 
 
@@ -297,10 +303,30 @@ class CodexTuiProxy:
             raise ValueError("approval token must not be empty")
         if decision not in {"accept", "decline"}:
             raise ValueError("unsupported voice approval decision")
+        self._queue_response(token, decision, receipt)
+
+    def resolve_input(
+        self, token: str, answers: dict[str, tuple[str, ...]], *, receipt: Future[EffectOutcome] | None = None
+    ) -> None:
+        if not isinstance(answers, dict):
+            raise ControlUndelivered("Codex input requires answers by question id")
+        self._queue_response(token, answers, receipt)
+
+    def _queue_response(
+        self, token: str, response: str | dict[str, tuple[str, ...]], receipt: Future[EffectOutcome] | None
+    ) -> None:
         with self._lock:
             pending = self._pending_by_token.get(token)
             if pending is None or pending.expires_at <= int(time.time() * 1000):
                 raise ControlUndelivered("Codex TUI approval is no longer pending")
+            if pending.method == _USER_INPUT_METHOD:
+                if not isinstance(response, dict) or response.keys() != set(pending.question_ids):
+                    raise ControlUndelivered("Codex answer does not match the pending questions")
+                result = {"answers": {key: {"answers": list(items)} for key, items in response.items()}}
+            else:
+                if not isinstance(response, str):
+                    raise ControlUndelivered("Codex request is not a question")
+                result = _approval_result(pending, response)
             native_channel = self._native_channel
             if native_channel is not None and not native_channel.accepts(pending.native_epoch):
                 raise ControlUndelivered("Codex TUI approval belongs to an earlier selection")
@@ -320,7 +346,7 @@ class CodexTuiProxy:
                 receipt=receipt,
             )
             try:
-                decisions.put_nowait(_VoiceDecision(pending, decision, receipt))
+                decisions.put_nowait(_QueuedResponse(pending, result, receipt))
             except Full as error:
                 self._suppressed_by_rpc.pop(pending.rpc_key, None)
                 self._pending_by_token[token] = pending
@@ -497,7 +523,7 @@ class CodexTuiProxy:
         finally:
             connection_stop.set()
             if native_channel is not None:
-                native_channel.retire()
+                native_channel.retire(disconnected=True)
             upstream.close()
             frontend.close()
             reader.join(timeout=1.0)
@@ -581,13 +607,13 @@ class CodexTuiProxy:
                 resume_requests=event.resume_requests,
                 workspace=event.workspace,
             )
-        elif isinstance(event, _VoiceDecision):
+        elif isinstance(event, _QueuedResponse):
             self._send_decision(upstream, event)
         else:
             raise RuntimeError("Codex TUI proxy received an unknown event")
         return True
 
-    def _send_decision(self, upstream: AppServerTransport, event: _VoiceDecision) -> None:
+    def _send_decision(self, upstream: AppServerTransport, event: _QueuedResponse) -> None:
         pending, receipt = event.pending, event.receipt
         with self._lock:
             suppressed = self._suppressed_by_rpc.get(pending.rpc_key)
@@ -624,7 +650,7 @@ class CodexTuiProxy:
                         self._pending_by_rpc[pending.rpc_key] = pending.token
             return
         try:
-            upstream.send_message({"id": pending.rpc_id, "result": _approval_result(pending, event.decision)})
+            upstream.send_message({"id": pending.rpc_id, "result": event.result})
         except Exception as error:
             if receipt is not None:
                 receipt.set_exception(error)
@@ -742,7 +768,10 @@ class CodexTuiProxy:
             if isinstance(params, dict):
                 self._resolve_rpc(params.get("requestId"))
             return
-        if method not in _APPROVAL_METHODS or "id" not in message:
+        # A managed adapter has its own subscription for questions. Only
+        # shell launches need the original TUI request and response channel.
+        is_input = native_channel is not None and method == _USER_INPUT_METHOD
+        if "id" not in message or (not is_input and method not in _APPROVAL_METHODS):
             return
         params = message.get("params")
         if not isinstance(params, dict):
@@ -755,6 +784,21 @@ class CodexTuiProxy:
             return
         rpc_key = _rpc_key(rpc_id)
         now_ms = int(time.time() * 1000)
+        question_ids: tuple[str, ...] = ()
+        timeout = self.approval_timeout_ms
+        if is_input:
+            questions = params.get("questions")
+            if not isinstance(questions, list) or not 1 <= len(questions) <= 3:
+                return
+            if any(not isinstance(q, dict) or q.get("isSecret", False) is not False
+                   or not isinstance(q.get("id"), str) or not q["id"].strip() for q in questions):
+                return
+            question_ids = tuple(q["id"] for q in questions)
+            if len(set(question_ids)) != len(question_ids):
+                return
+            auto = params.get("autoResolutionMs")
+            if type(auto) is int:
+                timeout = min(timeout, max(1, auto))
         requested_permissions = None
         if method == _PERMISSIONS_APPROVAL_METHOD:
             permissions = params.get("permissions")
@@ -778,7 +822,8 @@ class CodexTuiProxy:
                 token=token,
                 rpc_id=rpc_id,
                 rpc_key=rpc_key,
-                expires_at=now_ms + self.approval_timeout_ms,
+                expires_at=now_ms + timeout,
+                question_ids=question_ids,
                 method=method,
                 requested_permissions=requested_permissions,
                 native_epoch=native_channel.epoch if native_channel is not None else None,
@@ -1087,7 +1132,7 @@ class CodexTuiProxy:
                     event = decisions.get_nowait()
                 except Empty:
                     break
-                if isinstance(event, _VoiceDecision) and event.receipt is not None:
+                if isinstance(event, _QueuedResponse) and event.receipt is not None:
                     event.receipt.cancel()
         for token in unresolved:
             self._notify_resolved(token, ResolvedBy.CANCELLED)

@@ -1,8 +1,8 @@
 """Claude Code stream-json driver for a session host (ADR 0043).
 
 The host owns ``claude -p`` directly: prompts go to its stdin and its stdout
-becomes facts. Tool arguments, working directories, and vendor error text
-never leave this module; tool names are reduced to bare labels.
+becomes facts. A failed turn's display message goes only to operator
+content. Tool names are reduced to bare labels.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import uuid
 
 from deskhelm_host.attachments import resolve_attachment
 from deskhelm_host.driver import FactSink, SessionState
+from deskhelm_host.errors import emit_turn_error
 from deskhelm_host.vendor import MAX_LINE_BYTES, VendorClosed, VendorProcess
 from deskhelm_protocol.model import MAX_DETAIL_CHARS, identity_field
 from deskhelm_protocol.model import MAX_TEXT_CHARS as MAX_REPLY_CHARS
@@ -101,7 +102,7 @@ class ClaudeSession:
         cwd: Path,
         *,
         runtime_version: str = "claude-code",
-        adapter_version: str = "0.9.2",
+        adapter_version: str = "0.9.3",
         native_id: uuid.UUID | None = None,
         resume: bool = False,
         executable: str = "claude",
@@ -135,6 +136,7 @@ class ClaudeSession:
         self._tools: dict[str, str] = {}
         self._assistant_ref = ""
         self._assistant_seen = False
+        self._api_error = ""
         self._delta = ""
         # What streamed of the current reply, for a reply that is cut off.
         self._streamed = ""
@@ -446,6 +448,13 @@ class ClaudeSession:
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, list):
             return
+        if value.get("error") or value.get("isApiErrorMessage") is True:
+            # The SDK repeats this stand-in in result. Only a failed main
+            # turn should display it, never as an assistant reply.
+            if self._turn_ref and not value.get("parent_tool_use_id"):
+                self._api_error = next((b["text"][:4096] for b in content if isinstance(b, dict)
+                                        and b.get("type") == "text" and isinstance(b.get("text"), str)), "")
+            return
         for block in content:
             if not isinstance(block, dict):
                 continue
@@ -506,6 +515,11 @@ class ClaudeSession:
         if self._interrupting:
             meta: dict[str, Any] = {"status": "interrupted"}
         elif failed:
+            # A stream-json result with subtype success can still be an API
+            # failure. Other subtypes can carry private execution diagnostics.
+            if self._turn_ref and not value.get("parent_tool_use_id"):
+                display = result if value.get("subtype") in {None, "success"} or result.startswith("API Error:") else ""
+                emit_turn_error(self._emit, self._api_error or display)
             failure = Failure.USAGE_LIMIT if "usage limit" in result.lower() else Failure.PROVIDER
             meta = {"status": "failed", "failure": failure.value}
         else:
@@ -602,6 +616,7 @@ class ClaudeSession:
             meta = {**meta, "turn_ref": self._turn_ref}
         self._emit(FactKind.TURN_TERMINAL, meta)
         self._turn_ref, self._interrupting = None, False
+        self._api_error = ""
         self._assistant_ref, self._assistant_seen = "", False
 
     def _expire(self) -> None:

@@ -19,6 +19,7 @@ from deskhelm_claude_adapter.command import claude_argv  # noqa: E402
 from deskhelm_claude_adapter.driver import MAX_INLINE_IMAGE_BYTES, MAX_PENDING_APPROVALS, ClaudeSession  # noqa: E402
 from deskhelm_codex_adapter.driver import CodexSession  # noqa: E402
 from deskhelm_host.attachments import Attachment  # noqa: E402
+from deskhelm_host.errors import error_summary  # noqa: E402
 from deskhelm_protocol import EffectKind, EffectOutcome, FactKind, SessionKey  # noqa: E402
 
 
@@ -71,6 +72,21 @@ class _DriverCase(unittest.TestCase):
 
     def feed(self, *frames: dict) -> None:
         self.vendor.batches.put(list(frames))
+
+
+class ErrorSummaryTests(unittest.TestCase):
+    def test_only_a_bounded_plain_first_line_is_displayed(self):
+        self.assertEqual(error_summary("  服务繁忙\nprivate payload"), "服务繁忙")
+        self.assertEqual(error_summary({"message": "raw response"}), "")
+        self.assertEqual(error_summary("\n\t"), "")
+        self.assertEqual(error_summary("x" * 4096), "x" * 511 + "…")
+        for data in ("Authorization: Bearer private", "token=private", "sk-ant-private",
+                     "https://private.invalid/path?key=secret", "/home/private/project",
+                     '{"input":"private"}', "<html>private</html>"):
+            with self.subTest(data=data):
+                summary = error_summary("API Error: 503 " + data)
+                self.assertIn("503", summary)
+                self.assertNotIn("private", summary)
 
 
 class ClaudeReadinessTests(_DriverCase):
@@ -169,6 +185,21 @@ class ClaudeDriverTests(_DriverCase):
 
         self.assertEqual(self.facts.of(FactKind.REQUEST_RESOLVED)[0][0], {"provider_ref": "req-1", "by": "expired"})
         self.assertEqual(self.vendor.written.get(timeout=2)["response"]["response"]["behavior"], "deny")
+
+    def test_sdk_error_stand_in_and_result_produce_one_notice_not_a_reply(self) -> None:
+        detail = "API Error: Connection dropped (ECONNRESET)."
+        self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "work"})
+        self.feed({"type": "assistant", "error": "server_error",
+                   "message": {"content": [{"type": "text", "text": detail}]}},
+                  {"type": "result", "subtype": "success", "is_error": True, "result": detail})
+        self.facts.wait_for(FactKind.TURN_TERMINAL)
+        self.driver.perform(EffectKind.SUBMIT, {"command_id": "c2", "text": "again"})
+        self.feed({"type": "result", "is_error": True, "result": "API Error: 503 Service unavailable"})
+        self.facts.wait_for(FactKind.TURN_TERMINAL, 2)
+        self.assertEqual([(m["role"], c["text"]) for m, c in self.facts.of(FactKind.MESSAGE)],
+                         [("user", "work"), ("system", detail), ("user", "again"),
+                          ("system", "API Error: 503 Service unavailable")])
+        self.assertNotIn("ECONNRESET", str([m for _, m, _ in self.facts.facts]))
 
     def test_interrupted_turn_and_usage_limit_are_classified(self) -> None:
         self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "work"})
@@ -424,6 +455,16 @@ class AcpDriverTests(_DriverCase):
             "method": "session/request_permission",
             "params": {"toolCall": {"title": "Execute `rm -rf ~/x`", "kind": "execute"}, "options": options},
         }
+
+    def test_prompt_failure_shows_only_the_rpc_message(self) -> None:
+        self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "work"})
+        request = self.vendor.written.get(timeout=2)
+        self.feed({"id": request["id"], "error": {"message": "Quota limit reached", "data": "private"}})
+        self.facts.wait_for(FactKind.TURN_TERMINAL)
+        meta, content = self.facts.of(FactKind.MESSAGE)[-1]
+        self.assertEqual((meta["role"], content["text"]), ("system", "Quota limit reached"))
+        self.assertEqual(self.facts.of(FactKind.TURN_TERMINAL)[0][0]["failure"], "usage_limit")
+        self.assertNotIn("private", str(self.facts.facts))
 
     def test_file_prompt_uses_local_path_and_suppresses_split_echo(self) -> None:
         path = self.cwd / "staged-file"
@@ -722,6 +763,17 @@ class CodexDriverTests(unittest.TestCase):
                 + "\n</send_user_message_question_reply>")
         return {"method": "item/completed", "params": {"threadId": "thread-1", "item": {
             "type": "userMessage", "id": item_id, "content": [{"type": "text", "text": text}]}}}
+
+    def test_failed_turn_shows_only_the_codex_error_message(self) -> None:
+        self.inject(self.turn_started(), {"method": "turn/completed", "params": {
+            "threadId": "thread-1", "turn": {"id": "turn-1", "items": [], "status": "failed",
+            "error": {"message": "Stream disconnected", "additionalDetails": "private"}}}})
+        self.facts.wait_for(FactKind.TURN_TERMINAL)
+        [(meta, content)] = self.facts.of(FactKind.MESSAGE)
+        self.assertEqual((meta["role"], content["text"]), ("system", "Stream disconnected"))
+        [(terminal, body)] = self.facts.of(FactKind.TURN_TERMINAL)
+        self.assertEqual((terminal["failure"], body), ("provider", {}))
+        self.assertNotIn("private", str(self.facts.facts))
 
     def test_an_async_question_is_answerable_and_outlives_its_turn(self) -> None:
         self.inject(self.turn_started(), self.async_question())
