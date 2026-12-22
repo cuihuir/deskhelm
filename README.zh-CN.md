@@ -159,3 +159,7 @@ Agent 工作时发出的消息会排队，等这一轮结束后发送。Codex �
 我们试用 Paseo 时，导入的会话很难稳定地回到厂商 CLI 接着用。在我们试过的 herdr 手机终端视图里，一段长 diff 很容易把批准提示挤出屏幕。我们想保留桌上熟悉的终端，同时也希望在手机上读得清改动、点得到批准。[产品定位与试用记录](docs/product/README.md#为什么还需要-deskhelm)
 
 公开插件接口仍在设计中。除了 Pi 这样的 Agent 适配器，我们也为只读批准收件箱、需要明确点名的群聊机器人，以及工作站上的语音和硬件控制保留扩展空间。[扩展设计](docs/product/README.md) · [现有适配器](adapters/README.md) · [协议](protocol/deskhelm-v2.md)
+
+## 许可证
+
+DeskHelm 采用 [MIT 许可证](LICENSE)。

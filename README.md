@@ -244,3 +244,7 @@ at the desk and a touch-friendly approval wherever we were. [Product direction a
 The public plugin interface is in design. Examples include a Pi agent adapter,
 a read-only approval inbox, an explicitly addressed group bot, and workstation
 voice or hardware controls. [Extension design](docs/product/README.md) · [Current adapters](adapters/README.md) · [Protocol](protocol/deskhelm-v2.md)
+
+## License
+
+DeskHelm is available under the [MIT License](LICENSE).

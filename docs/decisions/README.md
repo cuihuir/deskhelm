@@ -209,3 +209,7 @@ directories persist and change while the service is running.
 
 [0063 · Claude questions on Android and Web](0063-claude-operator-questions.md)
 routes a complete answer to the original Claude tool call on both transports.
+
+[0064 · MIT license](0064-mit-license.md)
+licenses DeskHelm's own source under MIT and leaves speech components under
+their own terms.
