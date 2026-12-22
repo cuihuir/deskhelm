@@ -104,8 +104,7 @@ final class SessionSettings {
     }
 
     static boolean supports(JSONObject session, String field) {
-        JSONObject capabilities = session == null ? null : session.optJSONObject("capabilities");
-        JSONArray fields = capabilities == null ? null : capabilities.optJSONArray("configure");
+        JSONArray fields = MainActivity.action(session, "configure_session").optJSONArray("fields");
         if (fields == null) return false;
         for (int i = 0; i < fields.length(); i++) {
             if (field.equals(fields.opt(i))) return true;

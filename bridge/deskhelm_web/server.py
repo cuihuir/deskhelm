@@ -388,6 +388,40 @@ def _control(value: object) -> tuple[str, SessionKey, dict[str, Any], str | None
     raise ValueError("unknown control")
 
 
+def _actions(view: dict[str, Any], capabilities: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """What the session can take now, so no surface infers it (ADR 0055).
+
+    It advises: the Bridge and the host still check every command.
+    """
+    blocked = ""
+    if capabilities.get("presence_only") is True:
+        blocked = "presence_only"
+    elif view.get("lifecycle") != "active":
+        blocked = "disconnected"
+    running = view.get("turn_id") is not None
+    steer = capabilities.get("steer") is True
+    # The Bridge queues a prompt by the same facts. A question the agent did
+    # not wait on, the only dismissible ticket, holds nothing.
+    queues = bool(
+        running or view.get("queued") or view.get("attention") or view.get("activity") == "starting"
+        or any(not ticket.get("dismissible") for ticket in view.get("approvals", []))
+    )
+
+    def action(reason: str = "", **facts: Any) -> dict[str, Any]:
+        reason = blocked if blocked else reason
+        return {"state": "unavailable", "reason": reason, **facts} if reason else {"state": "available", **facts}
+
+    unsupported = {"state": "unavailable", "reason": "unsupported"}
+    fields = capabilities.get("configure") or []
+    return {
+        # ``steer``: a prompt sent now can join the running turn.
+        "submit_prompt": action(queues=queues, steer=steer and running),
+        "steer_prompt": action() if steer else unsupported,
+        "interrupt": action("" if running else "no_active_turn") if capabilities.get("interrupt") else unsupported,
+        "configure_session": action(fields=fields) if fields else unsupported,
+    }
+
+
 def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, preview: str, now: int) -> dict[str, Any]:
     runtime = view.get("runtime") if isinstance(view.get("runtime"), dict) else {}
     capabilities = view.get("capabilities") if isinstance(view.get("capabilities"), dict) else {}
@@ -402,6 +436,7 @@ def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, previe
         "attention": bool(view.get("attention")),
         "outcome": None if outcome is None else {"status": outcome.get("status"), "failure": outcome.get("failure")},
         "capabilities": capabilities,
+        "actions": _actions(view, capabilities),
         # Older HTTP processes forward vendor flags but accept only prompt text.
         "max_attachment_bytes": MAX_FILE_BYTES if capabilities.get("prompt_attachment") else 0,
         "approvals": [

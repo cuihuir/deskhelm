@@ -1,34 +1,48 @@
 # ADR 0055 · 由工作站投影会话当前可用的操作
 
-日期：2026-12-04。状态：提议，尚未实施。
+日期：2026-12-04 提议，2026-12-22 修订并采纳。状态：已实施。
 
 ## 问题
 
-Web 和 Android 已共享消息与票据，却还要各自解释厂商能力、忙闲状态和附件通道。例如，驱动支持文件并不足以让用户选择文件，正在运行的 HTTP 服务也必须支持接收文件；支持交互的 Claude 正忙时也可能拒绝下一条输入。两端分别推断，容易让一个端显示发送键，另一个端解释为不支持。[Web 输入区](../../bridge/deskhelm_web/assets/js/views/composer.js) · [Android 输入区](../../android/app/src/main/java/io/deskhelm/android/MainActivity.java) · [当前投影](../../bridge/deskhelm_web/server.py)
+Web 和 Android 已共享消息与票据，却各自用能力字段和 `activity` 推断能否发送、排队、中断。两端的推断并不一致，也都有错：Agent 提出一个不等待回答的问题后，`activity` 是 `waiting_input`，而当前没有轮次。两端据此显示「会排队」和「中断」，Bridge 实际会立即开始新一轮，也没有可中断的内容。会话启动时，Android 显示中断，Web 不显示；两端都没有说明消息会先排队。
 
-## 提议
+## 决定
 
-在现有工作站 HTTP 会话视图上增加可选的 `actions` 字段。先覆盖 `submit_prompt`、`interrupt` 和 `configure_session`。字段属于 operator 投影，沿用已有快照和修订增量；不引入新常驻进程。投影使用已有核心事实及当前端点实际支持的功能，生成建议的可用状态。原因用稳定代码，两端共享文案。示例是拟议字段，只列出当前示例关心的条目：
+工作站在 HTTP 会话视图中加入 `actions`，由 `deskhelm_web/server.py` 根据 Bridge 控制台视图计算。它随快照和 `sessions` 事件发布，不改变协议 v2，不增加进程。
 
 ```json
 {
   "actions": {
-    "submit_prompt": {"state": "available", "max_attachment_bytes": 8388608},
-    "interrupt": {"state": "unavailable", "reason": "no_active_turn"}
+    "submit_prompt": {"state": "available", "queues": true, "steer": true},
+    "steer_prompt": {"state": "available"},
+    "interrupt": {"state": "available"},
+    "configure_session": {"state": "available", "fields": ["effort", "model"]}
   }
 }
 ```
 
-| 判断 | 所在位置 | 例子 |
-|---|---|---|
-| 厂商是否支持、目标此刻能否操作 | 宿主声明能力，Bridge 提供事实，工作站投影组合 | 已发现的终端为 `presence_only`；忙时策略为拒绝就给出暂不可发送的原因。附件上限取驱动与监听器共同支持的值。 |
-| 用户这次能否按下按钮 | Web / Android | 即使工作站显示可发，本地仍需检查已完成同步、当前电脑和目标相符、草稿有效及没有同项提交在途。等待上传时可以显示进度。 |
-| 这次操作是否真的可以执行 | 现有 HTTP 入口、Bridge 与目标宿主 | 提交时重新检查目标、能力、权限和有效期。投影可能已过时，画面上的 `available` 不授予权限。 |
+| 字段 | 含义 |
+|---|---|
+| `state` | `available` 或 `unavailable`。不可用时附 `reason`：`presence_only`、`disconnected`、`unsupported`、`no_active_turn`。 |
+| `submit_prompt.queues` | 现在发送会进入 Bridge 队列（ADR 0059）。依据与 Bridge 相同：有活动轮次、待批准、阻塞提问、等待提示、正在启动或队列非空。 |
+| `submit_prompt.steer` | 现在发送可以加入正在进行的一轮。 |
+| `steer_prompt` | 已排队的消息可以立即发送。 |
+| `configure_session.fields` | 会话可更改的设置。断线时仍列出，界面据此保留停用的控件。 |
 
-批准、拒绝和回答仍指向具体的未决票据。模型及强度的候选项仍由宿主目录提供。恢复厂商历史的能力作为适配验收证据记录；只有拥有当前绑定的宿主能接收写入。
+| 判断 | 所在位置 |
+|---|---|
+| 目标此刻能接受什么 | 工作站投影 |
+| 用户这次能否按下按钮 | Web 和 Android 检查同步状态、目标、草稿和在途操作 |
+| 操作是否真的执行 | HTTP 入口、Bridge 与宿主在提交时重新检查。`available` 不授予权限 |
 
-## 迁移与回退
+附件沿用 `max_attachment_bytes`，它已合并驱动与监听器的支持情况。批准、拒绝和回答仍以具体票据为准。模型候选项仍来自宿主目录。Claude 前台会话只能在空闲时换模型，这一限制仍由目录的 `settings_scope` 说明。
 
-先在工作站发布附加字段，保留所有既有能力字段和命令语义。用同一组样本比对现有两端与新投影，再迁移 Web、Android。新客户端遇到未提供 `actions` 的旧服务时走已有路径；对于新版投影中的未知操作或状态，不开放新的写入口。回退一个客户端或一个监听器均可独立进行。
+## 影响
 
-接受本提议前，用相同样本覆盖只读终端、忙时拒绝、可引导的活动轮次、旧监听器不支持附件、断网和切线程。另做一例竞态：投影显示可中断，点击前任务已完成，最终界面应按实际回执和最新会话状态收敛。被动回放产生的模型轮次应为零。
+客户端缺少 `actions` 时不开放这些操作，不保留旧的推断路径（ADR 0045）。新版 Android 需要同版本的工作站服务。`capabilities` 仍在视图中，供详情、批准和提问使用，因此 0.9.3 的 Android 可继续连接新的工作站服务。
+
+命令刚派发、宿主尚未报告轮次的短暂间隔内，投影可能仍显示不排队。最终以命令回执为准。
+
+## 验证
+
+`tests.test_web_surface` 覆盖空闲、非阻塞提问、活动轮次、不支持的能力和断线。`tools/check-web-page.py` 在 Chrome 中检查排队、立即发送、中断，以及非阻塞提问时的输入区。

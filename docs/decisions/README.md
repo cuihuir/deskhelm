@@ -177,8 +177,8 @@ defines explicit file delivery from the operator to a managed agent.
 [`0054-codex-shell-launch.md`](0054-codex-shell-launch.md) defines opt-in
 Codex shell routing and operation on the existing terminal RPC connection.
 
-[0055 · Shared operator actions](0055-shared-operator-actions.md) proposes a
-workstation-side action projection for Web and Android. It is a design proposal.
+[0055 · Shared operator actions](0055-shared-operator-actions.md) has the
+workstation say what a session can take now, so Web and Android stop inferring it.
 
 [0056 · Claude Code session handoff](0056-claude-native-session-handoff.md)
 defines the single-writer handoff between the native terminal and a managed

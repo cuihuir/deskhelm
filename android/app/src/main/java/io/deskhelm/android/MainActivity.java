@@ -2396,9 +2396,7 @@ public final class MainActivity extends Activity {
     }
 
     private static boolean supportsAttachment(JSONObject session) {
-        JSONObject flags = session == null ? null : session.optJSONObject("capabilities");
-        return flags != null && Boolean.TRUE.equals(flags.opt("prompt_attachment"))
-                && session.optInt("max_attachment_bytes") > 0 && !presenceOnly(session);
+        return session != null && session.optInt("max_attachment_bytes") > 0 && !presenceOnly(session);
     }
 
     private AttachmentScope currentAttachmentScope() {
@@ -2647,7 +2645,7 @@ public final class MainActivity extends Activity {
 
     private void updateComposer(JSONObject session) {
         boolean ready = canControl(session);
-        boolean busy = busy(session);
+        boolean running = available(session, "interrupt");
         AttachmentScope scope = currentAttachmentScope();
         AttachmentWork picker = model.attachmentPicker;
         AttachmentWork reading = model.attachmentRead;
@@ -2678,22 +2676,22 @@ public final class MainActivity extends Activity {
                 && validPrompt(text, file != null);
         ui.enable(send, sendable);
         // While a turn runs, send queues the prompt and send now joins the turn (ADR 0059).
-        boolean queues = ready && turnRunning(session);
+        boolean queues = ready && action(session, "submit_prompt").optBoolean("queues");
         String sendLabel = queues ? "排队发送" : "发送";
         if (!sendLabel.contentEquals(send.getContentDescription())) {
             send.setContentDescription(sendLabel);
             send.setTooltipText(sendLabel);
         }
-        String hint = queues ? "正在工作，消息会排队到这一轮结束" : "输入指令";
+        String hint = !queues ? "输入指令" : "starting".equals(string(session, "activity"))
+                ? "正在启动，消息会先排队" : "正在工作，消息会排队到这一轮结束";
         if (session != null && "disconnected".equals(string(session, "lifecycle")) && !presenceOnly(session)) {
             hint = "正在重连，暂时无法发送";
         }
         if (!hint.contentEquals(prompt.getHint())) prompt.setHint(hint);
         sendNow.setVisibility(hasContent && steerable(session) ? View.VISIBLE : View.GONE);
         ui.enable(sendNow, sendable);
-        interrupt.setVisibility(session != null && capability(session, "interrupt").equals("true")
-                && busy ? View.VISIBLE : View.GONE);
-        ui.enable(interrupt, ready && busy && !pending(displayedKey, "interrupt", ""));
+        interrupt.setVisibility(running ? View.VISIBLE : View.GONE);
+        ui.enable(interrupt, ready && running && !pending(displayedKey, "interrupt", ""));
     }
 
     private void command(String kind, String key, String epoch, String approvalId, JSONObject answers, String text) {
@@ -2712,7 +2710,7 @@ public final class MainActivity extends Activity {
         boolean submit = "submit_prompt".equals(kind);
         if (submit && !validPrompt(text, file != null)) return;
         if (file != null && (!supportsAttachment(session) || model.attachments.get(currentAttachmentScope()) != file)) return;
-        if ("interrupt".equals(kind) && (!busy(session) || !capability(session, "interrupt").equals("true"))) return;
+        if ("interrupt".equals(kind) && !available(session, "interrupt")) return;
         if (!dismiss && !approvalId.isEmpty() && !canRespond(key, epoch, approvalId, "answer".equals(kind))) return;
 
         String commandId = UUID.randomUUID().toString();
@@ -2758,7 +2756,7 @@ public final class MainActivity extends Activity {
     private void changeQueued(String kind, String key, String epoch, String promptId, String text) {
         JSONObject session = findSession(model.snapshot(), key);
         if (!canChangeQueued(key, epoch, promptId)
-                || "steer_prompt".equals(kind) && !"true".equals(capability(session, "steer"))) return;
+                || "steer_prompt".equals(kind) && !available(session, "steer_prompt")) return;
         String commandId = UUID.randomUUID().toString();
         JSONObject body = put(new JSONObject(), "kind", kind);
         for (String field : new String[]{"agent_id", "session_id", "project_id"}) {
@@ -2821,14 +2819,20 @@ public final class MainActivity extends Activity {
                 && (agent + ID_SEPARATOR + id + ID_SEPARATOR + project).equals(string(session, "key"));
     }
 
-    private static boolean turnRunning(JSONObject session) {
-        String activity = string(session, "activity");
-        return "working".equals(activity) || "waiting_approval".equals(activity) || "waiting_input".equals(activity);
+    /** What the workstation says the session can take now (ADR 0055). */
+    static JSONObject action(JSONObject session, String name) {
+        JSONObject actions = session == null ? null : session.optJSONObject("actions");
+        JSONObject action = actions == null ? null : actions.optJSONObject(name);
+        return action == null ? new JSONObject() : action;
+    }
+
+    static boolean available(JSONObject session, String name) {
+        return "available".equals(string(action(session, name), "state"));
     }
 
     // Only a running turn can take a prompt now; any other prompt waits for it.
     private boolean steerable(JSONObject session) {
-        return canControl(session) && turnRunning(session) && "true".equals(capability(session, "steer"));
+        return canControl(session) && action(session, "submit_prompt").optBoolean("steer");
     }
 
     static boolean busy(JSONObject session) {

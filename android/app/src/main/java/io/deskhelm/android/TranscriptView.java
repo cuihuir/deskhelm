@@ -1,5 +1,6 @@
 package io.deskhelm.android;
 
+import static io.deskhelm.android.MainActivity.available;
 import static io.deskhelm.android.MainActivity.capability;
 import static io.deskhelm.android.MainActivity.liveTicket;
 import static io.deskhelm.android.MainActivity.presenceOnly;
@@ -298,7 +299,7 @@ final class TranscriptView extends FrameLayout {
             String signature = item.toString();
             if (!"message".equals(string(item, "type"))) {
                 signature += "\n" + ticket + ':' + capability(session, "user_input") + ':' + capability(session, "approvals")
-                        + ':' + capability(session, "steer");
+                        + ':' + available(session, "steer_prompt");
             }
             Node node = nodes.get(id);
             boolean differs = node == null || !node.signature.equals(signature) || !node.speaker.equals(speaker);
@@ -501,7 +502,7 @@ final class TranscriptView extends FrameLayout {
             clear.setOnClickListener(view -> actions.clearUnsent(key, epoch, itemId, ""));
             row.addView(clear);
         } else {
-            if ("true".equals(capability(session, "steer"))) {
+            if (available(session, "steer_prompt")) {
                 Button now = queueButton("立即发送");
                 now.setContentDescription("立即发送这条排队的消息");
                 now.setOnClickListener(view -> actions.changeQueued("steer_prompt", key, epoch, promptId, text));

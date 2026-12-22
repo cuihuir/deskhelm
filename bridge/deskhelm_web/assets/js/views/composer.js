@@ -4,9 +4,8 @@
 
 import { control, sessionFields } from "../api.js";
 import { h, icon, newId } from "../dom.js";
-import { EFFORT_TEXT, UNKNOWN_OUTCOMES, presenceOnly, resultText } from "../text.js";
+import { EFFORT_TEXT, UNKNOWN_OUTCOMES, actionOf, presenceOnly, resultText } from "../text.js";
 
-const BUSY = new Set(["working", "waiting_approval", "waiting_input"]);
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_DRAFTS = 4;
 
@@ -68,7 +67,7 @@ export function mountComposer(store, root, actions) {
     resize();
     sync();
   });
-  const canAttach = (session) => session?.capabilities?.prompt_attachment === true && session.max_attachment_bytes > 0;
+  const canAttach = (session) => session?.max_attachment_bytes > 0;
   attach.addEventListener("click", () => {
     const { session, ready } = state();
     if (!ready || !canAttach(session) || upload) return;
@@ -159,10 +158,11 @@ export function mountComposer(store, root, actions) {
   function state() {
     const session = store.selected();
     const ready = store.canControl(session);
-    const busy = Boolean(session) && BUSY.has(session.activity);
-    // Only a running turn can take a prompt now; any other prompt waits for it.
-    const steerable = ready && busy && session.capabilities.steer === true;
-    return { session, ready, busy, steerable };
+    // The workstation says whether a prompt waits and whether a running turn can take it.
+    const submit = actionOf(session, "submit_prompt");
+    const queues = ready && submit.queues === true;
+    const steerable = ready && submit.steer === true;
+    return { session, ready, queues, steerable };
   }
 
   async function submit(now = false) {
@@ -262,7 +262,7 @@ export function mountComposer(store, root, actions) {
   }
 
   function sync() {
-    const { session, ready, busy, steerable } = state();
+    const { session, ready, queues, steerable } = state();
     root.hidden = !session || presenceOnly(session);
     const key = session ? session.key : null;
     if (attachmentEpoch !== store.state.epoch) {
@@ -290,7 +290,8 @@ export function mountComposer(store, root, actions) {
     if (!session) prompt.placeholder = "先选择一个会话";
     else if (session.lifecycle !== "active") prompt.placeholder = "正在重连，暂时无法发送";
     else if (!ready) prompt.placeholder = "正在连接…";
-    else if (busy) prompt.placeholder = `${session.label} 正在工作，消息会排队到这一轮结束`;
+    else if (queues && session.activity === "starting") prompt.placeholder = `${session.label} 正在启动，消息会先排队`;
+    else if (queues) prompt.placeholder = `${session.label} 正在工作，消息会排队到这一轮结束`;
     else prompt.placeholder = `给 ${session.label} 发送指令`;
     const file = attachments.get(key);
     attach.hidden = !canAttach(session);
@@ -301,16 +302,15 @@ export function mountComposer(store, root, actions) {
     remove.disabled = upload?.key === key;
     const empty = file ? !canAttach(session) || Boolean(upload) : !prompt.value.trim();
     send.disabled = !ready || upload?.key === key || empty;
-    const queues = ready && busy;
-    send.title = queues ? "排队（Enter）：这一轮结束后发送" : "发送（Enter）";
+    send.title = queues ? "排队（Enter）：可以开始新一轮时发送" : "发送（Enter）";
     send.setAttribute("aria-label", queues ? "排队发送" : "发送");
     sendNow.hidden = !steerable;
     sendNow.disabled = upload?.key === key || empty;
     if (steerable) hint.textContent = "Enter 排队，Ctrl+Enter 立即发送，Shift+Enter 换行。";
-    else if (queues) hint.textContent = "Enter 排队到这一轮结束，Shift+Enter 换行。";
+    else if (queues) hint.textContent = "Enter 排队，Shift+Enter 换行。";
     else hint.textContent = "Enter 发送，Shift+Enter 换行。";
-    stop.hidden = !(ready && busy && session.capabilities.interrupt);
-    const configurable = Boolean(session) && Array.isArray(session.capabilities.configure) && session.capabilities.configure.length > 0;
+    stop.hidden = !(ready && actionOf(session, "interrupt").state === "available");
+    const configurable = Boolean(actionOf(session, "configure_session").fields?.length);
     chip.hidden = !configurable;
     chip.disabled = !ready;
     if (configurable && ready) actions.ensureCatalog(session);

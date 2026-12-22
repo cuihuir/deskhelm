@@ -878,11 +878,7 @@ public final class OperatorClient {
             JSONObject session = OperatorProjection.session(snapshot, send.key);
             if (session == null || !"active".equals(session.opt("lifecycle"))) return "target_inactive";
             if (send.attachmentData != null) {
-                JSONObject capabilities = session.optJSONObject("capabilities");
-                if (capabilities == null || !Boolean.TRUE.equals(capabilities.opt("prompt_attachment"))
-                        || session.optInt("max_attachment_bytes") <= 0) {
-                    return "unsupported";
-                }
+                if (session.optInt("max_attachment_bytes") <= 0) return "unsupported";
             }
             if ("configure_session".equals(send.kind)) {
                 if (!SessionSettings.supports(session, "model")) return "unsupported";

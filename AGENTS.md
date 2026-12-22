@@ -466,6 +466,11 @@ Hardware transport decisions remain open.
   page receives with each snapshot. Surfaces decide approvals by Bridge
   approval id from the console, so a reconnecting surface still sees pending
   approvals, including one its transcript does not hold.
+- The HTTP session view's `actions` says whether a session can take a prompt,
+  steer, interrupt or configure now, and whether a prompt would queue. The
+  workstation derives it from Bridge facts; Web and Android read it and never
+  infer it from `activity` or capabilities. It grants nothing: the Bridge and
+  host check every command (ADR 0055).
 - Surfaces send while a turn runs: send queues the prompt, and send now joins
   the running turn where the session declares `steer`. Waiting prompts sit by
   the composer with send now and withdraw; a withdrawn prompt, or one that

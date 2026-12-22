@@ -96,6 +96,11 @@ export function presenceOnly(session) {
   return session?.activity === "observed" || session?.capabilities?.presence_only === true;
 }
 
+// What the workstation says the session can take now (ADR 0055).
+export function actionOf(session, name) {
+  return session?.actions?.[name] || { state: "unavailable", reason: "unsupported" };
+}
+
 export function activityText(session) {
   if (!session) return "";
   if (presenceOnly(session)) return words.activity.observed || "仅发现";

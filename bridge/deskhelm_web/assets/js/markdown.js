@@ -19,8 +19,43 @@ const MAX_DEPTH = 8;
 
 export function renderMarkdown(text, previews = false) {
   const fragment = document.createDocumentFragment();
-  blocks(String(text).replace(/\r\n?/g, "\n").split("\n"), fragment, 0, previews);
+  blocks(sourceOf(text).split("\n"), fragment, 0, previews);
   return fragment;
+}
+
+function sourceOf(text) {
+  return String(text).replace(/\r\n?/g, "\n");
+}
+
+// Draws a growing reply into one element. Blocks that later text can no longer
+// change keep their nodes, so an update costs what is still open.
+export function markdownStream(body) {
+  let settled = "";
+  let kept = 0;
+  return {
+    update(text) {
+      const source = sourceOf(text);
+      if (!source.startsWith(settled)) {
+        settled = "";
+        kept = 0;
+      }
+      while (body.childNodes.length > kept) body.lastChild.remove();
+      const lines = source.slice(settled.length).split("\n");
+      let index = 0;
+      while (index < lines.length) {
+        const next = block(lines, index, body, 0, false);
+        // A block's end depends on at most the two lines after it, and the
+        // last line may still grow.
+        if (next + 1 < lines.length - 1) {
+          for (; index < next; index += 1) settled += `${lines[index]}\n`;
+          kept = body.childNodes.length;
+        }
+        index = next;
+      }
+    },
+    // How much of the text the next update draws again.
+    open: (text) => Math.max(0, text.length - settled.length),
+  };
 }
 
 function blocks(lines, parent, depth, previews) {
@@ -29,37 +64,38 @@ function blocks(lines, parent, depth, previews) {
     return;
   }
   let index = 0;
-  while (index < lines.length) {
-    const line = lines[index];
-    let match;
-    let open;
-    if (!line.trim()) {
-      index += 1;
-    } else if ((open = fenceOpen(line))) {
-      index = fence(lines, index, open, parent);
-    } else if ((match = HEADING.exec(line))) {
-      parent.append(inline(h(`h${match[1].length}`), headingText(match[2] || ""), 0, previews));
-      index += 1;
-    } else if (RULE.test(line)) {
-      parent.append(h("hr"));
-      index += 1;
-    } else if (QUOTE.test(line)) {
-      const inner = [];
-      while (index < lines.length && (match = QUOTE.exec(lines[index]))) {
-        inner.push(match[1]);
-        index += 1;
-      }
-      const quote = h("blockquote");
-      blocks(inner, quote, depth + 1, previews);
-      parent.append(quote);
-    } else if (ITEM.test(line)) {
-      index = list(lines, index, parent, depth, previews);
-    } else if (isTable(lines, index)) {
-      index = table(lines, index, parent, previews);
-    } else {
-      index = paragraph(lines, index, parent, previews);
-    }
+  while (index < lines.length) index = block(lines, index, parent, depth, previews);
+}
+
+// Draw the block that starts at a line, and return the line after it.
+function block(lines, index, parent, depth, previews) {
+  const line = lines[index];
+  if (!line.trim()) return index + 1;
+  const open = fenceOpen(line);
+  if (open) return fence(lines, index, open, parent);
+  let match = HEADING.exec(line);
+  if (match) {
+    parent.append(inline(h(`h${match[1].length}`), headingText(match[2] || ""), 0, previews));
+    return index + 1;
   }
+  if (RULE.test(line)) {
+    parent.append(h("hr"));
+    return index + 1;
+  }
+  if (QUOTE.test(line)) {
+    const inner = [];
+    while (index < lines.length && (match = QUOTE.exec(lines[index]))) {
+      inner.push(match[1]);
+      index += 1;
+    }
+    const quote = h("blockquote");
+    blocks(inner, quote, depth + 1, previews);
+    parent.append(quote);
+    return index;
+  }
+  if (ITEM.test(line)) return list(lines, index, parent, depth, previews);
+  if (isTable(lines, index)) return table(lines, index, parent, previews);
+  return paragraph(lines, index, parent, previews);
 }
 
 // A backtick fence's info string may not hold a backtick, so a line such as

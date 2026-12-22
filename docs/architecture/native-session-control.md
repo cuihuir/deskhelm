@@ -62,6 +62,6 @@
 
 - **已有证据。** 历史真机记录覆盖了 Pixel 经 VPS 接手真实 Codex、批准一次命令，以及退出托管后在原生 CLI 恢复同一 UUID。后续 shell 接入另有 Codex 0.173.0 同目录多终端和 Web 往返记录。两组证据来自不同启动路径。[现场记录](mobile-native-sessions.md) · [shell 接入](../decisions/0054-codex-shell-launch.md)
 - **P0 是把两段证据接起来。** 以普通终端的 shell 接入为起点，跑通公网 Android 接手、Web 观察、退出托管、原生恢复。核对同一厂商线程、另一终端未收错消息、围观与重连额外轮次为零。真实 Web/Android Codex 测试核对所用模型为 `gpt-6-luna`。
-- **P1 只动一个代码边界。** 目前两端各自解释部分能力与忙闲状态。ADR 0055 提议由工作站在现有 HTTP 投影中增加可选的 `actions`，说明当前可发送、可中断、可配置及不可用原因。客户端仍判断草稿、同步与在途操作；执行时仍由 Bridge 和宿主复核。该字段尚未实现。[提案与兼容策略](../decisions/0055-shared-operator-actions.md)
+- **可用操作由工作站统一给出。** HTTP 会话视图的 `actions` 说明当前可否发送、是否排队、可否中断和配置，以及不可用原因。Web 和 Android 只读取它，仍各自判断草稿、同步与在途操作；执行时由 Bridge 和宿主复核。[ADR 0055](../decisions/0055-shared-operator-actions.md)
 - **Claude 前台接入实测。** Linux 上的 Claude Code 2.1.312 通过 Chrome 和本地 Messages 测试服务验证了键盘 → Web → 键盘共用同一进程及 UUID，以及终端或 Web 优先处理 Bash 审批。小米 Android 手机另经公网 VPS 接手实际 Claude Code 会话，在原 Zsh 终端与手机间各核对一次随机标记，原终端的进程及会话 UUID 保持一致。[Claude 验收记录](../decisions/0057-claude-native-terminal-bridge.md) · [显式交接规则](../decisions/0056-claude-native-session-handoff.md)
 - **后续分别验收。** Grok 的原生恢复仍待实测。Tailscale 的 Wi-Fi／蜂窝切换继续后置。若启用多 Agent 协作插件，群聊展示用户发起、指定接收方且可取消的子任务。群消息和回显不触发新任务。[协作边界](mobile-native-sessions.md#后续协作插件的边界)

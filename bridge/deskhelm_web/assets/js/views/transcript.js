@@ -3,9 +3,9 @@
 // streaming reply does not redraw the rest.
 
 import { copyText, h, icon, nearBottom } from "../dom.js";
-import { diffBlock, looksLikeDiff, renderMarkdown } from "../markdown.js";
+import { diffBlock, looksLikeDiff, markdownStream, renderMarkdown } from "../markdown.js";
 import {
-  countdown, historyHint, outcomeText, presenceOnly, queueText, resolutionText, toolIcon, toolStatusText, toolWord,
+  actionOf, countdown, historyHint, outcomeText, presenceOnly, queueText, resolutionText, toolIcon, toolStatusText, toolWord,
 } from "../text.js";
 
 const STREAM_RENDER_MS = 50;
@@ -28,6 +28,8 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   const expanded = new Map();
   const positions = new Map();
   const dirty = new Set();
+  // The element of a reply that is still arriving -> what draws its text.
+  const streams = new WeakMap();
   // What the user chose or typed for a question lives outside its node, and a
   // question card is redrawn only when its state changes, so the agent's
   // other activity never takes a half-typed answer away.
@@ -112,6 +114,16 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     }
   }
 
+  function drawStream(body, text) {
+    try {
+      streams.get(body).update(text);
+    } catch (error) {
+      console.error(error);
+      body.textContent = text;
+      streams.set(body, markdownStream(body));
+    }
+  }
+
   function message(item) {
     if (item.role === "user") {
       return h("div", { class: "msg user" }, h("div", { class: "bubble", text: item.text }));
@@ -119,7 +131,13 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     if (item.role === "system") {
       return h("div", { class: "msg system" }, h("p", { text: item.text }));
     }
-    const body = h("div", { class: "md" }, markdown(item.text, !item.streaming));
+    const body = h("div", { class: "md" });
+    if (item.streaming) {
+      streams.set(body, markdownStream(body));
+      drawStream(body, item.text);
+    } else {
+      body.append(markdown(item.text, true));
+    }
     if (item.streaming && !item.text) body.append(dots());
     const node = h("div", { class: item.streaming ? "msg assistant is-streaming" : "msg assistant" }, body);
     if (!item.streaming && item.text && navigator.clipboard) {
@@ -463,7 +481,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       if (item.text) note.append(button("放回输入框", () => { actions.putBack(target, item.text); clear(); }, false));
       note.append(button("移除", clear, false));
     } else {
-      if (session.capabilities.steer === true) note.append(button("立即发送", () => actions.steerQueued(session, item), !usable));
+      if (actionOf(session, "steer_prompt").state === "available") note.append(button("立即发送", () => actions.steerQueued(session, item), !usable));
       note.append(button("撤回", () => actions.withdraw(session, item), !usable));
     }
     return h("div", { class: `msg user ${failed ? "is-failed" : "is-queued"}` },
@@ -516,17 +534,25 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       for (const id of dirty) {
         const item = store.items(key).get(id);
         if (!item) continue;
-        const body = item.type === "message" && nodes.get(id) && nodes.get(id).querySelector(".md");
-        if (body) body.replaceChildren(markdown(item.text));
+        const body = streamBody(item);
+        if (body) drawStream(body, item.text);
         else place(item);
       }
       dirty.clear();
     });
   }
 
-  // Drawing costs grow with the text, so a long reply is redrawn less often.
+  function streamBody(item) {
+    const node = item.type === "message" ? nodes.get(item.id) : null;
+    const body = node ? node.querySelector(".md") : null;
+    return body && streams.has(body) ? body : null;
+  }
+
+  // Drawing costs grow with the text drawn again, so a long open block or tool
+  // output is redrawn less often.
   function streamDelay(item) {
-    const size = (item.type === "message" ? item.text : item.output).length;
+    const body = streamBody(item);
+    const size = body ? streams.get(body).open(item.text) : (item.type === "message" ? item.text : item.output).length;
     return Math.min(MAX_STREAM_RENDER_MS, STREAM_RENDER_MS + Math.floor(size / 64));
   }
 

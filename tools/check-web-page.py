@@ -709,6 +709,57 @@ def check_images(page: Page, codex: ScriptedDriver, check: Check, shots: Path | 
           [path for path, _ in requests] == list(images) + ["/redirect"] and not controls)
 
 
+def check_streamed_markdown(page, codex, check) -> None:
+    """A growing reply keeps its finished blocks and always reads as a full render would."""
+    differs = page.evaluate("""async ([texts, trimmed]) => {
+      const { markdownStream, renderMarkdown } = await import("/assets/js/markdown.js");
+      const full = (text) => {
+        const node = document.createElement("div");
+        node.append(renderMarkdown(text));
+        return node.innerHTML;
+      };
+      for (const text of texts) {
+        for (const step of [1, 7]) {
+          const body = document.createElement("div");
+          const stream = markdownStream(body);
+          for (let end = 0; end < text.length + step; end += step) {
+            const part = text.slice(0, end);
+            stream.update(part);
+            if (body.innerHTML !== full(part)) return part;
+          }
+          // The transcript keeps only a long reply's last part.
+          stream.update(text.slice(trimmed));
+          if (body.innerHTML !== full(text.slice(trimmed))) return "trimmed";
+        }
+      }
+      return null;
+    }""", [STREAMED_MARKDOWN, 9])
+    check("a streamed reply always matches its full render", differs is None)
+
+    def delta(text: str) -> None:
+        codex.emit(FactKind.MESSAGE, {"message_ref": "grow", "role": "assistant", "phase": "delta"}, {"text": text})
+
+    delta("First block.\n\nSecond block.\n\nThird")
+    body = page.locator(".msg.assistant.is-streaming .md")
+    body.locator("p", has_text="Third").wait_for(timeout=5000)
+    body.locator("p").first.evaluate("node => { node.dataset.kept = 'yes'; }")
+    delta(" block grows.")
+    body.locator("p", has_text="Third block grows.").wait_for(timeout=5000)
+    check("a finished block keeps its node while the reply grows", body.locator("p").first.get_attribute("data-kept") == "yes")
+    codex.emit(FactKind.MESSAGE, {"message_ref": "grow", "role": "assistant", "phase": "complete"},
+               {"text": "First block.\n\nSecond block.\n\nThird block grows."})
+    page.locator(".msg.assistant:not(.is-streaming)", has_text="Third block grows.").wait_for(timeout=5000)
+
+
+STREAMED_MARKDOWN = [
+    "# Title #\n\npara one\nstill one\n\n- a\n- b\n\n  deeper\n\n- c\n\n1. x\n2. y\n\nend\n",
+    "a | b\n---|---\n1 | 2\n3 | 4\n\ntext | not table\nnext\n\n> quote\n> more\n\nafter",
+    "before\n```py\nx = 1\n\n# not a heading\n```\nafter\n\n~~~\nopen fence\n\n- still code\n",
+    "one\r\n\r\ntwo\r\n- item\r\n\r\n- item\r\n\r\n***\r\n**bold** `code` [l](https://example.com)\r\n",
+    "- a\n\n\n- b\n\n10. ten\n\n    indented\n\ntail\n\n---\n\n- [x] done\n- [ ] open\nlazy\n",
+]
+
+
 def check_attachments(page: Page, codex: ScriptedDriver, check: Check, shots: Path | None) -> None:
     posts: list[dict] = []
 
@@ -855,6 +906,7 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     codex.emit(FactKind.MESSAGE, {"message_ref": "a2", "role": "assistant", "phase": "complete"}, {"text": "Looking at it now."})
     page.locator(".msg.assistant:not(.is-streaming)", has_text="Looking at it now.").wait_for(timeout=5000)
     check("the finished reply replaces the stream", page.locator(".msg.assistant.is-streaming").count() == 0)
+    check_streamed_markdown(page, codex, check)
 
     # Markdown that once broke the page.
     tricky = "### Using C#\n\n```python print('hi')``` stays inline.\n\nAfter the inline code."
@@ -911,7 +963,9 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     check("a prompt the agent could not take waits in the queue", page.input_value("#prompt") == "")
     refused.locator("button", has_text="撤回").click()
     refused.wait_for(state="detached", timeout=5000)
-    check("a withdrawn prompt returns to the composer", page.input_value("#prompt") == "not delivered")
+    # The queue empties before the withdrawal's own response restores the text.
+    page.wait_for_function("document.querySelector('#prompt').value === 'not delivered'", timeout=5000)
+    check("a withdrawn prompt returns to the composer", True)
     page.fill("#prompt", "")
     codex.outcome = EffectOutcome.ACCEPTED
     forget(codex)
@@ -1005,6 +1059,9 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     radios = card.locator(".answer-option input[type=radio]")
     check("a question offers its options and another answer, the first chosen",
           radios.count() == 3 and radios.first.is_checked())
+    check("a question nobody waits on neither queues prompts nor offers stop",
+          "排队" not in (page.get_attribute("#prompt", "placeholder") or "")
+          and page.locator(".composer .stop").is_hidden() and page.locator(".composer .send-now").is_hidden())
     if shots:
         page.screenshot(path=str(shots / "question.png"))
     card.locator(".answer-option", has_text="Board B").click()

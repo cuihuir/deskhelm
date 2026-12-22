@@ -3,7 +3,7 @@
 import { catalog, control, openStream, sessionFields } from "./api.js";
 import { newId } from "./dom.js";
 import { createStore, storageGet, storageSet } from "./store.js";
-import { UNKNOWN_OUTCOMES, countdown, relativeTime, resultText } from "./text.js";
+import { UNKNOWN_OUTCOMES, actionOf, countdown, relativeTime, resultText } from "./text.js";
 import { mountComposer } from "./views/composer.js";
 import { mountDetails } from "./views/details.js";
 import { mountHeader } from "./views/header.js";
@@ -89,7 +89,7 @@ const actions = {
     store.setCatalog(session.key, applying);
     // Name only the settings the session can change, so a model choice is
     // never refused for an effort the agent keeps elsewhere.
-    const settable = Array.isArray(session.capabilities.configure) ? session.capabilities.configure : [];
+    const settable = actionOf(session, "configure_session").fields || [];
     const payload = settable.includes("effort") ? { model, effort: effort || null } : { model };
     const result = await run("configure_session", session, payload);
     if (store.state.catalogs.get(session.key) !== applying) return;

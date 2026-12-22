@@ -31,6 +31,10 @@ MAX_SSE_CLIENTS = 8
 # Streaming replies send one small patch per delta; a browser that falls this
 # far behind reconnects and starts again from a snapshot.
 MAX_SSE_QUEUE_EVENTS = 512
+# A socket timeout bounds a whole sendall, so a large snapshot is written in
+# parts: a slow browser gets it, and one that stops reading is still dropped.
+SSE_WRITE_BYTES = 16 * 1024
+SSE_STALL_SECONDS = 5
 WEB_COOKIE_NAME = "deskhelm_web"
 WEB_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 COMMAND_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
@@ -462,7 +466,7 @@ class WebHttp:
             request.send_header("Connection", "close")
             self._common_headers(request)
             request.end_headers()
-            request.connection.settimeout(5)
+            request.connection.settimeout(SSE_STALL_SECONDS)
             self._write_sse(request, "snapshot", sse_json(self.snapshot()))
             idle = 0
             while not self.stop_event.is_set() and (cancelled is None or not cancelled.is_set()):
@@ -488,7 +492,9 @@ class WebHttp:
     def _write_sse(request: BaseHTTPRequestHandler, name: str, data: str) -> None:
         if "\n" in data or "\r" in data:
             raise ValueError("sse data must be one line")
-        request.wfile.write(f"event: {name}\ndata: {data}\n\n".encode())
+        frame = memoryview(f"event: {name}\ndata: {data}\n\n".encode())
+        for start in range(0, len(frame), SSE_WRITE_BYTES):
+            request.wfile.write(frame[start:start + SSE_WRITE_BYTES])
         request.wfile.flush()
 
     def _unsubscribe(self, subscriber: queue.Queue[tuple[str, str] | None]) -> None:

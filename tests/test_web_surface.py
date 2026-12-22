@@ -6,9 +6,13 @@ import os
 from pathlib import Path
 from dataclasses import replace
 import queue
+import socket
+from socketserver import _SocketWriter
 import sys
 import tempfile
+from threading import Thread
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -275,6 +279,86 @@ class WebSurfaceTests(unittest.TestCase):
         _wait(lambda: self._get(web, "/api/snapshot")[1]["transcripts"][PAGE_KEY][0]["status"] == "stopped")
 
         self.assertEqual(self._session(web)["lifecycle"], "disconnected")
+
+    def test_a_slow_browser_gets_a_large_snapshot_and_a_stalled_one_is_dropped(self) -> None:
+        data = "x" * (512 * 1024)
+        for stalled in (False, True):
+            with self.subTest(stalled=stalled):
+                server, browser = socket.socketpair()
+                self.addCleanup(server.close)
+                self.addCleanup(browser.close)
+                server.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+                server.settimeout(0.3)
+                request = SimpleNamespace(wfile=_SocketWriter(server))
+                if stalled:
+                    with self.assertRaises(TimeoutError):
+                        WebSurface._write_sse(request, "snapshot", data)
+                    continue
+                received = bytearray()
+
+                def read() -> None:
+                    while part := browser.recv(16 * 1024):
+                        received.extend(part)
+                        time.sleep(0.02)
+
+                reader = Thread(target=read)
+                reader.start()
+                started = time.monotonic()
+                WebSurface._write_sse(request, "snapshot", data)
+                took = time.monotonic() - started
+                server.close()
+                reader.join(5)
+
+                self.assertGreater(took, 0.3)
+                self.assertEqual(bytes(received), f"event: snapshot\ndata: {data}\n\n".encode())
+
+    def test_actions_say_what_a_session_can_take_now(self) -> None:
+        web = self._web()
+
+        def actions() -> dict:
+            return self._session(web)["actions"]
+
+        idle = actions()
+        question = {"id": "0", "title": "Which board?", "options": [{"label": "A"}], "other": True}
+        self.driver.emit(
+            FactKind.REQUEST_OPENED,
+            {"provider_ref": "call-1", "kind": "input", "summary": "Codex 在提问",
+             "expires_at": int(time.time() * 1000) + 60_000, "answerable": True, "blocking": False},
+            {"questions": [question]},
+        )
+        _wait(lambda: self._session(web)["activity"] == "waiting_input")
+        asked = actions()
+        sent = self._post(web, {"kind": "submit_prompt", **KEY.to_dict(), "text": "go", "command_id": "page-asked-1"})
+        self.driver.emit(FactKind.TURN_STARTED, {"turn_ref": "t1"})
+        _wait(lambda: self._session(web)["activity"] == "working")
+        working = actions()
+        plain = replace(self.driver.capabilities, steer=False, interrupt=False, configure=frozenset({"model"}))
+        self.driver.emit(FactKind.CAPABILITIES, {"capabilities": plain.to_dict()})
+        _wait(lambda: actions()["steer_prompt"]["state"] == "unavailable")
+        limited = actions()
+        self.link._stop.set()
+        self.link._drop()
+        _wait(lambda: self._session(web)["lifecycle"] == "disconnected")
+        gone = actions()
+
+        unsupported = {"state": "unavailable", "reason": "unsupported"}
+        self.assertEqual(idle, {
+            "submit_prompt": {"state": "available", "queues": False, "steer": False},
+            "steer_prompt": {"state": "available"},
+            "interrupt": {"state": "unavailable", "reason": "no_active_turn"},
+            "configure_session": unsupported,
+        })
+        # A question the agent did not wait on holds no prompt back.
+        self.assertEqual(asked, idle)
+        self.assertEqual(sent[1]["code"], "dispatched")
+        self.assertEqual(working["submit_prompt"], {"state": "available", "queues": True, "steer": True})
+        self.assertEqual(working["interrupt"], {"state": "available"})
+        self.assertEqual(limited["submit_prompt"], {"state": "available", "queues": True, "steer": False})
+        self.assertEqual((limited["steer_prompt"], limited["interrupt"]), (unsupported, unsupported))
+        self.assertEqual(limited["configure_session"], {"state": "available", "fields": ["model"]})
+        self.assertEqual({action["state"] for action in gone.values()}, {"unavailable"})
+        self.assertEqual(gone["submit_prompt"]["reason"], "disconnected")
+        self.assertEqual(gone["configure_session"]["fields"], ["model"])
 
     def test_a_browser_that_falls_behind_is_cut_off_cleanly(self) -> None:
         web = self._web()
