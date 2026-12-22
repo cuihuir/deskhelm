@@ -54,6 +54,11 @@ After your current work finishes, you can restart the workstation so the Bridge
 and Claude sessions load the update. Run `deskhelm`
 and refresh any open browser tabs. [Switching from the old menu](#find-a-missing-qr-code-or-resolve-a-busy-port)
 
+**From 0.9.4, update the workstation before the Android app.** If the app updated
+itself first, the stop, **立即发送** (send now) and model controls stay hidden until
+the workstation catches up. Run the installer, enter `q` in the connection menu,
+then run `deskhelm` again. Agent sessions keep running.
+
 **Run `deskhelm`** to start any missing local services and [open the connection menu](#connect-your-phone-or-browser).
 Enter `2` for the Wi-Fi QR code or `0` to hide the menu and keep the services running.
 
@@ -211,7 +216,9 @@ restart or resume Claude to load this feature. [Claude questions](docs/decisions
 A message sent while an agent is working waits until the turn ends. With Codex
 and Claude Code, choose **立即发送** (send now) to add it to the running turn
 instead; Claude Code reads it after its next tool step. You can withdraw a
-waiting message, and it returns to the composer. [How queued messages work](docs/decisions/0059-queued-prompts-and-send-now.md)
+waiting message, and it returns to the composer. Messages sent while a session is
+starting wait too. If an agent asks a question but doesn't wait for the answer,
+your message goes straight through once no turn is running. [How queued messages work](docs/decisions/0059-queued-prompts-and-send-now.md)
 
 **What does 正在重连 (reconnecting) mean?** Leave the original terminal open.
 DeskHelm pauses controls while it checks the connection. The running Bridge
