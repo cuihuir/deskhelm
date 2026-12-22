@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 TESTS = Path(__file__).resolve().parent
 if str(TESTS) not in sys.path:
@@ -132,7 +133,8 @@ class AutostartTests(unittest.TestCase):
 
 class EnsureBridgeTests(unittest.TestCase):
     def test_a_missing_bridge_is_started_once(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        # The started Bridge writes its log to the runtime directory.
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, XDG_RUNTIME_DIR=directory):
             path = Path(directory) / "bridge.sock"
             pid = ensure_bridge(path)
             try:

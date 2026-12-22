@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+from threading import Thread
 import time
 
 import deskhelm_core
@@ -96,6 +97,8 @@ def ensure_bridge(socket_path: Path, *, timeout: float = 5.0) -> int | None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if bridge_running(socket_path):
+            # The Bridge outlives this call; reap it if it stops while this process runs.
+            Thread(target=process.wait, name="deskhelm-bridge-reaper", daemon=True).start()
             return process.pid
         if process.poll() is not None and bridge_running(socket_path):
             return None
