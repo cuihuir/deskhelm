@@ -646,7 +646,7 @@ class CodexAppServerAdapterTests(unittest.TestCase):
         self.assertIsInstance(approval.payload, ApprovalRequestPayload)
         self.assertEqual(
             approval.payload.summary,
-            "Codex command execution approval",
+            "请求执行命令",
         )
         # Only the detail, which reaches the operator alone, carries the command.
         self.assertEqual(approval.payload.detail, "private command must not escape")
@@ -714,7 +714,7 @@ class CodexAppServerAdapterTests(unittest.TestCase):
         )
         approval = self.events.get(timeout=1)
         self.assertIs(approval.kind, InteractionKind.APPROVAL_REQUEST)
-        self.assertEqual(approval.payload.summary, "Codex permissions approval")
+        self.assertEqual(approval.payload.summary, "请求额外权限")
         self.assertEqual(approval.payload.detail, "private permission reason\nfileSystem, network")
         self.assertNotIn("private", _without_detail(approval))
         now_ms = int(time.time() * 1000)
@@ -994,7 +994,7 @@ class CodexAppServerAdapterTests(unittest.TestCase):
         input_event = self.events.get(timeout=1)
         self.assertIs(input_event.kind, InteractionKind.USER_INPUT_REQUIRED)
         self.assertIsInstance(input_event.payload, UserInputPayload)
-        self.assertEqual(input_event.payload.prompt, "Codex requested user input")
+        self.assertEqual(input_event.payload.prompt, "Codex 在提问")
         # The question travels as content for the operator; the prompt stays fixed.
         self.assertEqual([(question["id"], question["header"], question["title"])
                           for question in input_event.payload.questions],
@@ -1028,7 +1028,7 @@ class CodexAppServerAdapterTests(unittest.TestCase):
             "threadId": "thread-1", "turnId": "turn-manual", "itemId": "file-2", "startedAtMs": 1, "reason": "write it"}})
 
         approval = self._take(InteractionKind.APPROVAL_REQUEST)
-        self.assertEqual((approval.payload.summary, approval.payload.detail), ("Codex file change approval", "src/app.py"))
+        self.assertEqual((approval.payload.summary, approval.payload.detail), ("请求修改文件", "src/app.py"))
 
     def test_file_rejection_uses_decline_without_private_summary(self) -> None:
         self.transport.inject(
@@ -1046,7 +1046,7 @@ class CodexAppServerAdapterTests(unittest.TestCase):
             }
         )
         approval = self.events.get(timeout=1)
-        self.assertEqual(approval.payload.summary, "Codex file change approval")
+        self.assertEqual(approval.payload.summary, "请求修改文件")
         self.assertEqual(approval.payload.detail, "private file reason")
         self.assertNotIn("private", _without_detail(approval))
         now_ms = int(time.time() * 1000)

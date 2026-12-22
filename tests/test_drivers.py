@@ -940,7 +940,7 @@ class CodexDriverTests(unittest.TestCase):
 
         self.assertIs(outcome, EffectOutcome.ACCEPTED)
         self.assertEqual(reply["result"], {"decision": "accept"})
-        self.assertEqual((opened["summary"], opened["answerable"]), ("Codex command execution approval", True))
+        self.assertEqual((opened["summary"], opened["answerable"]), ("请求执行命令", True))
         self.assertEqual(self.driver.state().open_requests, ())
         self.assertNotIn("private", json.dumps(self.facts.facts))
 
