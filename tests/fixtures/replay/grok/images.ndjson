@@ -1,0 +1,11 @@
+{"type":"header","format":"deskhelm-replay-v1","runtime":"grok","scenario":"images","source_type":"synthetic","notes":"Synthetic. Image block and child isolation boundaries; not a local capture."}
+{"type":"outbound","frame":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}}
+{"type":"outbound","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"<any>","mcpServers":[]}}}
+{"type":"inbound","frame":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}}
+{"type":"inbound","frame":{"jsonrpc":"2.0","id":2,"result":{"sessionId":"session-replay"}}}
+{"type":"control","kind":"submit_prompt","text":"Reply with the single word pong"}
+{"type":"outbound","frame":{"jsonrpc":"2.0","id":"$prompt","method":"session/prompt","params":{"sessionId":"session-replay","prompt":[{"type":"text","text":"Reply with the single word pong"}]}}}
+{"type":"inbound","frame":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-replay","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"pong"}}}}}
+{"type":"inbound","frame":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-replay","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}}}}
+{"type":"inbound","frame":{"jsonrpc":"2.0","id":"$prompt","result":{"stopReason":"end_turn"}}}
+{"type":"events","kinds":["message","message","message","message","task_completed"]}

@@ -20,6 +20,7 @@ from typing import Any, Callable
 import uuid
 
 from deskhelm_host.attachments import resolve_attachment
+from deskhelm_host.images import file_image, inline_image, with_images
 from deskhelm_host.driver import FactSink, SessionState
 from deskhelm_host.errors import emit_turn_error
 from deskhelm_host.vendor import MAX_LINE_BYTES, VendorClosed, VendorProcess
@@ -164,7 +165,7 @@ class AcpSession:
         cwd: Path,
         *,
         runtime_version: str,
-        adapter_version: str = "0.9.4",
+        adapter_version: str = "0.10.0",
         vendor: VendorProcess | None = None,
         clock: Callable[[], int] = lambda: int(time.time() * 1000),
     ) -> None:
@@ -193,6 +194,7 @@ class AcpSession:
         self._declined: dict[str, None] = {}
         self._tools: dict[str, str] = {}
         self._tool_output: dict[str, str] = {}
+        self._tool_images: dict[str, list[dict[str, Any]]] = {}
         # The whole current reply, so its complete fact carries all of it.
         self._assistant_text = ""
         self._tool_done: set[str] = set()
@@ -303,7 +305,7 @@ class AcpSession:
             self._emit(
                 FactKind.MESSAGE,
                 {"message_ref": command_id, "role": "user", "phase": "complete", "command_id": command_id},
-                {"text": display},
+                with_images(display, file_image(attachment.path) if ref is not None else None),
             )
             self._emit(FactKind.TURN_STARTED, {"turn_ref": command_id, "command_id": command_id})
         try:
@@ -386,7 +388,7 @@ class AcpSession:
         if method == "session/update":
             params = value.get("params")
             update = params.get("update") if isinstance(params, dict) else None
-            if isinstance(update, dict):
+            if isinstance(update, dict) and params.get("sessionId", self._vendor_session) == self._vendor_session:
                 self._update(update)
         elif method == "session/request_permission" and rpc_id is not None:
             self._permission(rpc_id, value.get("params"))
@@ -450,6 +452,14 @@ class AcpSession:
     def _update(self, update: dict[str, Any]) -> None:
         kind = update.get("sessionUpdate")
         if kind == "agent_message_chunk":
+            content = update.get("content")
+            if isinstance(content, dict) and content.get("type") == "image":
+                image = inline_image(content.get("data"))
+                if image:
+                    self._complete_assistant()
+                    self._emit(FactKind.MESSAGE, {"message_ref": uuid.uuid4().hex, "role": "assistant", "phase": "complete"},
+                               with_images("", image))
+                return
             text = content_text(update.get("content"))
             if text:
                 self._assistant_ref = self._assistant_ref or uuid.uuid4().hex
@@ -483,6 +493,18 @@ class AcpSession:
         # back to the kind, so one tool would otherwise change its name.
         label = self._tools.setdefault(tool_ref, tool_label(update) or "tool")
         text = content_text(update.get("content"))
+        blocks = update.get("content")
+        if isinstance(blocks, list) and tool_ref not in self._tool_done:
+            images = []
+            for block in blocks:
+                content = block.get("content") if isinstance(block, dict) else None
+                if isinstance(content, dict) and content.get("type") == "image":
+                    if image := inline_image(content.get("data")):
+                        images.append(image)
+                    if len(images) == 8:
+                        break
+            if images:
+                self._tool_images[tool_ref] = images
         previous = self._tool_output.get(tool_ref, "")
         # Each update carries the whole content so far, and vendors repeat it on
         # later status updates: send only what is new, or mark a replacement.
@@ -501,7 +523,9 @@ class AcpSession:
             if status == "failed":
                 status = "declined" if tool_ref in self._declined else "failed"
             self._declined.pop(tool_ref, None)
-            self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "complete", "status": status})
+            images = self._tool_images.pop(tool_ref, [])
+            self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "complete", "status": status},
+                       with_images("", *images) if images else None)
 
     def _permission(self, rpc_id: Any, params: object) -> None:
         params = params if isinstance(params, dict) else {}
@@ -571,6 +595,7 @@ class AcpSession:
         self._attachment_active = False
         self._tools.clear()
         self._tool_output.clear()
+        self._tool_images.clear()
         self._tool_done.clear()
         self._declined.clear()
 

@@ -16,7 +16,9 @@ from collections.abc import Iterable, Mapping
 from http.server import BaseHTTPRequestHandler
 import re
 from pathlib import Path
-from threading import Lock
+import subprocess
+import sys
+from threading import BoundedSemaphore, Event, Lock
 import time
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -35,6 +37,7 @@ from deskhelm_client.texts import (
 )
 from deskhelm_client.transcript import Transcript
 from deskhelm_host.attachments import MAX_FILE_BYTES, AttachmentError, stage_attachment
+from deskhelm_host.images import media_type, read_image
 from deskhelm_protocol import SessionKey
 from deskhelm_protocol.model import MAX_IDENTITY_CHARS, MAX_LABEL_CHARS, MAX_TEXT_CHARS, answers_field
 
@@ -88,6 +91,7 @@ class WebSurface(WebHttp):
         self._launch = NativeLaunch(socket_path, launch_projects, self.stop_event, roots=launch_roots)
         self.socket_path = socket_path
         self._lock = Lock()
+        self._image_slots = BoundedSemaphore(2)
         self._epoch = uuid.uuid4().hex
         self._rev = 0
         self._notice = ""
@@ -274,6 +278,64 @@ class WebSurface(WebHttp):
         if path == "/api/launch/catalog":
             return self._launch.browse(query)
         return self._launch.read(operator, query)
+
+    def _get(self, request: BaseHTTPRequestHandler, cancelled: Event | None = None) -> None:
+        if urlsplit(request.path).path != "/api/image":
+            return super()._get(request, cancelled)
+        if not self._image_slots.acquire(timeout=2):
+            self.send_json(request, 503, {"error": "image_busy"})
+            return
+        try:
+            self._image(request, cancelled)
+        finally:
+            self._image_slots.release()
+
+    def _visible_image(self, key: SessionKey, ref: str) -> dict[str, Any] | None:
+        with self._lock:
+            transcript = self._transcripts.get(key)
+            view = self.client.console().sessions.get(key)
+            if not transcript or not self.client.connected or not view or view.get("lifecycle") != "active":
+                return None
+            return next((image for item in transcript.items() for image in item.get("images", [])
+                         if image["ref"] == ref), None)
+
+    def _image(self, request: BaseHTTPRequestHandler, cancelled: Event | None) -> None:
+        try:
+            query = parse_qs(urlsplit(request.path).query, keep_blank_values=True, max_num_fields=3)
+            parts = _single(query, "key").split(_SEPARATOR)
+            ref, size = _single(query, "ref"), _single(query, "size")
+            if len(parts) != 3 or size not in ("thumb", "original") or not re.fullmatch("[a-f0-9]{64}", ref):
+                raise ValueError
+            key = _session(*parts)
+        except ValueError:
+            self.send_json(request, 400, {"error": "invalid_image_request"})
+            return
+        image = self._visible_image(key, ref)
+        data = read_image(ref) if image else None
+        mime = media_type(data) if data else None
+        if not data or not mime or not image or mime != image["media_type"] or len(data) != image["bytes"]:
+            self.send_json(request, 404, {"error": "image_unavailable"})
+            return
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", str(Path(__file__).with_name("image_worker.py")), size],
+                input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            self.send_json(request, 503, {"error": "image_busy"})
+            return
+        if cancelled and cancelled.is_set():
+            return
+        if result.returncode not in (0, 2) or not self._visible_image(key, ref):
+            self.send_json(request, 404, {"error": "image_unavailable"})
+            return
+        if size == "thumb":
+            if result.returncode == 0:
+                data, mime = result.stdout, "image/png"
+            elif len(data) > 512 * 1024:
+                self.send_json(request, 413, {"error": "thumbnail_unavailable"})
+                return
+        self._send_bytes(request, 200, data, mime)
 
     def api_get(self, request: BaseHTTPRequestHandler, path: str) -> tuple[int, dict[str, Any]] | None:
         if path in ("/api/launch", "/api/launch/catalog"):

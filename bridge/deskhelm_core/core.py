@@ -465,6 +465,8 @@ class Core:
                 item.attempts, item.retry_at = 0, 0
         elif fact.kind is FactKind.MESSAGE:
             payload = {"role": meta["role"], "phase": meta["phase"], "text": content.get("text", "")}
+            if "images" in content:
+                payload["images"] = content["images"]
             correlation = meta.get("command_id") or meta["message_ref"]
             self._interaction(record, "message", payload, correlation, now)
         elif fact.kind is FactKind.TOOL:
@@ -477,6 +479,8 @@ class Core:
                 "exit_code": meta.get("exit_code"),
                 "status": meta.get("status"),
             }
+            if "images" in content:
+                payload["images"] = content["images"]
             if meta.get("replace"):
                 payload["replace"] = True
             self._interaction(record, "tool", payload, meta["tool_ref"], now)

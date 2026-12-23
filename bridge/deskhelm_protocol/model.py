@@ -443,12 +443,33 @@ def _validate_turn_started(meta: dict[str, Any], content: dict[str, Any]) -> Non
     _no_content(content)
 
 
+def _validate_images(meta: dict[str, Any], content: dict[str, Any]) -> None:
+    if "images" in meta:
+        raise ProtocolViolation("images belong to operator content")
+    if "images" not in content:
+        return
+    images = content["images"]
+    if not isinstance(images, list) or not 1 <= len(images) <= 8 or meta["phase"] != "complete":
+        raise ProtocolViolation("invalid images")
+    for value in images:
+        image = object_field(value, "image")
+        ref = identity_field(image.get("ref"), "image ref")
+        name = text_field(image.get("name"), "image name", 255)
+        if (set(image) - {"ref", "name", "media_type", "bytes", "source"}
+                or not re.fullmatch(r"[a-f0-9]{64}", ref)
+                or image.get("media_type") not in ("image/png", "image/jpeg", "image/webp", "image/gif")
+                or int_field(image.get("bytes"), "image bytes", minimum=1) > 8 * 1024 * 1024
+                or name in (".", "..") or any(c in "/\\" or not c.isprintable() for c in name)
+                or ("source" in image and image["source"] != "deskhelm-image:" + ref)):
+            raise ProtocolViolation("invalid image descriptor")
+
 def _validate_message(meta: dict[str, Any], content: dict[str, Any]) -> None:
     identity_field(meta.get("message_ref"), "message_ref")
     enum_field(MessageRole, meta.get("role"), "role")
     enum_field(MessagePhase, meta.get("phase"), "phase")
     _optional_identity(meta, "command_id")
     text_field(content.get("text", ""), "text", MAX_TEXT_CHARS, allow_empty=True)
+    _validate_images(meta, content)
 
 
 def _validate_tool(meta: dict[str, Any], content: dict[str, Any]) -> None:
@@ -466,6 +487,7 @@ def _validate_tool(meta: dict[str, Any], content: dict[str, Any]) -> None:
     if "replace" in meta and not isinstance(meta["replace"], bool):
         raise ProtocolViolation("replace must be a boolean")
     text_field(content.get("text", ""), "text", MAX_TEXT_CHARS, allow_empty=True)
+    _validate_images(meta, content)
 
 
 _REQUEST_CONTENT = frozenset({"detail", "questions"})

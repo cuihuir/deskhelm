@@ -91,8 +91,8 @@ interaction stream.
 |---|---|---|
 | `ready` | — | — |
 | `turn_started` | `turn_ref`, optional `command_id` | — |
-| `message` | `message_ref`, `role` (`user`, `assistant`, `system`), `phase` (`delta`, `complete`), optional `command_id` | `text` |
-| `tool` | `tool_ref`, `label`, `phase` (`start`, `output`, `complete`), on `complete` a `status` (`completed`, `failed`, `declined`), optional `exit_code`, `stream`, `replace` | `text` |
+| `message` | `message_ref`, `role` (`user`, `assistant`, `system`), `phase` (`delta`, `complete`), optional `command_id` | `text`, optional `images` on completion |
+| `tool` | `tool_ref`, `label`, `phase` (`start`, `output`, `complete`), on `complete` a `status` (`completed`, `failed`, `declined`), optional `exit_code`, `stream`, `replace` | `text`, optional `images` on completion |
 | `request_opened` | `provider_ref`, `kind` (`approval`, `input`), `summary`, `expires_at`, `answerable`, optional `blocking` (default true) | optional `detail` (at most 8 KiB) and, for an input, `questions` |
 | `request_resolved` | `provider_ref`, `by` (`native`, `deskhelm`, `cancelled`, `expired`) | optional `answers` |
 | `turn_terminal` | `status` (`completed`, `interrupted`, `failed`), optional `failure`, `reusable`, `turn_ref` | optional `message` |
@@ -334,3 +334,12 @@ sessions; without it, a choice applies to the session's later turns only.
   live frames per connection. A subscription's replay does not count, since the
   interaction window bounds it. A full outbound queue closes that connection;
   the client resubscribes.
+
+## Session images (ADR 0065)
+
+Only completed message and tool content can include `images`, a list of 1–8
+objects with `ref` (64 lowercase hex digits), `name` (plain filename up to
+255 characters), `media_type` (image/png, image/jpeg, image/webp or image/gif),
+`bytes` (1–8388608), and optional `source` (`deskhelm-image:` plus that ref)
+for a rewritten Markdown destination. The operator interaction payload retains
+these fields. No image data, local paths or upload handles travel in them.

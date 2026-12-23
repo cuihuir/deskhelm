@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import Future
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import os
@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 from deskhelm_host.attachments import resolve_attachment
+from deskhelm_host.images import file_image, inline_image
 from deskhelm_protocol import EffectOutcome, ResolvedBy
 
 from .controls import (
@@ -188,7 +189,7 @@ class CodexAppServerAdapter:
     socket_path: Path
     session: SessionKey
     source_version: str
-    client_version: str = "0.9.4"
+    client_version: str = "0.10.0"
     thread_id: str = ""
     approval_timeout_ms: int = 300_000
     user_input_timeout_ms: int = 300_000
@@ -610,6 +611,7 @@ class CodexAppServerAdapter:
             thread_id = self._require_attached_thread_locked()
             self._purge_user_inputs_locked(now_ms)
             pending_inputs = tuple(item for item in self._pending_user_inputs.values() if item.blocking)
+            image = None
             display = payload.text
             echo = payload.text
             if pending_inputs:
@@ -637,6 +639,7 @@ class CodexAppServerAdapter:
                         attachment = resolve_attachment(payload.attachment, command.command_id)
                     except ValueError as error:
                         raise ControlUndelivered("attachment is unavailable") from error
+                    image = file_image(attachment.path)
                     label = f"📎 {attachment.name}"
                     display = f"{_clip_text(payload.text, MAX_ITEM_TEXT_CHARS - len(label) - 2)}\n\n{label}".lstrip()
                     if attachment.media_type in {"image/png", "image/jpeg", "image/webp"}:
@@ -649,7 +652,7 @@ class CodexAppServerAdapter:
 
         def publish(sent: bool) -> None:
             if sent:
-                self._publish_submitted_prompt(command.command_id, display, echo)
+                self._publish_submitted_prompt(command.command_id, display, echo, image)
 
         if not self.after_delivery(publish):
             publish(True)
@@ -2337,6 +2340,11 @@ class CodexAppServerAdapter:
                 and self._consume_submitted_prompt(payload.text, item.get("clientId"))
             ):
                 continue
+            if isinstance(payload, MessagePayload) and payload.role is MessageRole.USER:
+                images: list[dict[str, Any]] = []
+                text = _user_item_text(item, images)
+                if images:
+                    payload = replace(payload, images=tuple(images), text=text)
             try:
                 event = InteractionEvent(
                     kind=kind,
@@ -2353,7 +2361,7 @@ class CodexAppServerAdapter:
                 continue
             self._publish_event(event)
 
-    def _publish_submitted_prompt(self, command_id: str, text: str, echo: str) -> None:
+    def _publish_submitted_prompt(self, command_id: str, text: str, echo: str, image: dict[str, Any] | None = None) -> None:
         clipped = _clip_text(text, MAX_ITEM_TEXT_CHARS).strip()
         if not clipped:
             return
@@ -2379,6 +2387,7 @@ class CodexAppServerAdapter:
                     role=MessageRole.USER,
                     phase=MessagePhase.COMPLETE,
                     text=clipped,
+                    images=(image,) if image else (),
                 ),
             )
         )
@@ -2839,6 +2848,16 @@ def _thread_item_drafts(
         ]
     if item_type == "commandExecution":
         return _command_drafts(item, item_id, started=started)
+    if item_type in {"imageView", "imageGeneration"} and not started and _tool_status(item) is ToolStatus.COMPLETED:
+        path = item.get("path" if item_type == "imageView" else "savedPath")
+        image = file_image(path) if isinstance(path, str) else None
+        if not image and item_type == "imageGeneration":
+            image = inline_image(item.get("result"))
+        if image:
+            return [(InteractionKind.TOOL, item_id, ToolPayload(
+                item_id, item_type, ToolPhase.COMPLETE, status=ToolStatus.COMPLETED, images=(image,),
+            ))]
+        return []
     if item_type == "fileChange":
         return _file_drafts(item, item_id, started=started)
     if item_type == "webSearch":
@@ -2872,7 +2891,7 @@ def _thread_item_drafts(
     return []
 
 
-def _user_item_text(item: dict[str, Any]) -> str:
+def _user_item_text(item: dict[str, Any], images: list[dict[str, Any]] | None = None) -> str:
     content = item.get("content")
     parts: list[str] = []
     entries = [content] if isinstance(content, str) else content
@@ -2885,6 +2904,16 @@ def _user_item_text(item: dict[str, Any]) -> str:
             if entry.get("type") == "text" and isinstance(entry.get("text"), str):
                 parts.append(entry["text"])
             elif entry.get("type") in {"image", "localImage"}:
+                # 先按原始占位文本去重；仅对尚未展示的原生输入建立快照。
+                if images is not None and len(images) < 8:
+                    image = None
+                    if entry["type"] == "localImage" and isinstance(entry.get("path"), str):
+                        image = file_image(entry["path"])
+                    elif entry["type"] == "image" and isinstance(entry.get("url"), str) and entry["url"].startswith("data:image/"):
+                        image = inline_image(entry["url"].partition(";base64,")[2])
+                    if image:
+                        images.append(image)
+                        continue
                 parts.append("[image]")
     text = "\n".join(part for part in parts if part.strip())
     return _clip_text(text, MAX_ITEM_TEXT_CHARS).strip()

@@ -36,7 +36,7 @@ sync_project() {
   fi
 
   env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT="$source_dir/.venv" \
-    "$uv_command" sync --project "$source_dir" --locked --no-dev --extra pairing "$@"
+    "$uv_command" sync --project "$source_dir" --locked --no-dev --extra pairing --extra images "$@"
 }
 
 check_source() {

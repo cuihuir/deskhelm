@@ -19,6 +19,7 @@ import time
 from typing import Any, Callable
 import uuid
 
+from deskhelm_host.images import with_images
 from deskhelm_host.driver import FactSink, SessionState
 from deskhelm_host.errors import emit_turn_error
 from deskhelm_protocol import (
@@ -83,6 +84,8 @@ _TOOL_LABELS = {
     "commandExecution": "command",
     "fileChange": "file_change",
     "webSearch": "web_search",
+    "imageView": "imageView",
+    "imageGeneration": "imageGeneration",
     "mcpToolCall": "mcp",
 }
 _MESSAGE_PHASES = {AdapterMessagePhase.DELTA: "delta", AdapterMessagePhase.COMPLETE: "complete"}
@@ -155,7 +158,7 @@ class CodexSession:
         *,
         socket_path: Path,
         runtime_version: str,
-        adapter_version: str = "0.9.4",
+        adapter_version: str = "0.10.0",
         tui_proxy_socket_path: Path | None = None,
         approvals: ApprovalSupport = ApprovalSupport.ANSWERABLE,
         user_input: InputSupport = InputSupport.ANSWERABLE,
@@ -517,7 +520,7 @@ class CodexSession:
         meta: dict[str, Any] = {"message_ref": _ref(event.correlation_id), "role": payload.role.value, "phase": phase}
         if payload.role is AdapterMessageRole.USER and event.correlation_id in self._submitting:
             meta["command_id"] = event.correlation_id
-        self._emit(FactKind.MESSAGE, meta, {"text": _clip(payload.text)})
+        self._emit(FactKind.MESSAGE, meta, with_images(_clip(payload.text), *payload.images))
 
     def _tool_locked(self, event: InteractionEvent) -> None:
         payload = event.payload
@@ -536,7 +539,7 @@ class CodexSession:
         if payload.stream is not None:
             meta["stream"] = payload.stream.value
         self._ensure_turn_locked()
-        self._emit(FactKind.TOOL, meta, {"text": _clip(text)})
+        self._emit(FactKind.TOOL, meta, with_images(_clip(text), *payload.images))
 
     def _question_locked(self, event: InteractionEvent) -> None:
         """A Codex question becomes an input request; one Codex does not wait

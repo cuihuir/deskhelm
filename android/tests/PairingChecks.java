@@ -18,6 +18,7 @@ public final class PairingChecks {
         savedRecordModes();
         hostProfiles();
         launchDirectoryPaths();
+        sessionImages();
         relayTlsPolicy();
         System.out.println("Android pairing contract checks passed");
     }
@@ -123,6 +124,46 @@ public final class PairingChecks {
                 } catch (IllegalArgumentException expected) {
                     // Rejected before opening a connection.
                 }
+            }
+        }
+    }
+
+    private static void sessionImages() throws Exception {
+        String base = "/api/image?key=claude%1Fsession%1F%E9%A1%B9%E7%9B%AE&ref=";
+        OperatorWire.Endpoint direct = OperatorWire.parseEntry("http://127.0.0.1:8766/?token=" + CODE);
+        OperatorWire.Endpoint paired = new OperatorWire.Endpoint(new PairedHost(
+                new PairingEndpoint(RELAY, "8.8.8.8", 8767, PIN), "t".repeat(43), "d".repeat(16)));
+        for (OperatorWire.Endpoint endpoint : new OperatorWire.Endpoint[]{direct, paired}) {
+            for (String size : new String[]{"thumb", "original"}) {
+                var connection = endpoint.open(base + PIN + "&size=" + size, 5000);
+                check(!connection.getInstanceFollowRedirects() && !connection.getUseCaches(), "图片禁用重定向和缓存");
+                check(connection.getURL().getPath().equals("/api/image"), "只使用工作站图片端点");
+                connection.disconnect();
+            }
+            for (String invalid : new String[]{"../test", PIN.toUpperCase(java.util.Locale.ROOT), PIN + "a",
+                    "a".repeat(63), PIN + "&path=foo", PIN + "&size=thumb"}) {
+                try {
+                    endpoint.open(base + invalid + "&size=original", 5000).disconnect();
+                    throw new AssertionError("接受了无效图片引用");
+                } catch (IllegalArgumentException expected) {
+                    // 未发送网络请求。
+                }
+            }
+        }
+        for (String mime : new String[]{"image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml",
+                "text/html", "application/json", "image/png-extra"}) {
+            var connection = new java.net.HttpURLConnection(null) {
+                public String getContentType() { return mime + "; charset=binary"; }
+                public String getContentEncoding() { return null; }
+                public void connect() { throw new AssertionError(); }
+                public void disconnect() { }
+                public boolean usingProxy() { return false; }
+            };
+            boolean accepted = Arrays.asList("image/png", "image/jpeg", "image/webp", "image/gif").contains(mime);
+            try {
+                check(OperatorWire.imageType(connection).equals(mime) && accepted, "图片类型：" + mime);
+            } catch (java.io.IOException invalid) {
+                check(!accepted, "图片类型：" + mime);
             }
         }
     }

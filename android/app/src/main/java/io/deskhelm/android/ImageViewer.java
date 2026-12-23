@@ -1,0 +1,145 @@
+package io.deskhelm.android;
+
+import android.app.Dialog;
+import android.graphics.Bitmap;
+import android.graphics.Matrix;
+import android.view.GestureDetector;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
+import android.view.Window;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.TextView;
+
+import static io.deskhelm.android.OperatorUi.MATCH;
+import static io.deskhelm.android.OperatorUi.WRAP;
+
+final class ImageViewer extends Dialog {
+    private final ZoomImage image;
+    private final TextView status;
+
+    ImageViewer(OperatorUi ui, String title) {
+        super(ui.context, ui.dark ? android.R.style.Theme_Material_NoActionBar
+                : android.R.style.Theme_Material_Light_NoActionBar);
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
+        FrameLayout frame = new FrameLayout(getContext());
+        frame.setBackgroundColor(ui.background);
+        frame.setFitsSystemWindows(true);
+        image = new ZoomImage(ui);
+        image.setContentDescription(title);
+        frame.addView(image, new FrameLayout.LayoutParams(MATCH, MATCH));
+        status = ui.label("正在加载原图…", 14, ui.secondary);
+        frame.addView(status, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER));
+        Button close = ui.button("关闭", false);
+        close.setOnClickListener(v -> dismiss());
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP | Gravity.END);
+        params.topMargin = params.rightMargin = ui.dp(12);
+        frame.addView(close, params);
+        setContentView(frame);
+    }
+
+    void display(Bitmap bitmap) {
+        status.setVisibility(TextView.GONE);
+        image.setImageBitmap(bitmap);
+        image.fit();
+    }
+
+    void error(String message) {
+        status.setText(message);
+    }
+
+    private static final class ZoomImage extends ImageView {
+        private final Matrix matrix = new Matrix();
+        private final GestureDetector gestures;
+        private final ScaleGestureDetector pinch;
+        private float minimum;
+        private float scale;
+        private float left;
+        private float top;
+
+        ZoomImage(OperatorUi ui) {
+            super(ui.context);
+            setScaleType(ScaleType.MATRIX);
+            pinch = new ScaleGestureDetector(ui.context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override public boolean onScale(ScaleGestureDetector detector) {
+                    zoom(detector.getScaleFactor(), detector.getFocusX(), detector.getFocusY());
+                    return true;
+                }
+            });
+            pinch.setQuickScaleEnabled(false);
+            gestures = new GestureDetector(ui.context, new GestureDetector.SimpleOnGestureListener() {
+                @Override public boolean onDown(MotionEvent event) { return true; }
+
+                @Override public boolean onScroll(MotionEvent start, MotionEvent event, float dx, float dy) {
+                    if (event.getPointerCount() == 1 && !pinch.isInProgress()) {
+                        left -= dx;
+                        top -= dy;
+                        apply();
+                    }
+                    return true;
+                }
+
+                @Override public boolean onDoubleTap(MotionEvent event) {
+                    if (scale > minimum) fit();
+                    else zoom(2.5f, event.getX(), event.getY());
+                    return true;
+                }
+
+                @Override public boolean onSingleTapConfirmed(MotionEvent event) {
+                    return performClick();
+                }
+            });
+            setOnClickListener(v -> {
+                if (scale > minimum) fit();
+                else zoom(2.5f, getWidth() / 2f, getHeight() / 2f);
+            });
+        }
+
+        // 在 onSingleTapConfirmed 中调用 performClick，避免把双击算成两次单击。
+        @android.annotation.SuppressLint("ClickableViewAccessibility")
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            pinch.onTouchEvent(event);
+            gestures.onTouchEvent(event);
+            return true;
+        }
+
+        @Override public boolean performClick() {
+            return super.performClick();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldWidth, int oldHeight) {
+            super.onSizeChanged(w, h, oldWidth, oldHeight);
+            fit();
+        }
+
+        private void fit() {
+            if (getDrawable() == null) return;
+            minimum = Math.min((float) getWidth() / getDrawable().getIntrinsicWidth(),
+                    (float) getHeight() / getDrawable().getIntrinsicHeight());
+            scale = minimum;
+            apply();
+        }
+
+        private void zoom(float factor, float x, float y) {
+            if (scale <= 0) return;
+            float next = Math.max(minimum, Math.min(minimum * 8, scale * factor));
+            left = x - (x - left) * next / scale;
+            top = y - (y - top) * next / scale;
+            scale = next;
+            apply();
+        }
+
+        private void apply() {
+            if (getDrawable() == null) return;
+            float dx = getWidth() - scale * getDrawable().getIntrinsicWidth();
+            float dy = getHeight() - scale * getDrawable().getIntrinsicHeight();
+            left = dx >= 0 ? dx / 2 : Math.max(dx, Math.min(0, left));
+            top = dy >= 0 ? dy / 2 : Math.max(dy, Math.min(0, top));
+            matrix.setScale(scale, scale);
+            matrix.postTranslate(left, top);
+            setImageMatrix(matrix);
+        }
+    }
+}

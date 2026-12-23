@@ -203,8 +203,14 @@ encrypted between the phone and the workstation. [Relay trust model](deploy/rela
 | Agent | What you can do from Android or Web |
 | --- | --- |
 | **Codex** · alpha | Send prompts, review diffs, and answer supported approvals and questions. When the session supports them, you can also attach files or photos and change the model or reasoning effort. |
-| **Claude Code** | Send text, answer questions, handle one-time permissions and interrupt a running turn. When idle, switch the model or reasoning effort. Claude saves these settings for new sessions. In a foreground session, use the native terminal for slash commands and attachments. |
+| **Claude Code** | Send text, answer questions, handle one-time permissions and interrupt a running turn. When idle, switch the model or reasoning effort. Claude saves these settings for new sessions. Attach a file or photo in a foreground session. Claude may ask for permission to read it. Use the native terminal for slash commands. |
 | **Grok CLI** · experimental | Use the ACP adapter through `deskhelm agent grok`. Native same-session resume is still being verified. |
+
+On updated hosts, Android and Web automatically load thumbnails for session
+images and project-local Markdown images in completed replies. Tap to zoom.
+Previews depend on what the runtime reports, expire with the recent window
+or earlier under storage pressure, and are limited to 8 MiB per image. External
+HTTPS images still require a tap. [Image handling](docs/decisions/0065-session-images.md)
 
 When Claude calls `AskUserQuestion`, open the session and answer each item
 on the **Agent 在提问** card. Check multiple options where marked **可多选**

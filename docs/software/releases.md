@@ -19,6 +19,14 @@ Since 0.8.0 the Android updater reads the latest stable GitHub release.
 Keep the tag in `vX.Y.Z` form and check that the API returns the completed
 `DeskHelm.apk` asset with a `sha256:` digest matching the staged APK.
 Test upgrades using the previous public APK on a disposable emulator.
+After the upgrade checks, run the installed UI checks on an isolated AVD
+(`-gpu host` on Linux if software rendering crashes). This command **clears
+DeskHelm app data on that emulator**. Never use a personal profile:
+
+```sh
+uv run --locked --extra images --with playwright python tools/check-android-app.py --emulator emulator-5554 --reset-app
+```
+
 Use a separate same-signer fixture pair to test the updater itself, including
 the unknown-source permission step. Keep test feeds out of release builds.
 

@@ -18,6 +18,7 @@ from typing import Any, Callable
 import uuid
 
 from deskhelm_host.attachments import resolve_attachment
+from deskhelm_host.images import file_image, inline_image, with_images
 from deskhelm_host.driver import FactSink, SessionState
 from deskhelm_host.errors import emit_turn_error
 from deskhelm_host.vendor import MAX_LINE_BYTES, VendorClosed, VendorProcess
@@ -102,7 +103,7 @@ class ClaudeSession:
         cwd: Path,
         *,
         runtime_version: str = "claude-code",
-        adapter_version: str = "0.9.4",
+        adapter_version: str = "0.10.0",
         native_id: uuid.UUID | None = None,
         resume: bool = False,
         executable: str = "claude",
@@ -261,7 +262,7 @@ class ClaudeSession:
             self._emit(
                 FactKind.MESSAGE,
                 {"message_ref": command_id, "role": "user", "phase": "complete", "command_id": command_id},
-                {"text": display},
+                with_images(display, file_image(attachment.path) if ref is not None else None),
             )
             self._emit(FactKind.TURN_STARTED, {"turn_ref": command_id, "command_id": command_id})
         try:
@@ -327,6 +328,8 @@ class ClaudeSession:
 
     def _feed(self, value: dict[str, Any]) -> None:
         kind = value.get("type")
+        if value.get("parent_tool_use_id") is not None and kind in ("stream_event", "assistant", "user", "result"):
+            return
         if kind == "control_response":
             # The SDK initialize response carries the account and settings.
             # Use only its correlation and outcome.
@@ -501,7 +504,19 @@ class ClaudeSession:
             refused = tool_ref in self._declined
             self._declined.pop(tool_ref, None)
             status = "completed" if not failed else "declined" if refused else "failed"
-            self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "complete", "status": status})
+            blocks = block.get("content")
+            images = []
+            if isinstance(blocks, list):
+                for entry in blocks:
+                    if not isinstance(entry, dict) or entry.get("type") != "image":
+                        continue
+                    source = entry.get("source")
+                    if isinstance(source, dict) and source.get("type") == "base64":
+                        images.append(inline_image(source.get("data")))
+                        if len(images) == 8:
+                            break
+            self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "complete", "status": status},
+                       with_images("", *images) if any(images) else None)
 
     def _result(self, value: dict[str, Any]) -> None:
         self._flush_delta()

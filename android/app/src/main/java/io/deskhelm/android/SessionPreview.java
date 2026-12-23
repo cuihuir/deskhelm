@@ -1,0 +1,233 @@
+package io.deskhelm.android;
+
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.Gravity;
+import android.view.ViewTreeObserver;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+import static io.deskhelm.android.OperatorUi.MATCH;
+import static io.deskhelm.android.OperatorUi.WRAP;
+
+// 仅由会话条目以明确的凭据作用域创建，不能由 XML 实例化。
+@android.annotation.SuppressLint("ViewConstructor")
+final class SessionPreview extends FrameLayout {
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final ThreadPoolExecutor LOADS = new ThreadPoolExecutor(2, 2, 15, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(10), task -> new Thread(task, "DeskHelm session image"));
+    private static final int TIMEOUT_MS = 15_000;
+    private final OperatorUi ui;
+    private final OperatorClient.SessionImages session;
+    private final String ref;
+    private final String name;
+    private final ImageView thumbnail;
+    private final Button action;
+    private final Rect bounds = new Rect();
+    private final ViewTreeObserver.OnGlobalLayoutListener layout = this::checkViewport;
+    private final ViewTreeObserver.OnScrollChangedListener scroll = this::checkViewport;
+    private boolean loaded;
+    private boolean originalOnly;
+    private ImageViewer viewer;
+    private Load active;
+
+    SessionPreview(OperatorUi ui, String label, OperatorClient.SessionImages session, String ref) {
+        super(ui.context);
+        this.ui = ui;
+        this.session = session;
+        this.ref = ref;
+        name = label.isEmpty() ? "会话图片" : label;
+        setBackground(ui.shape(ui.surface, 0, 12));
+        thumbnail = new ImageView(ui.context);
+        thumbnail.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        thumbnail.setContentDescription("查看原图，" + name);
+        thumbnail.setOnClickListener(view -> openViewer());
+        // 保持固定占位，图片进出可见区时不改变滚动位置。
+        addView(thumbnail, new LayoutParams(MATCH, ui.dp(180)));
+        action = ui.button("查看图片", false);
+        action.setOnClickListener(view -> {
+            if (originalOnly) openViewer();
+            else load(false);
+        });
+        addView(action, new LayoutParams(WRAP, WRAP, Gravity.CENTER));
+        clear();
+    }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        getViewTreeObserver().addOnGlobalLayoutListener(layout);
+        getViewTreeObserver().addOnScrollChangedListener(scroll);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        getViewTreeObserver().removeOnGlobalLayoutListener(layout);
+        getViewTreeObserver().removeOnScrollChangedListener(scroll);
+        clear();
+        super.onDetachedFromWindow();
+    }
+
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (visibility != VISIBLE && loaded) clear();
+        if (visibility == VISIBLE) requestLayout();
+    }
+
+    private void checkViewport() {
+        if (getWindowVisibility() != VISIBLE || !isShown() || !getLocalVisibleRect(bounds) || !session.current()) {
+            if (loaded) clear();
+        } else if (!loaded) load(false);
+    }
+
+    private void clear() {
+        cancel();
+        if (viewer != null) viewer.dismiss();
+        viewer = null;
+        loaded = false;
+        originalOnly = false;
+        thumbnail.setImageDrawable(null);
+        thumbnail.setVisibility(INVISIBLE);
+        action.setVisibility(VISIBLE);
+        action.setEnabled(false);
+        action.setText("查看图片");
+    }
+
+    private void openViewer() {
+        if (viewer != null || !session.current()) return;
+        viewer = new ImageViewer(ui, name);
+        viewer.setOnDismissListener(dialog -> {
+            if (dialog != viewer) return;
+            viewer = null;
+            cancel();
+            (originalOnly ? action : thumbnail).requestFocus();
+        });
+        viewer.show();
+        load(true);
+    }
+
+    private void cancel() {
+        if (active == null) return;
+        MAIN.removeCallbacks(active.timeout);
+        LOADS.remove(active);
+        active.canceled = true;
+        active.wire.stop();
+        active = null;
+    }
+
+    private void load(boolean full) {
+        if (active != null || !session.current()) return;
+        loaded = true;
+        if (!full) {
+            action.setText("正在加载图片…");
+            action.setEnabled(false);
+        }
+        android.util.DisplayMetrics screen = getResources().getDisplayMetrics();
+        active = new Load(full, full ? Math.min(2560, Math.max(screen.widthPixels, screen.heightPixels)) : 768);
+        MAIN.postDelayed(active.timeout, TIMEOUT_MS);
+        try {
+            LOADS.execute(active);
+        } catch (RejectedExecutionException busy) {
+            active.complete(null, 503);
+        }
+    }
+
+    private final class Load implements Runnable {
+        private final boolean full;
+        private final int maxSide;
+        private final long deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS;
+        private final Runnable timeout = () -> complete(null, 408);
+        private volatile boolean canceled;
+        private final OperatorClient.Request wire = session.newRequest();
+
+        Load(boolean full, int maxSide) {
+            this.full = full;
+            this.maxSide = maxSide;
+        }
+
+        @Override public void run() {
+            HttpURLConnection connection = null;
+            int code = 0;
+            Bitmap bitmap = null;
+            try {
+                checkTime();
+                connection = session.open(ref, full, 5000);
+                if (!wire.attach(connection)) {
+                    connection.disconnect();
+                    return;
+                }
+                connection.setRequestProperty("Accept-Encoding", "identity");
+                checkTime();
+                code = connection.getResponseCode();
+                if (code == 401 && !canceled) session.rejected();
+                if (code == 200) {
+                    String type = OperatorWire.imageType(connection);
+                    long length = connection.getContentLengthLong();
+                    if (length < 1 || length > 8 * 1024 * 1024) throw new IOException();
+                    byte[] bytes = new byte[(int) length];
+                    try (InputStream input = connection.getInputStream()) {
+                        int offset = 0;
+                        while (offset < bytes.length) {
+                            checkTime();
+                            int read = input.read(bytes, offset, bytes.length - offset);
+                            if (read <= 0) throw new IOException();
+                            offset += read;
+                        }
+                        if (input.read() != -1) throw new IOException();
+                    }
+                    checkTime();
+                    bitmap = ImageDecoder.decode(bytes, bytes.length, type, maxSide);
+                }
+            } catch (IOException error) {
+                if (!canceled) session.failed(error);
+            } catch (RuntimeException error) {
+                // 不记录下载地址或解码器错误。
+            } finally {
+                if (connection != null) wire.finish(connection);
+            }
+            Bitmap result = bitmap;
+            int status = code;
+            MAIN.post(() -> complete(result, status));
+        }
+
+        private void checkTime() throws IOException {
+            if (canceled || SystemClock.elapsedRealtime() >= deadline) throw new IOException();
+        }
+
+        private void complete(Bitmap bitmap, int code) {
+            if (active != this || !session.current()) {
+                if (bitmap != null) bitmap.recycle();
+                if (active == this) clear();
+                return;
+            }
+            cancel();
+            String message = switch (code) {
+                case 404 -> "图片已过期，请在电脑上查看";
+                case 408 -> "图片加载超时";
+                case 503 -> "图片加载繁忙";
+                default -> "图片无法显示";
+            };
+            if (full) {
+                if (bitmap == null) viewer.error(message);
+                else viewer.display(bitmap);
+            } else if (bitmap != null) {
+                action.setVisibility(GONE);
+                thumbnail.setImageBitmap(bitmap);
+                thumbnail.setVisibility(VISIBLE);
+            } else {
+                originalOnly = code == 413;
+                action.setText(originalOnly ? "查看原图" : code == 404 ? message : message + " · 重试");
+                action.setEnabled(code != 404);
+            }
+        }
+    }
+}

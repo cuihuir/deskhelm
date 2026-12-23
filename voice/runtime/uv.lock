@@ -363,15 +363,16 @@ wheels = [
 
 [[package]]
 name = "deskhelm"
-version = "0.9.4"
+version = "0.10.0"
 source = { editable = "../../" }
 
 [package.metadata]
 requires-dist = [
     { name = "evdev", marker = "extra == 'ptt'", specifier = ">=1.9.3" },
+    { name = "pillow", marker = "extra == 'images'", specifier = ">=12.2,<13" },
     { name = "segno", marker = "extra == 'pairing'", specifier = "==1.6.6" },
 ]
-provides-extras = ["pairing", "ptt"]
+provides-extras = ["images", "pairing", "ptt"]
 
 [[package]]
 name = "deskhelm-local-voice-runtime"

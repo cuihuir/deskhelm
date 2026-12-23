@@ -2,7 +2,7 @@
 
 Status: Accepted. ADR 0058 moves model, effort and interrupt to the operator;
 ADR 0060 keeps approvals open while the dialog waits and shows visible
-thinking text.
+thinking text. ADR 0065 adds image viewing and this revision adds uploads.
 
 The operator should be able to continue work while the original Claude Code
 terminal remains open. Claude Code owns its conversation, permissions, and
@@ -55,14 +55,37 @@ Send idle-session text once using the mod's native
 `$.prompt.submit({ text, asUser: true })` call. Correlate the result with the
 Bridge command and suppress the corresponding vendor echo by its origin.
 Preserve keyboard input through the same native conversation. Use vendor events
-for reply and tool attribution. Use the terminal for slash commands and
-attachments. [ADR 0063](0063-claude-operator-questions.md) adds operator
+for reply and tool attribution. Use the terminal for slash commands.
+[ADR 0063](0063-claude-operator-questions.md) adds operator
 answers to supported questions. [ADR 0058](0058-claude-operator-settings-and-interrupt.md)
 replaced the original rule that also kept model configuration and interrupt
 there. Keep event data and pending requests bounded. Vendor history and local
 configuration remain with Claude Code.
 [Mod API](https://code.claude.com/docs/en/plugins/mods/api) ·
 [One message per prompt](0042-one-user-message-per-prompt.md)
+
+Use [operator attachment staging](0053-operator-prompt-attachments.md) for
+one file per prompt. Claude Code 2.1.312 accepts only text for mod submits
+and appended user rows. In an isolated foreground test against a scripted
+local Messages service, quoted `@` references to an image and a document
+did not expand in a mod submission, even inside the project. A scripted
+`Read` did deliver the uploaded PNG as an image block to the next request.
+Pass a JSON-quoted `Attached file:` path through the existing native text
+submission or steer. This does not guarantee that Claude reads the file;
+Claude still decides whether to read it, under its own permissions. Never
+submit an extra prompt. Publish the original text and filename, not the
+staged path in the native echo. Include a separate snapshot for images.
+For a `Read` of an exact attachment sent on this selection, identify the
+upload by name. Other approvals involving staging paths stay in the native
+terminal rather than showing a redacted command for approval.
+
+The mod forwards main-loop composer and successful tool result image blocks
+when present. Only the authenticated per-launch `/image` exchange accepts
+up to 12 MiB of JSON (8 MiB decoded), with two concurrent requests. Other
+requests keep their 512 KiB limit. Consume at most eight pending image
+references once within the same selection. If a preview fails, the original
+prompt or tool result remains usable. Neither the bytes nor a local path
+serves as a Bridge image reference.
 
 Publish a running turn as Claude Code stores it. In Claude Code 2.1.312,
 `session.append` reports each completed response block from the model, a

@@ -1,0 +1,12 @@
+{"type":"header","format":"deskhelm-replay-v1","runtime":"claude","scenario":"images","source_type":"synthetic","notes":"Synthetic. Image block and child isolation boundaries; not a local capture."}
+{"type":"outbound","frame":{"type":"control_request","request_id":"$initialize","request":{"subtype":"initialize"}}}
+{"type":"inbound","frame":{"type":"control_response","response":{"subtype":"success","request_id":"$initialize","response":{"commands":[]}}}}
+{"type":"inbound","frame":{"type":"system","subtype":"init","model":"example-model"}}
+{"type":"control","kind":"submit_prompt","text":"Reply with the single word pong"}
+{"type":"outbound","frame":{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Reply with the single word pong"}]}}}
+{"type":"inbound","frame":{"type":"assistant","parent_tool_use_id":"child","message":{"content":[{"type":"tool_use","id":"side","name":"Read","input":{}}]}}}
+{"type":"inbound","frame":{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"po"}}}}
+{"type":"inbound","frame":{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"pong"}]}}}
+{"type":"inbound","frame":{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"img","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}]}]}}}
+{"type":"inbound","frame":{"type":"result","subtype":"success","result":"pong"}}
+{"type":"events","kinds":["message","message","message","tool","task_completed"]}

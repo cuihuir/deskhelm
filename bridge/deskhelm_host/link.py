@@ -46,6 +46,7 @@ class BridgeLink:
         driver: DriverSession,
         *,
         client_id: str,
+        project_root: Path | None = None,
         ensure_bridge: Callable[[Path], object] | None = None,
         perform_bound: Callable[
             [SessionKey, EffectKind, dict[str, Any]], EffectOutcome | Future[EffectOutcome]
@@ -60,6 +61,7 @@ class BridgeLink:
         self.session = session
         self.driver = driver
         self.client_id = client_id
+        self._project_root = project_root
         self.ensure_bridge = ensure_bridge
         self._perform_bound = perform_bound
         self._lease_lost = lease_lost
@@ -132,6 +134,10 @@ class BridgeLink:
     ) -> None:
         """Send a fact. While the Bridge is unreachable facts are dropped; the
         session state is rebuilt from the driver when the session reopens."""
+        if (self._project_root and kind is FactKind.MESSAGE and meta and meta.get("role") == "assistant"
+                and meta.get("phase") == "complete" and content and "![" in content.get("text", "")):
+            from .images import project_images
+            content = project_images(content, self._project_root)
         with self._lock:
             if self._opening_facts is not None:
                 if len(self._opening_facts) >= _MAX_OPENING_FACTS:

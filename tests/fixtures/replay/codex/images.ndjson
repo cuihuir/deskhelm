@@ -1,0 +1,14 @@
+{"type":"header","format":"deskhelm-replay-v1","runtime":"codex","scenario":"images","source_type":"synthetic","notes":"Synthetic. Image block and child isolation boundaries; not a local capture."}
+{"type":"outbound","frame":{"method":"initialize","id":"$init","params":{"clientInfo":{"name":"deskhelm"},"capabilities":{"experimentalApi":true}}}}
+{"type":"inbound","frame":{"id":"$init","result":{}}}
+{"type":"outbound","frame":{"method":"initialized"}}
+{"type":"outbound","frame":{"method":"thread/loaded/list","id":"$list"}}
+{"type":"inbound","frame":{"id":"$list","result":{"data":["thread-1"],"nextCursor":null}}}
+{"type":"control","kind":"submit_prompt","text":"Reply with the single word pong"}
+{"type":"outbound","frame":{"method":"turn/start","id":"$turn","params":{"threadId":"thread-1","input":[{"type":"text","text":"Reply with the single word pong"}]}}}
+{"type":"inbound","frame":{"id":"$turn","result":{"turn":{"id":"turn-1","items":[],"status":"inProgress"}}}}
+{"type":"inbound","frame":{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}}
+{"type":"inbound","frame":{"method":"item/completed","params":{"threadId":"thread-1","item":{"type":"agentMessage","id":"item-1","text":"pong"}}}}
+{"type":"inbound","frame":{"method":"item/completed","params":{"threadId":"thread-1","item":{"type":"imageGeneration","id":"img","status":"completed","result":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}}}
+{"type":"inbound","frame":{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"completed"}}}}
+{"type":"events","kinds":["message","message","tool","task_completed"]}

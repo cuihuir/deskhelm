@@ -1213,6 +1213,11 @@ public final class MainActivity extends Activity {
             }
 
             @Override
+            public OperatorClient.SessionImages images(String key, String epoch) {
+                return model.client.sessionImages(hostId, generation, key, epoch);
+            }
+
+            @Override
             public boolean canRespond(String key, String epoch, String approvalId, boolean question) {
                 return current() && MainActivity.this.canRespond(key, epoch, approvalId, question);
             }

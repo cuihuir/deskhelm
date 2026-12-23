@@ -121,7 +121,7 @@ interactive session list. See [host setup](../README.md#start-codex-in-any-termi
 Tap the menu or swipe right within the conversation to open the session
 drawer. The drawer puts pending requests first. Tap a request to open its
 conversation and jump to the request. Swipe left within the drawer, tap
-outside it, or press Android Back to close it. Horizontal code scrolling,
+outside it, or press Android Back to close it. Scrollable code blocks,
 editing gestures, and Android's edge Back gesture keep their own touch areas.
 
 Scroll up in a conversation to read earlier replies without following new
@@ -156,6 +156,15 @@ lists, quotes, links and compact tables. A Markdown image displays its
 description and host. Tap **查看图片** to load a PNG, JPEG or WebP directly
 over HTTPS. Tap **收起图片** to release the preview. Image downloads are
 limited to 4 MiB, 8192 pixels per side and 16,777,216 source pixels.
+
+Session images are separate from external links. The app requests thumbnails
+only when the image is visible, using the selected computer's authenticated
+connection. Tap a thumbnail or **查看原图** for a full-screen view. Pinch or
+double-tap to zoom, drag to pan, then press Back or **关闭**. Originals are
+limited to 8 MiB and decoded at screen scale; GIF previews are still images.
+A thumbnail can expire when the conversation window or image store rolls
+over. Switching computers or leaving the app clears the preview. An external
+HTTPS image still requires an explicit tap and never uses pairing credentials.
 
 In portrait the draft spans the composer, with model and send controls in a
 row underneath. In landscape the editor fits on one line. When a docked

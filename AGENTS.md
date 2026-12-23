@@ -396,8 +396,9 @@ Hardware transport decisions remain open.
   effort change only to an idle session, through the `/config` model row and
   `/effort`, which Claude also saves for new sessions; surfaces say so from
   the catalog's `settings_scope`. `CLAUDE_CODE_EFFORT_LEVEL` removes the
-  effort control. Keep slash commands and attachments
-  in the native terminal for this route. [ADR 0058](docs/decisions/0058-claude-operator-settings-and-interrupt.md)
+  effort control. Keep slash commands in the native terminal. For foreground attachments,
+  deliver one quoted staged file reference through the text-only mod API.
+  Preserve native read permissions and show only the original prompt and filename. [ADR 0058](docs/decisions/0058-claude-operator-settings-and-interrupt.md)
   Offer one-time decisions only for a matching native `PermissionRequest`
   from the current main turn. Claude arbitrates with the terminal. Close the
   Bridge card on native resolution and keep uncertain delivery explicit.
@@ -454,6 +455,12 @@ Hardware transport decisions remain open.
   an explicit tap on a completed reply. The client fetches it separately
   from its authenticated DeskHelm connection. Previewing a reply never asks
   the Bridge or vendor to fetch an image.
+- Session images (ADR 0065) are private, bounded snapshots. Only completed
+  message/tool operator content may carry image descriptors. Resolve Markdown
+  images within the session project at the host. Authenticate every image GET
+  and require a retained reference in the active target transcript. Generate
+  thumbnails in a bounded worker (`uv sync --locked --extra images`); never
+  automatically load public URLs or use an upload handle for downloads.
 - An explicit operator upload (ADR 0053) is staged privately on the
   workstation by the authenticated HTTP listener. The Bridge validates the
   operator tier, attachment scope and host capability, and routes only the
@@ -804,6 +811,9 @@ also connected. Field-test LAN pairing over the phone's Wi-Fi. Keep manual
 Web credentials and drafts in memory. Encrypt the paired credential with
 Android Keystore. Suspend the stream in the background and
 resynchronize before enabling controls. See `android/README.md`.
+For installed UI checks on a disposable emulator only, use `uv run --locked
+--extra images --with playwright python tools/check-android-app.py --emulator
+emulator-5554 --reset-app` (clears app data). See `docs/software/releases.md`.
 
 Run tests from the repository root:
 

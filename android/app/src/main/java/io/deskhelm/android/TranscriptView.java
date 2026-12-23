@@ -57,6 +57,7 @@ final class TranscriptView extends FrameLayout {
     private static final int CODE_PREVIEW_LINES = 8;
 
     interface Actions {
+        OperatorClient.SessionImages images(String key, String epoch);
         boolean canRespond(String key, String epoch, String approvalId, boolean question);
         boolean canDismiss(String key, String epoch, String approvalId);
         String responseState(String key, String epoch, String approvalId);
@@ -425,6 +426,10 @@ final class TranscriptView extends FrameLayout {
                 && item.optBoolean("streaming");
     }
 
+    private ItemImages images(JSONObject item) {
+        return new ItemImages(ui, actions.images(showingKey, showingEpoch), item.optJSONArray("images"));
+    }
+
     private Node messageView(String id, JSONObject item, String signature, String speaker) {
         String role = string(item, "role");
         String body = messageBody(item);
@@ -441,7 +446,11 @@ final class TranscriptView extends FrameLayout {
             bubble.setHighlightColor(ui.tinted);
             bubble.setContentDescription("你：" + body);
             ui.pad(bubble, 14, 10, 14, 10);
-            return new Node(bubble, signature, null);
+            if (!item.has("images")) return new Node(bubble, signature, null);
+            LinearLayout group = ui.column();
+            if (!body.trim().isEmpty()) group.addView(bubble);
+            images(item).appendRemaining(group);
+            return new Node(group, signature, null);
         }
         LinearLayout block = ui.column();
         if (!speaker.isEmpty()) {
@@ -452,7 +461,9 @@ final class TranscriptView extends FrameLayout {
         Node node = new Node(block, signature, null);
         boolean streaming = streamReply(item);
         if ("assistant".equals(role) && !streaming) {
-            ReplyView.append(ui, block, body, (code, index) -> collapsibleCode(new CodeKey(id, index), code));
+            ItemImages images = images(item);
+            ReplyView.append(ui, block, body, (code, index) -> collapsibleCode(new CodeKey(id, index), code), images);
+            images.appendRemaining(block);
         } else {
             TextView text = selectable(body, 16, ui.text);
             text.setLineSpacing(ui.dp(4), 1);
@@ -555,6 +566,7 @@ final class TranscriptView extends FrameLayout {
             excerpt.setEllipsize(TextUtils.TruncateAt.END);
             ui.add(block, excerpt, 2);
         }
+        if (item.has("images")) images(item).appendRemaining(block);
         LinearLayout detail = ui.column();
         ui.add(block, detail, 0);
         StickyFooter sticky = addStickyFooter(block, detail, toggle, 4, 0);

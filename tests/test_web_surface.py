@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import http.client
+from urllib.parse import urlencode
 import json
 import os
 from pathlib import Path
@@ -248,6 +250,33 @@ class WebSurfaceTests(unittest.TestCase):
         self.assertEqual((status, result["code"]), (200, "dispatched"))
         self.assertEqual((kind, payload["provider_ref"], payload["answers"]), (EffectKind.ANSWER, "call-1", {"0": ["B"]}))
         self.assertEqual(answered["answers"], {"0": ["B"]})
+
+    def test_session_image_requires_auth_and_a_live_transcript_reference(self) -> None:
+        from deskhelm_host.images import store_image
+
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        with mock.patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.path.parent)):
+            image = store_image(png, "one.png")
+            self.assertIsNotNone(image)
+            web = self._web()
+            query = {"key": PAGE_KEY, "ref": image["ref"], "size": "original"}
+            url = "/api/image?" + urlencode(query)
+            self.assertEqual(self._raw(web, "GET", url)[0], 401)
+            self.assertEqual(self._raw(web, "GET", url, AUTH)[0], 404)
+            self.driver.emit(FactKind.MESSAGE, {"message_ref": "pic", "role": "user", "phase": "complete"},
+                             {"text": "", "images": [image]})
+            _wait(lambda: bool(web.snapshot()["transcripts"].get(PAGE_KEY)))
+            self.assertNotIn(image["ref"], str(web.sessions_payload()))
+            code, headers, body = self._raw(web, "GET", url, AUTH)
+            self.assertEqual((code, body), (200, png))
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertEqual(headers["Content-Type"], "image/png")
+            self.assertEqual(self._raw(web, "GET", url.replace("original", "thumb"), AUTH)[0], 200)
+            self.assertEqual(self._raw(web, "GET", url + "&ref=bad", AUTH)[0], 400)
+            query["key"] += "-other"
+            self.assertEqual(self._raw(web, "GET", "/api/image?" + urlencode(query), AUTH)[0], 404)
+            self.link.close()
+            _wait(lambda: self._raw(web, "GET", url, AUTH)[0] == 404)
 
     def test_recent_activity_reaches_a_page_opened_later(self) -> None:
         self.driver.emit(FactKind.MESSAGE, {"message_ref": "m1", "role": "assistant", "phase": "complete"}, {"text": "hello"})

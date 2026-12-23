@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 import zlib
 
 from deskhelm_core.server import BridgeServer
@@ -166,7 +167,7 @@ def capabilities(**changes) -> CapabilityMatrix:
 
 
 def host(path: Path, key: SessionKey, driver: ScriptedDriver) -> BridgeLink:
-    link = BridgeLink(path, key, driver, client_id=f"check-{key.agent_id}-{key.session_id[-8:]}",
+    link = BridgeLink(path, key, driver, project_root=path.parent, client_id=f"check-{key.agent_id}-{key.session_id[-8:]}",
                       reconnect_initial=0.05, reconnect_max=0.1)
     link.start()
     if not link.opened.wait(3):
@@ -694,6 +695,13 @@ def check_images(page: Page, codex: ScriptedDriver, check: Check, shots: Path | 
           thumbnail.evaluate("img => img.getBoundingClientRect().right <= window.innerWidth"))
     if shots:
         reply.locator(".image-preview").first.screenshot(path=str(shots / "image-preview-narrow.png"))
+    thumbnail.click()
+    external = page.locator("dialog.image-viewer img")
+    external.wait_for(timeout=5000)
+    check("enlarging an external image reuses its bytes and fits the narrow viewer",
+          len(requests) == 1 and external.evaluate("img => img.width <= window.innerWidth"))
+    page.keyboard.press("Escape")
+    external.wait_for(state="detached", timeout=5000)
     page.set_viewport_size(viewport)
     for label in ("JPEG diagram", "WebP diagram"):
         card = reply.locator(".image-preview", has_text=label)
@@ -707,6 +715,107 @@ def check_images(page: Page, codex: ScriptedDriver, check: Check, shots: Path | 
         check(f"{label} falls back to text", card.locator("img").count() == 0)
     check("a redirect is never followed and previews never post a control command",
           [path for path, _ in requests] == list(images) + ["/redirect"] and not controls)
+    check_session_images(page, png, check, shots)
+    from deskhelm_protocol.paths import runtime_directory
+    (runtime_directory().parent / "board.png").write_bytes(png)
+    codex.emit(FactKind.MESSAGE, {"role": "assistant", "phase": "complete", "message_ref": "real-image"},
+               {"text": "![工作站预览](board.png)"})
+    preview = page.get_by_role("button", name="查看原图 · 工作站预览")
+    preview.scroll_into_view_if_needed(timeout=5000)
+    preview.locator("img").wait_for(timeout=5000)
+    preview.click()
+    original = page.locator("dialog.image-viewer img")
+    original.wait_for(timeout=5000)
+    check("authenticated project image reaches Chrome through the Bridge and HTTP listener",
+          original.evaluate("img => img.naturalWidth === 640 && img.naturalHeight === 280"))
+    page.keyboard.press("Escape")
+    original.wait_for(state="detached", timeout=5000)
+    check("viewing a session image never submits a command", not controls)
+
+
+def check_session_images(page: Page, png: bytes, check: Check, shots: Path | None) -> None:
+    """用独立的投影测试图片、卡片和面板，不向运行中的会话发送命令。"""
+    requests = []
+
+    def respond(route: Route) -> None:
+        query = parse_qs(urlsplit(route.request.url).query, strict_parsing=True)
+        ref, size = query["ref"][0], query["size"][0]
+        requests.append((query["key"][0], ref, size, bool(route.request.all_headers().get("cookie"))))
+        if ref == "b" * 64 and size == "thumb":
+            route.fulfill(status=413)
+        elif ref == "c" * 64:
+            route.fulfill(status=404)
+        else:
+            route.fulfill(content_type="image/png", body=png)
+
+    pattern = "**/api/image?*"
+    page.route(pattern, respond)
+    key = "\x1f".join((CODEX.agent_id, CODEX.session_id, CODEX.project_id))
+    page.evaluate("""async key => {
+      const { createStore } = await import('/assets/js/store.js');
+      const { mountTranscript } = await import('/assets/js/views/transcript.js');
+      const store = createStore();
+      const host = document.createElement('div');
+      host.id = 'fixture';
+      Object.assign(host.style, { position: 'fixed', inset: '0', zIndex: '99', background: 'var(--bg)', overflow: 'auto' });
+      const root = document.createElement('div');
+      root.className = 'transcript';
+      host.append(root);
+      document.body.append(host);
+      const image = id => ({ name: '板卡.png', ref: id.repeat(64), media_type: 'image/png', bytes: 123 });
+      const source = 'deskhelm-image:' + image('a').ref;
+      const approvals = [{ approval_id: 'a', kind: 'approval', answerable: true, expires_at: Date.now() + 90000 }];
+      const session = { key, lifecycle: 'active', approvals };
+      const items = [
+        { type: 'message', id: 'u', role: 'user', text: '', images: [image('b')] },
+        { type: 'tool', id: 't', kind: 'Read', status: 'done', images: [image('c')] },
+        { type: 'message', id: 'm', role: 'assistant', text: '段落\\n\\n'.repeat(100) +
+          '![原理图](' + source + ') ![伪造](deskhelm-image:' + image('d').ref + ')', images: [{...image('a'), source}] },
+      ];
+      store.setStream('open');
+      store.applySnapshot({ connected: true, epoch: 'fixture', rev: 1, sessions: [session], transcripts: { [key]: items } });
+      mountTranscript(store, { scroller: host, root, jump: document.createElement('button') }, {});
+      const button = host.querySelector('.tail .primary');
+      button.focus();
+      store.applySessions({ rev: 2, connected: true, sessions: [{ ...session, updated_at: 1 }] });
+      if (document.activeElement !== button) throw new Error('lost approval focus');
+      store.setUi('details', true);
+      window.fixture = store;
+    }""", key)
+    root = page.locator("#fixture")
+    preview = root.get_by_role("button", name="查看原图 · 原理图")
+    preview.locator("img").wait_for(timeout=5000)
+    check("only the visible, referenced image loads a private authenticated thumbnail",
+          requests == [(key, "a" * 64, "thumb", True)] and root.locator(".md .session-image").count() == 1)
+    preview.focus()
+    page.keyboard.press("Enter")
+    viewer = page.locator("dialog.image-viewer[open]")
+    original = viewer.locator("img")
+    original.wait_for(timeout=5000)
+    width = original.bounding_box()["width"]
+    viewer.get_by_text("放大").click()
+    check("the viewer loads and zooms an original only on demand",
+          original.bounding_box()["width"] > width and requests[-1] == (key, "a" * 64, "original", True))
+    viewer.get_by_text("适应窗口").click()
+    if shots:
+        page.screenshot(path=str(shots / "session-image.png"))
+    page.keyboard.press("Escape")
+    viewer.wait_for(state="detached", timeout=5000)
+    check("Escape restores focus to the thumbnail", preview.evaluate("node => node === document.activeElement"))
+    root.evaluate("node => node.scrollTop = 0")
+    root.get_by_text("图片已过期，请在电脑上查看").wait_for(timeout=5000)
+    root.locator(".bubble .session-image").click()
+    original.wait_for(timeout=5000)
+    check("user images without thumbnails can open; expired tool images remain inert",
+          requests[-1] == (key, "b" * 64, "original", True) and root.locator(".tool .session-image").is_disabled())
+    check("losing a selected session clears its open details and viewer", page.evaluate("""() => {
+      window.fixture.applySessions({ rev: 3, connected: true, sessions: [] });
+      const cleared = !window.fixture.state.ui.details && !document.querySelector('.image-viewer[open]');
+      delete window.fixture;
+      document.getElementById('fixture').remove();
+      return cleared;
+    }"""))
+    page.unroute(pattern, respond)
 
 
 def check_streamed_markdown(page, codex, check) -> None:
@@ -1031,6 +1140,14 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     check("the tab title counts the approval", page.title() == "(1) DeskHelm")
     if shots:
         page.screenshot(path=str(shots / "approval.png"))
+    approve.focus()
+    codex.emit(FactKind.STATUS, {"attention": True})
+    codex.emit(FactKind.STATUS, {"attention": False})
+    codex.emit(FactKind.MESSAGE, {"message_ref": "focus-check", "role": "assistant", "phase": "complete"},
+               {"text": "Approval focus check"})
+    page.locator(".msg.assistant", has_text="Approval focus check").wait_for(timeout=5000)
+    check("an unrelated session update preserves keyboard focus on the approval",
+          approve.evaluate("node => document.activeElement === node"))
     approve.click()
     decision = codex.take(EffectKind.RESPOND)
     check("approve sends the vendor reference", (decision["provider_ref"], decision["decision"]) == ("r1", "approve"))

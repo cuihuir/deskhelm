@@ -3,8 +3,6 @@ package io.deskhelm.android;
 import static io.deskhelm.android.OperatorUi.WRAP;
 
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.ColorSpace;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -29,8 +27,6 @@ import javax.net.ssl.HttpsURLConnection;
 
 final class ImagePreview extends LinearLayout {
     private static final int MAX_BYTES = 4 * 1024 * 1024;
-    private static final int MAX_SOURCE_SIDE = 8192;
-    private static final long MAX_SOURCE_PIXELS = 16L * 1024 * 1024;
     private static final int MAX_PREVIEW_SIDE = 768;
     private static final int MAX_RETAINED = 12;
     private static final int IO_TIMEOUT_MS = 3000;
@@ -314,7 +310,7 @@ final class ImagePreview extends LinearLayout {
                     }
                 }
                 remaining();
-                return decode(bytes, size, type);
+                return ImageDecoder.decode(bytes, size, type, MAX_PREVIEW_SIDE);
             } finally {
                 connection = null;
                 opened.disconnect();
@@ -330,35 +326,5 @@ final class ImagePreview extends LinearLayout {
             case "image/png", "image/jpeg", "image/webp" -> type;
             default -> null;
         };
-    }
-
-    private static Bitmap decode(byte[] bytes, int size, String type) {
-        if (size == 0) return null;
-        BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inJustDecodeBounds = true;
-        BitmapFactory.decodeByteArray(bytes, 0, size, options);
-        int width = options.outWidth;
-        int height = options.outHeight;
-        if (!type.equals(options.outMimeType) || width <= 0 || height <= 0
-                || width > MAX_SOURCE_SIDE || height > MAX_SOURCE_SIDE
-                || (long) width * height > MAX_SOURCE_PIXELS) return null;
-
-        options.inJustDecodeBounds = false;
-        options.inSampleSize = 1;
-        options.inScaled = false;
-        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-        options.inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB);
-        int longest = Math.max(width, height);
-        while (longest > MAX_PREVIEW_SIDE * options.inSampleSize) options.inSampleSize *= 2;
-        Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, size, options);
-        if (bitmap != null) {
-            if (bitmap.getWidth() > MAX_PREVIEW_SIDE || bitmap.getHeight() > MAX_PREVIEW_SIDE) {
-                bitmap.recycle();
-                return null;
-            }
-            // Treat web image pixels as logical pixels on high-density phone screens.
-            bitmap.setDensity(android.util.DisplayMetrics.DENSITY_DEFAULT);
-        }
-        return bitmap;
     }
 }

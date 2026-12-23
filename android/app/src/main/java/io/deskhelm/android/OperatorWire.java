@@ -20,6 +20,9 @@ import java.util.regex.Pattern;
 final class OperatorWire {
     private static final Pattern SESSION_CATALOG_PATH = Pattern.compile(
             "/api/catalog\\?agent_id=[^&#\\s]+&session_id=[^&#\\s]+&project_id=[^&#\\s]+");
+    static final Pattern IMAGE_REF = Pattern.compile("[a-f0-9]{64}");
+    private static final Pattern IMAGE_PATH = Pattern.compile(
+            "/api/image\\?key=[a-zA-Z0-9_!~*'().%+-]{1,9222}&ref=" + IMAGE_REF + "&size=(?:thumb|original)");
     static final int MAX_CONTROL_BYTES = 256 * 1024;
     static final int MAX_ATTACHMENT_CONTROL_BYTES = 12 * 1024 * 1024;
     static final int MAX_EVENT_BYTES = 16 * 1024 * 1024;
@@ -53,6 +56,7 @@ final class OperatorWire {
 
         HttpURLConnection open(String path, int readTimeoutMs) throws IOException {
             if (!path.equals("/api/events") && !path.equals("/api/control")
+                    && !IMAGE_PATH.matcher(path).matches()
                     && !SESSION_CATALOG_PATH.matcher(path).matches()
                     && !path.equals("/api/launch/catalog") && !path.equals("/api/launch")
                     && !LAUNCH_DIRECTORY_PATH.matcher(path).matches()
@@ -105,6 +109,15 @@ final class OperatorWire {
             // Parser exceptions can quote the original credential-bearing input.
             throw new IllegalArgumentException();
         }
+    }
+
+    static String imageType(HttpURLConnection connection) throws IOException {
+        String encoding = connection.getContentEncoding();
+        if (encoding != null && !"identity".equalsIgnoreCase(encoding)) throw new IOException();
+        for (String type : new String[]{"image/jpeg", "image/png", "image/webp", "image/gif"}) {
+            if (hasMediaType(connection, type)) return type;
+        }
+        throw new IOException();
     }
 
     static boolean hasMediaType(HttpURLConnection connection, String mediaType) {

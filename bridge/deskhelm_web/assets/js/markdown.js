@@ -337,7 +337,7 @@ function token(kind, match, depth, previews) {
     case "code":
       return h("code", { text: match[2].replace(/^ (.*) $/, "$1") });
     case "image":
-      return (previews && imagePreview(match[1], match[2])) || match[0];
+      return (previews && (previews.local?.(match[1], match[2]) || imagePreview(match[1], match[2], previews.open))) || match[0];
     case "link":
       return link(match[1], match[2], true, depth);
     case "url":

@@ -3,6 +3,7 @@
 // streaming reply does not redraw the rest.
 
 import { copyText, h, icon, nearBottom } from "../dom.js";
+import { sessionImages } from "../image.js";
 import { diffBlock, looksLikeDiff, markdownStream, renderMarkdown } from "../markdown.js";
 import {
   actionOf, countdown, historyHint, outcomeText, presenceOnly, queueText, resolutionText, toolIcon, toolStatusText, toolWord,
@@ -24,7 +25,9 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   const list = h("div", { class: "items" });
   const tail = h("div", { class: "tail" });
   root.replaceChildren(list, tail);
+  const images = sessionImages(follow);
   const nodes = new Map();
+  const fallbackCards = new Map();
   const expanded = new Map();
   const positions = new Map();
   const dirty = new Set();
@@ -60,7 +63,9 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     } else if (store.state.sessions.has(key)) {
       positions.set(key, nearBottom(scroller) ? null : scroller.scrollTop);
     }
+    images.reset(list);
     key = store.state.selected;
+    fallbackCards.clear();
     nodes.clear();
     cardStates.clear();
     dirty.clear();
@@ -83,9 +88,12 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
 
   function place(item) {
     const node = render(item);
+    if (item.type === "approval" || item.type === "input") cardStates.set(item.id, cardStatus(item).signature);
     const old = nodes.get(item.id);
-    if (old) old.replaceWith(node);
-    else list.append(node);
+    if (old) {
+      images.release(old);
+      old.replaceWith(node);
+    } else list.append(node);
     nodes.set(item.id, node);
   }
 
@@ -124,19 +132,35 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     }
   }
 
+  function previews(item) {
+    return (item.images || []).map(image => images.preview(key, image));
+  }
+
   function message(item) {
     if (item.role === "user") {
-      return h("div", { class: "msg user" }, h("div", { class: "bubble", text: item.text }));
+      return h("div", { class: "msg user" }, h("div", { class: "bubble", text: item.text }, previews(item)));
     }
     if (item.role === "system") {
-      return h("div", { class: "msg system" }, h("p", { text: item.text }));
+      return h("div", { class: "msg system" }, h("p", { text: item.text }), previews(item));
     }
     const body = h("div", { class: "md" });
     if (item.streaming) {
       streams.set(body, markdownStream(body));
       drawStream(body, item.text);
     } else {
-      body.append(markdown(item.text, true));
+      const remaining = new Set(item.images || []);
+      // 只认这条消息附带的引用，Markdown 文本本身不能授权取图。
+      function local(alt, target) {
+        for (const image of remaining) {
+          if (image.source === target) {
+            remaining.delete(image);
+            return images.preview(key, image, alt);
+          }
+        }
+        return null;
+      }
+      body.append(markdown(item.text, { local, open: images.open }));
+      for (const image of remaining) if (!image.source) body.append(images.preview(key, image));
     }
     if (item.streaming && !item.text) body.append(dots());
     const node = h("div", { class: item.streaming ? "msg assistant is-streaming" : "msg assistant" }, body);
@@ -166,6 +190,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       icon("chevron", "chevron"),
     );
     const node = h("div", { class: `tool is-${item.status}${open ? " is-open" : ""}` }, head);
+    node.append(...previews(item));
     if (open) node.append(toolBody(item));
     return node;
   }
@@ -195,10 +220,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   }
 
   function approval(item) {
-    const session = store.selected();
-    const found = session && session.approvals.find((entry) => entry.approval_id === item.approval_id);
-    // A ticket can outlive its expiry until the Bridge's next tick removes it.
-    const ticket = found && found.expires_at > Date.now() ? found : null;
+    const { session, found, ticket, busy } = cardStatus(item);
     const node = h(
       "div",
       { class: ticket ? "approval is-live" : "approval" },
@@ -214,7 +236,6 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       item.detail ? h("pre", { class: "approval-detail", text: item.detail }) : null,
     );
     if (ticket && ticket.answerable) {
-      const busy = store.state.deciding.has(item.approval_id) || !store.canControl(session);
       const viewedEpoch = epoch;
       const respond = (kind) => actions.respond(kind, session, viewedEpoch, item.approval_id);
       node.append(h(
@@ -240,7 +261,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     );
   }
 
-  function questionStatus(item) {
+  function cardStatus(item) {
     const session = store.selected();
     const found = session && item.approval_id ? session.approvals.find((entry) => entry.approval_id === item.approval_id) : null;
     // A ticket can outlive its expiry until the Bridge's next tick removes it.
@@ -249,13 +270,13 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     const answerable = Boolean(ticket && ticket.answerable && questions.length && session.capabilities
       && session.capabilities.user_input === "answerable");
     const busy = store.state.deciding.has(item.approval_id) || !store.canControl(session);
-    return { session, found, ticket, questions, answerable, busy, signature: `${Boolean(ticket)}|${answerable}|${busy}|${item.resolution || ""}` };
+    const signature = JSON.stringify([found, Boolean(ticket), answerable, busy, item.resolution]);
+    return { session, found, ticket, questions, answerable, busy, signature };
   }
 
   function input(item) {
-    const status = questionStatus(item);
+    const status = cardStatus(item);
     const viewedEpoch = epoch;
-    cardStates.set(`${key}\u001f${item.id}`, status.signature);
     const node = h(
       "div",
       { class: status.ticket ? "question-card is-live" : "question-card" },
@@ -431,11 +452,12 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       // The console holds every open request, so one without a transcript
       // item, such as one rebuilt after a Bridge restart, is answered here.
       for (const ticket of session.approvals) {
-        if (ticket.kind === "approval" && !transcript.has(`a:${ticket.approval_id}`)) {
-          nodesInTail.push(approval({ approval_id: ticket.approval_id, summary: ticket.summary }));
-        } else if (ticket.kind === "input" && !transcript.has(`i:${ticket.approval_id}`)) {
-          nodesInTail.push(input({ type: "input", approval_id: ticket.approval_id, prompt: ticket.summary }));
-        }
+        const id = ticket.approval_id;
+        if (transcript.has(`${ticket.kind === "approval" ? "a" : "i"}:${id}`)) continue;
+        const item = { type: ticket.kind, approval_id: id, summary: ticket.summary, prompt: ticket.summary };
+        const { signature } = cardStatus(item);
+        if (fallbackCards.get(id)?.signature !== signature) fallbackCards.set(id, { signature, node: render(item) });
+        nodesInTail.push(fallbackCards.get(id).node);
       }
       if (session.attention && !session.approvals.some((ticket) => ticket.kind === "approval")) nodesInTail.push(attention());
     }
@@ -461,7 +483,14 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
         h("p", { class: "hint", text: `连接之后的消息、工具调用和批准会出现在这里。${historyHint(session)}` }),
       ));
     }
-    tail.replaceChildren(...nodesInTail);
+    // 原地保留未变化的卡片；replaceChildren 会让仍在使用的输入框和按钮失焦。
+    for (const [id, card] of fallbackCards) {
+      if (!nodesInTail.includes(card.node)) fallbackCards.delete(id);
+    }
+    for (const node of [...tail.children]) if (!nodesInTail.includes(node)) node.remove();
+    nodesInTail.forEach((node, index) => {
+      if (tail.children[index] !== node) tail.insertBefore(node, tail.children[index] || null);
+    });
   }
 
   // A queued prompt can be sent into the running turn or withdrawn while it
@@ -598,9 +627,12 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     const arrived = op === "upsert" && item && !nodes.has(id);
     follow(() => {
       if (op === "remove") {
-        if (nodes.has(id)) nodes.get(id).remove();
+        if (nodes.has(id)) {
+          images.release(nodes.get(id));
+          nodes.get(id).remove();
+        }
         nodes.delete(id);
-        cardStates.delete(`${key}\u001f${id}`);
+        cardStates.delete(id);
       } else if (item) {
         dirty.delete(id);
         place(item);
@@ -616,8 +648,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   const refreshApprovals = () => {
     if (presenceOnly(store.selected())) return;
     for (const item of store.items(key).values()) {
-      if (item.type === "approval") place(item);
-      else if (item.type === "input" && cardStates.get(`${key}\u001f${item.id}`) !== questionStatus(item).signature) place(item);
+      if ((item.type === "approval" || item.type === "input") && cardStates.get(item.id) !== cardStatus(item).signature) place(item);
     }
   };
   const refreshSession = () => {

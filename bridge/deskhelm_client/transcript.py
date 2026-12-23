@@ -153,6 +153,8 @@ class Transcript:
                 return [self._upsert(item)]
             return [self._append(item, "text", chunk)] if chunk else []
         if phase == "complete":
+            if payload.get("images"):
+                item["images"] = payload["images"]
             if text:
                 item["text"] = text[:MAX_MESSAGE_CHARS]
             item["streaming"] = False
@@ -202,6 +204,8 @@ class Transcript:
                 return [self._upsert(item)]
             return [self._append(item, "output", text, trim=trim)]
         if phase == "complete":
+            if payload.get("images"):
+                item["images"] = payload["images"]
             exit_code = payload.get("exit_code")
             if isinstance(exit_code, bool) or not isinstance(exit_code, int):
                 exit_code = None

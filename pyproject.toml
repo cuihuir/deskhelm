@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deskhelm"
-version = "0.9.4"
+version = "0.10.0"
 description = "A local-first control surface for coding agents"
 requires-python = ">=3.11"
 license = "MIT"
@@ -15,6 +15,7 @@ dependencies = []
 deskhelm = "deskhelm_cli:main"
 
 [project.optional-dependencies]
+images = ["Pillow>=12.2,<13"]
 pairing = [
     "segno==1.6.6",
 ]

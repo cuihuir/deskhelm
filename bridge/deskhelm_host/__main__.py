@@ -178,6 +178,7 @@ def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         socket_path,
         session,
         driver,
+        project_root=cwd,
         client_id=f"deskhelm-host-{args.agent}-{digest}",
         ensure_bridge=None if args.no_start_bridge else ensure_bridge,
     )
@@ -258,7 +259,7 @@ def _run_claude(cwd: Path, socket_path: Path, project_id: str, args: argparse.Na
     try:
         with native_session_lease(selected_id, resume=resume, executable=executable) as reserve:
             link = BridgeLink(
-                socket_path, session, driver, client_id=f"deskhelm-host-claude-{binding}",
+                socket_path, session, driver, project_root=cwd, client_id=f"deskhelm-host-claude-{binding}",
                 ensure_bridge=None if args.no_start_bridge else ensure_bridge, capture_state=driver.state,
             )
             previous_term = signal.signal(signal.SIGTERM, stop)

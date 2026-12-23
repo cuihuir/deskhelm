@@ -143,6 +143,19 @@ class ClaudeDriverTests(_DriverCase):
         return [content["text"] for meta, content in self.facts.of(FactKind.MESSAGE)
                 if meta["role"] == "assistant" and meta["phase"] == "complete"]
 
+    def test_child_rows_cannot_complete_or_pollute_the_main_turn(self):
+        self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "write"})
+        child = {"parent_tool_use_id": "agent"}
+        self.feed({**child, **self.delta("hidden")},
+                  {**child, "type": "assistant", "message": {"content": [{"type": "text", "text": "hidden"}]}},
+                  {**child, "type": "user", "message": {"content": [{"type": "tool_result", "content": "hidden"}]}},
+                  {**child, "type": "result", "subtype": "success", "result": "hidden"},
+                  self.delta("main"), {"type": "result", "subtype": "success", "result": ""})
+        self.facts.wait_for(FactKind.TURN_TERMINAL)
+        self.assertEqual(self.replies(), ["main"])
+        self.assertNotIn("hidden", str(self.facts.facts))
+        self.assertFalse(self.facts.of(FactKind.TOOL))
+
     def test_a_reply_cut_off_mid_stream_completes_with_what_streamed(self) -> None:
         self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "write"})
         self.feed(self.delta("Hello "), self.delta("there"), {"type": "result", "subtype": "success", "result": ""})

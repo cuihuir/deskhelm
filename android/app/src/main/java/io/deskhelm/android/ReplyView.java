@@ -32,12 +32,16 @@ final class ReplyView {
     private final ReplyMarkup markup = new ReplyMarkup();
     private int remainingImages = MAX_IMAGES;
 
-    private ReplyView(OperatorUi ui) {
+    private final ItemImages images;
+
+    private ReplyView(OperatorUi ui, ItemImages images) {
+        this.images = images;
         this.ui = ui;
     }
 
-    static void append(OperatorUi ui, LinearLayout parent, String value, BiFunction<String, Integer, View> codeBlock) {
-        ReplyView reply = new ReplyView(ui);
+    static void append(OperatorUi ui, LinearLayout parent, String value, BiFunction<String, Integer, View> codeBlock,
+                       ItemImages images) {
+        ReplyView reply = new ReplyView(ui, images);
         ReplyMarkup.Kind prior = null;
         int codeIndex = 0;
         for (ReplyMarkup.Block block : ReplyMarkup.blocks(value)) {
@@ -123,7 +127,7 @@ final class ReplyView {
                 if (remainingImages > 0) {
                     remainingImages--;
                     flush();
-                    ui.add(parent, ImagePreview.create(ui, text, target), gap);
+                    ui.add(parent, images.inline(text, target), gap);
                     gap = 6;
                     return;
                 }

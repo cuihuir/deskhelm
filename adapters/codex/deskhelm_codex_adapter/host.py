@@ -197,7 +197,7 @@ def run_codex_host(
         session_id_prefix=session_id_prefix,
     )
     link = BridgeLink(
-        socket_path, None, driver, client_id=client_id, ensure_bridge=ensure_bridge if start_bridge else None,
+        socket_path, None, driver, project_root=cwd, client_id=client_id, ensure_bridge=ensure_bridge if start_bridge else None,
         perform_bound=driver.perform_bound, capture_state=driver.state, lease_lost=driver.lease_lost,
     )
     terminal = termios.tcgetattr(sys.stdin.fileno())

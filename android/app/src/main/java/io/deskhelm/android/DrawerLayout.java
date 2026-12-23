@@ -350,7 +350,10 @@ final class DrawerLayout extends FrameLayout {
     }
 
     private boolean ownsHorizontalGesture(View view, float x, float y) {
-        if (view instanceof EditText || view instanceof HorizontalScrollView) return true;
+        if (view instanceof EditText) return true;
+        if (view instanceof HorizontalScrollView) {
+            return view.canScrollHorizontally(-1) || view.canScrollHorizontally(1);
+        }
         if (!(view instanceof ViewGroup)) return false;
         ViewGroup children = (ViewGroup) view;
         for (int index = children.getChildCount() - 1; index >= 0; index--) {

@@ -111,7 +111,10 @@ class TestPublicSurface(unittest.TestCase):
             restarted, restarted_offer = self._start(root, _PUBLIC_PORT)
             self.assertEqual(restarted_offer["pin"], pin)
             self.assertEqual(self._request(restarted, context, "GET", "/api/ping", headers=auth)[0], 200)
+            image_url = "/api/image?key=codex%1Fsession%1Fproject&size=thumb&ref=" + "a" * 64
+            self.assertEqual(self._request(restarted, context, "GET", image_url, headers=auth)[0], 404)
             self.assertTrue(restarted.revoke(device["device_id"]))
+            self.assertEqual(self._request(restarted, context, "GET", image_url, headers=auth)[0], 401)
             self.assertEqual(self._request(restarted, context, "GET", "/api/ping", headers=auth)[0], 401)
 
 

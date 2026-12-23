@@ -193,6 +193,7 @@ export function createStore() {
     if (next !== state.selected) {
       if (next) state.seen.set(next, state.sessions.get(next).updated_at);
       state.selected = next;
+      state.ui.details = false;
       emit("selection");
     }
   }

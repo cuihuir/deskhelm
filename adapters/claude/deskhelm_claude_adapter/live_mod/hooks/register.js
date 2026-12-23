@@ -24,6 +24,8 @@ function retryLater() {
 }
 let eventTail = Promise.resolve();
 let eventCount = 0;
+const maxImageChars = 4 * Math.ceil(8 * 1024 * 1024 / 3);
+let pendingImageChars = 0;
 
 async function post($, path, scope, data = {}) {
   try {
@@ -43,22 +45,42 @@ async function post($, path, scope, data = {}) {
   }
 }
 
-function event($, scope, type, data = {}) {
+function event($, scope, type, data = {}, content) {
   if (eventCount >= 64) {
     // A stalled link must not stall the terminal or buffer its transcript.
     scope.ready = false;
     return Promise.resolve(null);
   }
   eventCount += 1;
-  const submitted = eventTail.then(() => post($, "/event", scope, { type, ...data }));
+  // 图片单独传输，普通事件只带当前选择下的一次性引用。
+  const images = [];
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      const bytes = block?.type === "image" && block.source?.type === "base64" && block.source.data;
+      if (typeof bytes !== "string" || !bytes || bytes.length > maxImageChars
+          || pendingImageChars + bytes.length > 2 * maxImageChars) continue;
+      images.push(bytes);
+      pendingImageChars += bytes.length;
+      if (images.length === 8) break;
+    }
+  }
+  const submitted = eventTail.then(async () => {
+    const refs = [];
+    for (const bytes of images) {
+      const result = await post($, "/image", scope, { data: bytes });
+      pendingImageChars -= bytes.length;
+      if (typeof result?.ref === "string") refs.push(result.ref);
+    }
+    return post($, "/event", scope, { type, ...data, ...(refs.length ? { images: refs } : {}) });
+  });
   eventTail = submitted.then(() => { eventCount -= 1; });
   return submitted;
 }
 
-function show($, scope, type, data) {
+function show($, scope, type, data, content) {
   // Replies and tool progress only inform the operator. A slow link drops them
   // while there is still room for the events that keep the binding.
-  if (eventCount < 48) void event($, scope, type, data);
+  if (eventCount < 48) void event($, scope, type, data, content);
 }
 
 function retire($, scope) {
@@ -439,8 +461,8 @@ export function register(on) {
       const text = e.message.content
         .filter(block => block.type === "text" && typeof block.text === "string")
         .map(block => block.text).join("\n").slice(0, maxText);
-      if (text && e.origin?.kind === "composer") {
-        void event($, scope, "user", { text });
+      if (e.origin?.kind === "composer" && (text || e.message.content.some(block => block.type === "image"))) {
+        void event($, scope, "user", { text }, e.message.content);
       } else if (text && scope.submitting && !scope.submitting.observed
           && e.origin?.kind === "plugin" && e.origin.name === "deskhelm-live" && e.origin.asUser === true) {
         scope.submitting.observed = text;
@@ -485,7 +507,7 @@ export function register(on) {
           // A refused tool is an error result like any failure.
           show($, scope, "tool_end", {
             id: block.tool_use_id, failed: block.is_error === true, output: resultText(block.content),
-          });
+          }, block.is_error ? undefined : block.content);
         }
       }
     }

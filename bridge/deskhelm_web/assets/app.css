@@ -340,6 +340,24 @@ button:disabled { cursor: default; opacity: 0.5; }
 .image-preview .link-button[aria-disabled] { color: var(--text-2); cursor: wait; }
 .image-status:not(:empty) { margin-inline-start: 0.5em; color: var(--text-2); }
 .image-preview img { display: block; max-width: min(100%, 480px); max-height: 360px; margin: 0.45em 0; object-fit: contain; }
+.external-image { display: block; max-width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.session-image {
+  display: block; min-height: 44px; min-width: 44px; max-width: 100%; margin: 0.45em 0; padding: 0;
+  overflow: hidden; border: 0; border-radius: 9px; background: var(--panel-2); color: var(--accent); cursor: zoom-in;
+}
+.session-image span { display: block; padding: 6px 12px; overflow-wrap: anywhere; white-space: normal; }
+.session-image img { display: block; width: 100%; max-height: 360px; object-fit: contain; }
+.tool .session-image { max-width: calc(100% - 28px); margin: 0 14px 12px; }
+.image-viewer {
+  width: 100%; height: 100%; max-width: none; max-height: none; padding: 0; border: 0;
+  background: var(--bg); color: var(--text); overflow: hidden;
+}
+.image-viewer[open] { display: flex; flex-direction: column; }
+.image-bar { display: flex; align-items: center; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); }
+.image-bar strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.image-bar .button { height: 44px; padding: 0 8px; }
+.image-stage { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: safe center; justify-content: safe center; }
+.image-stage img { display: block; flex: none; }
 .md blockquote { margin: 0 0 0.75em; padding: 0.1em 0 0.1em 1em; border-left: 3px solid var(--line-2); color: var(--text-2); }
 .md hr { margin: 1.2em 0; border: 0; border-top: 1px solid var(--line); }
 .md .table { margin: 0 0 0.75em; overflow-x: auto; }

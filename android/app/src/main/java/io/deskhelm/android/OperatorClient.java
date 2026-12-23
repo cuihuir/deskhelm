@@ -340,6 +340,49 @@ public final class OperatorClient {
         }
     }
 
+    final class SessionImages {
+        private final Attempt attempt;
+        private final long expectedGeneration;
+        private final String key;
+        private final String epoch;
+
+        private SessionImages(Attempt attempt, long generation, String key, String epoch) {
+            this.attempt = attempt;
+            this.expectedGeneration = generation;
+            this.key = key;
+            this.epoch = epoch;
+        }
+
+        boolean current() {
+            return attempt != null && visibleAttempt == attempt && inScope(attempt.source.hostId, expectedGeneration)
+                    && attempt.imageCurrent(expectedGeneration, epoch, key);
+        }
+
+        Request newRequest() {
+            return new Request();
+        }
+
+        HttpURLConnection open(String ref, boolean original, int timeout) throws IOException {
+            if (attempt == null || !attempt.imageCurrent(expectedGeneration, epoch, key)) throw new IOException();
+            return attempt.source.endpoint.open("/api/image?key=" + Uri.encode(key) + "&ref=" + ref
+                    + "&size=" + (original ? "original" : "thumb"), timeout);
+        }
+
+        void rejected() {
+            main.post(() -> {
+                if (current()) unauthorized(attempt.source);
+            });
+        }
+
+        void failed(IOException error) {
+            if (attempt != null && PairingEndpoint.tlsFailure(error)) reportTlsFailure(attempt, expectedGeneration, error);
+        }
+    }
+
+    SessionImages sessionImages(String host, long generation, String key, String epoch) {
+        return new SessionImages(inScope(host, generation) ? visibleAttempt : null, generation, key, epoch);
+    }
+
     void loadSessionSettings(String requestedHost, long requestedGeneration, String key, String epoch, long revision,
                              Consumer<SessionSettings> listener) {
         if (closed) return;
@@ -909,6 +952,10 @@ public final class OperatorClient {
                     && snapshot.optBoolean("connected") && epoch.equals(snapshot.opt("epoch"));
         }
 
+        synchronized boolean imageCurrent(long generation, String epoch, String key) {
+            return canWrite(generation, epoch) && OperatorProjection.session(snapshot, key) != null;
+        }
+
         synchronized boolean settingsCurrent(long expectedGeneration, String epoch, String key, long revision) {
             if (!canWrite(expectedGeneration, epoch)) return false;
             JSONObject session = OperatorProjection.session(snapshot, key);
@@ -1316,7 +1363,7 @@ public final class OperatorClient {
     }
 
     /** Cancel off the main thread because disconnect can wait on a system socket lock. */
-    private final class Request {
+    final class Request {
         private HttpURLConnection connection;
         private boolean stopped;
 

@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import os
+import tempfile
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 if str(TESTS) not in sys.path:
@@ -31,7 +34,8 @@ class ReplayTranscriptTests(unittest.TestCase):
             with self.subTest(transcript=f"{path.parent.name}/{path.name}"):
                 transcript = load_transcript(path)
                 self.assertEqual(transcript.header["runtime"], path.parent.name)
-                replay_transcript(transcript)
+                with tempfile.TemporaryDirectory() as runtime, patch.dict(os.environ, XDG_RUNTIME_DIR=runtime):
+                    replay_transcript(transcript)
 
     def test_a_diverging_adapter_fails_the_replay(self) -> None:
         transcript = load_transcript(TRANSCRIPTS / "grok" / "approval_allow.ndjson")

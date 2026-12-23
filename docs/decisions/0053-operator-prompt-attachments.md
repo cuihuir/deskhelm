@@ -11,9 +11,10 @@ wire bound, receipts and permission checks still apply.
 Only the selected host resolves the reference for delivery to its vendor.
 Drivers prefer native image input where available and otherwise pass an
 explicit file reference to the vendor, under the vendor's existing tool
-permissions. Operator echoes identify the attachment by name. No download
-endpoint or new model turn is created. Native conversations can outlive
-these temporary files.
+permissions. Operator echoes identify the attachment by name. An upload
+reference never authorizes a download or a new model turn. [ADR 0065](0065-session-images.md)
+adds separate, short-lived snapshots for session images. Native conversations
+can outlive these temporary files.
 
 The upload limit is 8 MiB per command. All surfaces sharing the runtime
 directory share a 128 MiB / 64-file quota. A later upload reclaims entries

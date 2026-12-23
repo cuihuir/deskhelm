@@ -57,6 +57,7 @@ class LiveTransport(ThreadingMixIn, UnixStreamServer):
         self.pid = pid
         self.start_time = start_time
         self._capacity = BoundedSemaphore(_MAX_CONNECTIONS)
+        self.images = BoundedSemaphore(2)
 
     def verify_request(self, request: socket.socket, address: Any) -> bool:
         try:
@@ -109,14 +110,29 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return
         lengths = headers.get_all("Content-Length") or []
         if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal()
-                or len(lengths[0]) > 7 or headers.get("Transfer-Encoding") is not None
+                or len(lengths[0]) > 8 or headers.get("Transfer-Encoding") is not None
                 or headers.get_content_type() != "application/json"):
             self._reply(400, {})
             return
         length = int(lengths[0])
-        if length > _MAX_BODY:
+        if self.path != "/image":
+            if length > _MAX_BODY:
+                self._reply(413, {})
+                return
+            self._receive(length)
+            return
+        if length > 12 * 1024 * 1024:
             self._reply(413, {})
             return
+        if not self.server.images.acquire(blocking=False):
+            self._reply(429, {})
+            return
+        try:
+            self._receive(length)
+        finally:
+            self.server.images.release()
+
+    def _receive(self, length: int) -> None:
         try:
             body = self.rfile.read(length)
             if len(body) != length:

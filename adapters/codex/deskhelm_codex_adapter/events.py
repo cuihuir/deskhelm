@@ -64,6 +64,7 @@ class MessagePayload:
     role: MessageRole
     phase: MessagePhase
     text: str = ""
+    images: tuple[dict[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.role, MessageRole):
@@ -88,6 +89,7 @@ class ToolPayload:
     stream: ToolStream | None = None
     exit_code: int | None = None
     status: ToolStatus | None = None
+    images: tuple[dict[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.phase, ToolPhase):

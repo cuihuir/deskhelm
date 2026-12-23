@@ -1,0 +1,322 @@
+"""Drive the installed app on an emulator against a private Bridge and scripted sessions."""
+
+import argparse
+import base64
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SHOTS = None
+ADB = []
+DUMP = f"/data/local/tmp/deskhelm-{uuid.uuid4().hex}.xml"
+spec = importlib.util.spec_from_file_location("webcheck", ROOT / "tools/check-web-page.py")
+W = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(W)
+# 真实宿主始终会提供默认推理强度，即使是空值。
+for model in W.CATALOG["models"]:
+    model.setdefault("default_effort", "")
+from deskhelm_protocol import EffectKind as E, FactKind as F, InputSupport
+from deskhelm_host import SessionState
+from deskhelm_host.images import store_image
+
+
+def adb(*args, check=True):
+    return subprocess.run([*ADB, *args], check=check, capture_output=True, timeout=60).stdout
+
+
+def shell(cmd):
+    return adb("shell", cmd).decode(errors="replace")
+
+
+def nodes():
+    for _ in range(12):
+        shell(f"rm -f {DUMP}; uiautomator dump {DUMP}")
+        raw = adb("exec-out", "cat", DUMP, check=False)
+        if raw.startswith(b"<?xml"):
+            return [n.attrib for n in ET.fromstring(raw).iter("node") if n.get("package") == "io.deskhelm.android"]
+        time.sleep(0.4)
+    raise AssertionError("no UI dump")
+
+
+def matches(n, want):
+    return want in (n["text"], n["content-desc"])
+
+
+def find(want, timeout=10, part=False, last=False):
+    end = time.monotonic() + timeout
+    while True:
+        seen = nodes()
+        found = [n for n in seen if (want in n["text"] or want in n["content-desc"] if part else matches(n, want))]
+        if found:
+            return found[-1 if last else 0]
+        if time.monotonic() > end:
+            raise AssertionError(f"未找到界面元素：{want}")
+
+def tap(n):
+    if isinstance(n, str):
+        n = find(n)
+    a, b, c, d = map(int, re.findall(r"\d+", n["bounds"]))
+    shell(f"input tap {(a + c) // 2} {(b + d) // 2}")
+
+
+def shown(want):
+    return any(matches(n, want) for n in nodes())
+
+
+def gone(want, timeout=8):
+    end = time.monotonic() + timeout
+    while shown(want):
+        if time.monotonic() > end:
+            return False
+    return True
+
+
+def shot(name):
+    if SHOTS:
+        (SHOTS / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p"))
+
+
+def prompt():
+    return find("指令")
+
+
+def hint(want, timeout=8):
+    end = time.monotonic() + timeout
+    while True:
+        value = prompt()["text"]
+        if value == want or time.monotonic() > end:
+            if value != want:
+                print("   hint was:", value)
+            return value == want
+
+
+def typed(text):
+    tap(prompt())
+    shell("input text " + text.replace(" ", "%s"))
+    end = time.monotonic() + 8
+    while prompt()["text"] != text:
+        assert time.monotonic() < end, prompt()["text"]
+
+
+check = W.Check()
+IDLE, BUSY = "输入指令", "正在工作，消息会排队到这一轮结束"
+SEND, QUEUE, STOP = "发送", "排队发送", "中断"
+NOW, ROW_NOW, WITHDRAW = "立即发送，加入正在进行的这一轮", "立即发送这条排队的消息", "撤回这条排队的消息"
+DONE = {"status": "completed", "reusable": True}
+
+
+class Starting(W.ScriptedDriver):
+    def state(self):
+        return SessionState(ready=False)
+
+
+def choose(name):
+    tap(next(n for n in nodes() if "菜单" in n["content-desc"] and n["clickable"] == "true"))
+    find("关闭会话菜单")
+    time.sleep(0.5)
+    tap(find(name, part=True, last=True))
+    gone("关闭会话菜单")
+    time.sleep(0.5)
+
+
+def run(codex, grok, link):
+    find("指令", timeout=20)
+    if not any(n["text"] == "GPT-5.5 Codex" for n in nodes()):
+        choose("Codex")
+    find("GPT-5.5 Codex", part=True)
+    check("idle: plain hint and no stop", hint(IDLE) and not shown(STOP))
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+    image = store_image(png, "test.png")
+    codex.emit(F.MESSAGE, {"message_ref": "picture", "role": "assistant", "phase": "complete"},
+               {"text": "图片", "images": [image]})
+    tap(find("查看原图，test.png"))
+    find("关闭")
+    check("原图加载完成", gone("正在加载原图…") and not shown("图片已过期，请在电脑上查看"))
+    shot("image")
+    shell("input keyevent BACK")
+    check("关闭查看器不发起新轮次", gone("关闭") and codex.performed.empty())
+    shot("1-idle")
+    tap(find("GPT-5.5 Codex", part=True))
+    tap("GPT-5.5 Codex Mini")
+    find("应用")
+    shot("2-model")
+    tap("应用")
+    check("model switch reaches the session", codex.take(E.CONFIGURE).get("model") == "gpt-5.5-codex-mini")
+
+    codex.emit(
+        F.REQUEST_OPENED,
+        {
+            "provider_ref": "q1",
+            "kind": "input",
+            "summary": "Codex 在提问",
+            "expires_at": int(time.time() * 1000) + 3_600_000,
+            "answerable": True,
+            "blocking": False,
+        },
+        {
+            "questions": [
+                {"id": "0", "title": "Which board?", "options": [{"label": "A"}, {"label": "B"}], "other": True}
+            ]
+        },
+    )
+    find("清除提问提醒")
+    check("non-blocking question: no queue hint, no stop", hint(IDLE) and not shown(STOP))
+    shot("3-question")
+    typed("direct")
+    check(
+        "non-blocking question: send says send, no send-now", shown(SEND) and not shown(QUEUE) and not shown(NOW)
+    )
+    tap(SEND)
+    got = codex.take(E.SUBMIT)
+    check("non-blocking question: prompt starts a turn at once", got["text"] == "direct" and not got.get("steer"))
+    W.user_message(codex, got["command_id"], "direct")
+    codex.emit(F.TURN_STARTED, {"turn_ref": "t1"})
+    check("working: queue hint and stop", hint(BUSY) and shown(STOP))
+
+    typed("later one")
+    check("working: send says queue, send-now offered", shown(QUEUE) and shown(NOW))
+    tap(QUEUE)
+    find(ROW_NOW)
+    shot("4-queued")
+    check("queued prompt waits by the composer", shown(WITHDRAW) and codex.performed.empty())
+    tap(ROW_NOW)
+    got = codex.take(E.SUBMIT)
+    check("queued send-now steers", (got["text"], got.get("steer")) == ("later one", True))
+    W.user_message(codex, got["command_id"], "later one")
+    check("steered prompt leaves the queue", gone(ROW_NOW))
+    typed("join in")
+    tap(NOW)
+    got = codex.take(E.SUBMIT)
+    check("composer send-now steers", (got["text"], got.get("steer")) == ("join in", True))
+    W.user_message(codex, got["command_id"], "join in")
+    typed("take back")
+    tap(QUEUE)
+    tap(find(WITHDRAW))
+    check("withdrawn prompt returns to the composer", hint("take back") and gone(WITHDRAW))
+    shot("5-withdrawn")
+    tap(STOP)
+    codex.take(E.INTERRUPT)
+    check("stop reaches the session", True)
+    codex.emit(F.TURN_TERMINAL, {"status": "interrupted", "reusable": True, "turn_ref": "t1"}, {})
+    check("interrupted: stop leaves, send returns", gone(STOP) and shown(SEND) and not shown(NOW))
+    shot("6-interrupted")
+    tap(SEND)
+    got = codex.take(E.SUBMIT)
+    W.user_message(codex, got["command_id"], "take back")
+    codex.emit(F.TURN_STARTED, {"turn_ref": "t2"})
+    codex.emit(F.TURN_TERMINAL, {**DONE, "turn_ref": "t2"}, {})
+
+    link.suspend()
+    check("disconnected: hint says reconnecting, no stop", hint("正在重连，暂时无法发送") and not shown(STOP))
+    shot("7-reconnecting")
+    link.bind(W.CODEX)
+    check("reconnected: composer returns", hint(IDLE))
+
+    choose("Grok")
+    grok.emit(F.TURN_STARTED, {"turn_ref": "g1"})
+    check("no steer or interrupt support: queue hint, no stop", hint(BUSY) and not shown(STOP))
+    typed("wait here")
+    check("no steer support: no send-now", shown(QUEUE) and not shown(NOW))
+    tap(QUEUE)
+    find(WITHDRAW)
+    check("no steer support: queued row only withdraws", not shown(ROW_NOW))
+    check("no configure support: no model control", not any("模型" in n["content-desc"] for n in nodes()))
+    shot("8-limited")
+    grok.emit(F.TURN_TERMINAL, {**DONE, "turn_ref": "g1"}, {})
+    check("queued prompt starts the next turn", grok.take(E.SUBMIT)["text"] == "wait here")
+    choose("Claude")
+    check("starting: says it queues, no stop", hint("正在启动，消息会先排队") and not shown(STOP))
+    shot("9-starting")
+
+
+def main():
+    global SHOTS
+    parser = argparse.ArgumentParser(description="检查一次性模拟器中已安装的 DeskHelm，清除该应用数据。")
+    parser.add_argument("--emulator", required=True)
+    parser.add_argument("--reset-app", required=True, action="store_true")
+    parser.add_argument("--screenshots", type=Path)
+    args = parser.parse_args()
+    if not re.fullmatch(r"emulator-[0-9]+", args.emulator):
+        parser.error("只允许 emulator-端口号")
+    sdk = os.environ.get("ANDROID_HOME")
+    ADB.extend([str(Path(sdk) / "platform-tools/adb") if sdk else "adb", "-s", args.emulator])
+    if shell("getprop ro.kernel.qemu").strip() != "1":
+        parser.error("设备不是 Android 模拟器")
+    SHOTS = args.screenshots
+    if SHOTS:
+        SHOTS.mkdir(parents=True, exist_ok=True)
+    ime = shell("settings get secure show_ime_with_hard_keyboard").strip()
+    if ime not in {"null", "0", "1"}:
+        parser.error("无法读取键盘设置")
+    with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {"XDG_RUNTIME_DIR": d}):
+        path = Path(d) / "bridge.sock"
+        bridge = W.BridgeServer(path, tick_seconds=0.05)
+        bridge.start()
+        codex = W.ScriptedDriver(
+            W.capabilities(
+                configure=frozenset({"model", "effort"}),
+                catalog=frozenset({"models"}),
+                user_input=InputSupport.ANSWERABLE,
+                prompt_attachment=True,
+            )
+        )
+        grok = W.ScriptedDriver(W.capabilities(steer=False, interrupt=False))
+        links = [
+            W.host(path, k, v)
+            for k, v in ((W.CODEX, codex), (W.GROK, grok), (W.CLAUDE, Starting(W.capabilities())))
+        ]
+        codex.emit(F.CATALOG, content={"catalog": W.CATALOG})
+        web = W.WebSurface(path, host="127.0.0.1", port=0, access_token=W.TOKEN)
+        web.start()
+        try:
+            forwarded = False
+            since = shell("date +%s").strip()
+            adb("reverse", "--no-rebind", f"tcp:{web.port}", f"tcp:{web.port}")
+            forwarded = True
+            if shell("pm clear io.deskhelm.android").strip() != "Success":
+                raise RuntimeError("无法清空测试应用，已停止检查")
+            shell("settings put secure show_ime_with_hard_keyboard 0")
+            shell("am start -W -n io.deskhelm.android/.MainActivity")
+            time.sleep(2)
+            if shown("知道了"):
+                tap("知道了")
+                time.sleep(0.5)
+            tap("使用连接链接")
+            time.sleep(0.5)
+            tap(next(n for n in nodes() if n["class"].endswith("EditText")))
+            shell(f"input text 'http://127.0.0.1:{web.port}/?token={W.TOKEN}'")
+            tap(find("连接", last=True))
+            run(codex, grok, links[0])
+        finally:
+            web.close()
+            for link in links:
+                link.close()
+            bridge.close()
+            if forwarded:
+                adb("reverse", "--remove", f"tcp:{web.port}", check=False)
+            adb("shell", "rm", "-f", DUMP, check=False)
+            shell(
+                "settings delete secure show_ime_with_hard_keyboard"
+                if ime == "null"
+                else f"settings put secure show_ime_with_hard_keyboard {ime}"
+            )
+    check(
+        "the app did not crash",
+        "io.deskhelm.android"
+        not in adb("logcat", "-d", "-b", "crash", "-T", since + ".000").decode(errors="replace"),
+    )
+    print("RESULT", "ok" if not check.failures else check.failures)
+    return bool(check.failures)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

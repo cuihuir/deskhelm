@@ -1,3 +1,4 @@
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 import json
@@ -20,6 +21,8 @@ from deskhelm_claude_adapter.live_transport import LiveTransport, process_start_
 from deskhelm_client.connection import BridgeClient
 from deskhelm_client.transcript import Transcript
 from deskhelm_core.server import BridgeServer
+from deskhelm_host.attachments import resolve_attachment, stage_attachment
+from deskhelm_host.images import read_image
 from deskhelm_protocol import EffectKind, EffectOutcome
 
 # The /config model choices Claude Code 2.1.312 offered in the field probe, abridged.
@@ -40,6 +43,7 @@ class _UnixHTTP(HTTPConnection):
 class ClaudeLiveHostTests(unittest.TestCase):
     def setUp(self):
         self.project = Path(self.enterContext(TemporaryDirectory(prefix="dcl-")))
+        self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.project)))
         self.path = self.project / "m.sock"
         self.bridge = BridgeServer(self.project / "bridge.sock")
         self.bridge.start()
@@ -147,6 +151,124 @@ class ClaudeLiveHostTests(unittest.TestCase):
         self._until(lambda: len(self._messages()) == 4)
         self.assertEqual(self._messages(), ["Native first", "Native reply", "Remote", "Remote reply"])
         self.assertEqual(tuple(self.client.console().sessions), (key,))
+
+    def _upload(self, key, command_id, name, data):
+        return stage_attachment({"name": name, "data": b64encode(data).decode()}, "fixture", key, command_id)
+
+    def test_image_only_prompt_hides_staging_path_and_consumes_one_echo(self):
+        key = self._select(approvals=True)
+        self.assertTrue(self.client.console().session(key)["capabilities"]["prompt_attachment"])
+        content = b"GIF89a" + bytes(32)
+        ref = self._upload(key, "upload", '图 "1".gif', content)
+        path = resolve_attachment(ref, "upload").path
+        result = self.work.submit(self.client.command, "submit_prompt", key, {"text": "", "attachment": ref},
+                                  command_id="upload")
+        offer = self._until(lambda: self._post("/poll")[1].get("command"))
+        self.assertEqual(offer["text"], "Attached file: " + json.dumps(str(path), ensure_ascii=False))
+        self.assertEqual(self._post("/poll"), (200, {}))
+        self._event("user", text=offer["text"], command_id="upload")
+        self._event("turn_start", turn_id="upload-turn", command_id="upload")
+        self.assertEqual(self._post("/result", id="upload", status="accepted"), (200, {}))
+        self.assertEqual(result.result(timeout=2).code, "dispatched")
+        self._event("tool_start", id="read", tool="Read", title=str(path))
+        permit = self.work.submit(self._post, "/permission", id="read", tool="Read", detail=str(path))
+        self._until(lambda: self.client.console().approvals(key))
+        self._event("permission_end", id="read", reason="native")
+        self.assertEqual(permit.result(timeout=1), (200, {}))
+        self.assertEqual(self._post("/permission", id="unknown", tool="Read", detail=str(path) + ".old"), (200, {}))
+        self._event("tool_end", id="read", output=str(path))
+        self._event("turn_complete", turn_id="upload-turn", reason="answer", answer=str(path))
+        self._until(lambda: len(self._messages()) == 2)
+        self.assertEqual(self._messages(), ['📎 图 "1".gif'] * 2)
+        message = next(event for event in self.interactions if event["kind"] == "message")
+        self.assertEqual(message["correlation_id"], "upload")
+        image, = message["payload"]["images"]
+        self.assertNotEqual(image["ref"], ref)
+        self.assertEqual(read_image(image["ref"]), content)
+        self.assertNotIn(str(self.project), str(self.interactions))
+        self.assertNotIn(ref, str(self.interactions))
+
+    def test_queued_attachment_steered_now_keeps_its_command_and_display_name(self):
+        key = self._select(controls=["steer"])
+        self._event("turn_start", turn_id="turn")
+        self._until(lambda: self.client.console().session(key)["activity"] == "working")
+        ref = self._upload(key, "queued", "draft.txt", b"hello")
+        result = self.client.command("submit_prompt", key, {"text": "Review", "attachment": ref}, command_id="queued")
+        self.assertEqual(result.code, "queued")
+        steer = self.work.submit(self.client.command, "steer_prompt", key, {"prompt_id": "queued"}, command_id="now")
+        command = self._until(lambda: self._post("/poll", busy=True)[1].get("command"))
+        self.assertEqual((command["kind"], command["id"]), ("steer", "queued"))
+        self.assertIn(str(resolve_attachment(ref, "queued").path), command["text"])
+        self.assertEqual(self._post("/result", id="queued", status="accepted"), (200, {}))
+        self.assertEqual(steer.result(timeout=2).code, "dispatched")
+        self._event("steered", id="queued")
+        self._event("steered", id="queued")
+        self._until(self._messages)
+        self.assertEqual(self._messages(), ["Review\n\n📎 draft.txt"])
+        self.assertNotIn(str(self.project), str(self.interactions))
+
+    def test_held_attachment_after_turn_uses_the_original_display_text(self):
+        key = self._select(controls=["steer"])
+        self._event("turn_start", turn_id="turn")
+        self._until(lambda: self.client.console().session(key)["activity"] == "working")
+        ref = self._upload(key, "held", "next.md", b"test")
+        result = self.work.submit(self.client.command, "submit_prompt", key,
+                                  {"text": "", "steer": True, "attachment": ref}, command_id="held")
+        command = self._until(lambda: self._post("/poll", busy=True)[1].get("command"))
+        self.assertEqual(self._post("/result", id="held", status="accepted"), (200, {}))
+        self.assertEqual(result.result(timeout=2).code, "dispatched")
+        self._event("turn_complete", turn_id="turn", reason="answer", answer="Finished")
+        self._event("user", text=command["text"], command_id="held")
+        self._event("turn_start", turn_id="second", command_id="held")
+        self._until(lambda: len(self._messages()) == 2)
+        self.assertEqual(self._messages(), ["Finished", "📎 next.md"])
+        self.assertNotIn(str(self.project), str(self.interactions))
+
+    def test_attachment_mismatch_and_native_commands_never_reach_the_mod(self):
+        key = self._select()
+        ref = self._upload(key, "original", "draft.txt", b"hello")
+        self.assertEqual(self.host.perform_bound(key, EffectKind.SUBMIT, {
+            "command_id": "another", "text": "", "attachment": ref,
+        }), EffectOutcome.UNDELIVERED)
+        self.assertEqual(self.host.perform_bound(key, EffectKind.SUBMIT, {
+            "command_id": "original", "text": " /clear", "attachment": ref,
+        }), EffectOutcome.UNSUPPORTED)
+        self.assertEqual(self._post("/poll"), (200, {}))
+
+    def test_private_images_are_one_use_scoped_and_do_not_raise_the_event_limit(self):
+        self._select()
+        data = b64encode(b"GIF89a" + bytes(512 * 1024)).decode()
+        self.assertEqual(self._post("/image", data="invalid"), (400, {}))
+        self.assertEqual(self._post("/image", token="invalid", data="invalid"), (403, {}))
+        self.assertEqual(self._post("/image", selection=2, data="invalid"), (409, {}))
+        for endpoint, limit in (("/event", 512 * 1024), ("/image", 12 * 1024 * 1024)):
+            connection = _UnixHTTP(self.path)
+            try:
+                connection.request("POST", endpoint, headers={
+                    "Content-Type": "application/json", "X-DeskHelm-Launch": self.token,
+                    "Content-Length": str(limit + 1),
+                })
+                self.assertEqual(connection.getresponse().status, 413)
+            finally:
+                connection.close()
+        ref = self._post("/image", data=data)[1]["ref"]
+        self._event("user", text="", images=[ref, ref])
+        self._event("user", text="again", images=[ref])
+        self._event("turn_start", turn_id="read-image")
+        self._event("tool_start", id="tool", tool="Read")
+        second = self._post("/image", data=data)[1]["ref"]
+        self._event("tool_end", id="tool", images=[second])
+        self._until(lambda: len(self._tools()) == 2)
+        self.assertEqual([im["ref"] for event in self.interactions for im in event["payload"].get("images", [])],
+                         [ref, second])
+        self.assertNotIn(data, str(self.interactions))
+        third = self._post("/image", data=data)[1]["ref"]
+        self._event("end")
+        self.selection += 1
+        self._select()
+        self._event("user", text="new selection", images=[third])
+        self._until(lambda: "new selection" in self._messages())
+        self.assertNotIn(third, str(self.interactions))
 
     def test_api_failure_is_one_operator_notice_before_the_failed_turn(self):
         key = self._select()

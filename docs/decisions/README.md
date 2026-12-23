@@ -213,3 +213,6 @@ routes a complete answer to the original Claude tool call on both transports.
 [0064 · MIT license](0064-mit-license.md)
 licenses DeskHelm's own source under MIT and leaves speech components under
 their own terms.
+
+[0065 · Session image previews](0065-session-images.md)
+keeps bounded image snapshots outside the Bridge and authorizes each preview against its session.

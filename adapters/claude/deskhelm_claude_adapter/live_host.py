@@ -6,6 +6,7 @@ import argparse
 from concurrent.futures import Future
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
@@ -19,8 +20,10 @@ import time
 from typing import Any, Callable
 from uuid import UUID, uuid4
 
+from deskhelm_host.attachments import MAX_FILES, Attachment, resolve_attachment
 from deskhelm_host.driver import SessionState
 from deskhelm_host.errors import emit_turn_error
+from deskhelm_host.images import file_image, inline_image, with_images
 from deskhelm_host.link import BridgeLink
 from deskhelm_protocol import (
     ApprovalOverflow, ApprovalSupport, CapabilityMatrix, EffectKind, EffectOutcome, FactKind,
@@ -59,33 +62,28 @@ _CLAUDE_MODEL = re.compile(r"claude-([a-z]+)-(\d+)-(\d+)")
 
 
 @dataclass(slots=True)
-class _Submit:
-    command_id: str
-    text: str
-    result: Future[EffectOutcome]
-    deadline: float
-    offered: bool = False
-    published: bool = False
-
-
-@dataclass(slots=True)
-class _Control:
-    """A settings change or an interrupt that the mod applies to the native session."""
-
+class _Offer:
     command_id: str
     command: dict[str, Any]
     result: Future[EffectOutcome]
     deadline: float
+    attachment: Attachment | None = None
     offered: bool = False
-
-
-@dataclass(slots=True)
-class _Steer:
-    """A prompt the mod holds for the running turn's next tool batch, or for after it."""
-
-    command_id: str
-    text: str
     published: bool = False
+
+    def display(self) -> str:
+        text = self.command["text"]
+        if self.attachment is None:
+            return text
+        label = f"📎 {self.attachment.name}"
+        return "\n\n".join(filter(None, (_clip(text, MAX_TEXT_CHARS - len(label) - 2), label)))
+
+    def native(self) -> dict[str, Any]:
+        command = {"id": self.command_id, **self.command}
+        if self.attachment:
+            note = f"Attached file: {json.dumps(str(self.attachment.path), ensure_ascii=False)}"
+            command["text"] = "\n\n".join(filter(None, (self.command["text"], note)))
+        return command
 
 
 @dataclass(slots=True)
@@ -105,7 +103,7 @@ class _Permission:
 def _capabilities(approvals: bool = False, controls: frozenset[str] = frozenset()) -> CapabilityMatrix:
     configure = controls & {"model", "effort"}
     return CapabilityMatrix(
-        version=1, steer="steer" in controls, interrupt="interrupt" in controls,
+        version=1, prompt_attachment=True, steer="steer" in controls, interrupt="interrupt" in controls,
         approvals=ApprovalSupport.ANSWERABLE if approvals else ApprovalSupport.NONE,
         approval_overflow=ApprovalOverflow.NATIVE_UI, resume=False,
         user_input=InputSupport.ANSWERABLE if "questions" in controls else InputSupport.NATIVE_UI,
@@ -177,7 +175,7 @@ class LiveClaude:
         self, project: Path, bridge: Path, version: str, pid: int, start_time: int,
         executable: str | None = None,
     ) -> None:
-        self.runtime = RuntimeIdentity("deskhelm-claude-live", "0.9.4", "claude-code", version[:128] or "claude-code")
+        self.runtime = RuntimeIdentity("deskhelm-claude-live", "0.10.0", "claude-code", version[:128] or "claude-code")
         self.capabilities = _capabilities()
         self._project = project.resolve()
         self._pid = pid
@@ -193,9 +191,14 @@ class LiveClaude:
         self._reservation: ExitStack | None = None
         self._marker: socket.socket | None = None
         self._turn: str | None = None
-        self._submit: _Submit | None = None
-        self._control: _Control | None = None
-        self._steer: _Steer | None = None
+        self._submit: _Offer | None = None
+        self._control: _Offer | None = None
+        self._steer: _Offer | None = None
+        self._images: dict[str, dict[str, Any]] = {}
+        self._uploads: dict[str, str] = {}
+        self._upload_prefix = re.compile(
+            re.escape(str(runtime_directory() / "uploads")) + r"/[a-f0-9]{64}/[a-f0-9]{64}/"
+        )
         # The last catalog published for this selection and the model ids it offers.
         self._catalog: dict[str, Any] | None = None
         self._model_ids: frozenset[str] = frozenset()
@@ -212,7 +215,7 @@ class LiveClaude:
         self.link = BridgeLink(
             bridge, None, self, client_id=f"claude-live-{uuid4().hex}",
             perform_bound=self.perform_bound, capture_state=self.state, io_timeout=1,
-            lease_lost=self._lease_lost,
+            lease_lost=self._lease_lost, project_root=self._project,
         )
 
     def _select(self, message: dict[str, Any], native_id: UUID, sequence: int) -> bool:
@@ -277,8 +280,10 @@ class LiveClaude:
     def _retire(self) -> None:
         self._paused = False
         if self._steer is not None and self._key is not None and not self._steer.published:
-            self._message("system", f"DeskHelm could not hand this message to Claude: {self._steer.text}")
+            self._message("system", f"DeskHelm could not hand this message to Claude: {self._steer.display()}")
         self._steer = None
+        self._images.clear()
+        self._uploads.clear()
         self._key = None
         self._native_id = None
         self._turn = None
@@ -425,22 +430,29 @@ class LiveClaude:
                 return EffectOutcome.UNDELIVERED
             if kind is EffectKind.SUBMIT:
                 text = payload["text"]
-                if ("attachment" in payload or _NATIVE_COMMAND.match(text)
+                if (_NATIVE_COMMAND.match(text)
                         or any((ord(character) < 32 and character not in "\t\n\r") or character == "\x7f"
                                for character in text)):
                     return EffectOutcome.UNSUPPORTED
+                attachment = None
+                if "attachment" in payload:
+                    try:
+                        attachment = resolve_attachment(payload["attachment"], payload["command_id"])
+                    except (OSError, ValueError):
+                        return EffectOutcome.UNDELIVERED
                 if payload.get("steer") and self._turn and self.capabilities.steer:
                     # The mod adds the text after the running turn's next tool
                     # batch, or sends it once the turn ends (ADR 0059).
                     if self._control is not None or self._steer is not None:
                         return EffectOutcome.UNDELIVERED
                     return self._queue_control(
-                        payload["command_id"], {"kind": "steer", "text": text, "turn_id": self._turn}, now,
+                        payload["command_id"], {"kind": "steer", "text": text, "turn_id": self._turn}, now, attachment,
                     )
                 if self._turn or self._submit or self._permissions or self._steer is not None:
                     return EffectOutcome.UNDELIVERED
                 result: Future[EffectOutcome] = Future()
-                self._submit = _Submit(payload["command_id"], text, result, now + _OFFER_SECONDS)
+                self._submit = _Offer(payload["command_id"], {"kind": "prompt", "text": text}, result,
+                                      now + _OFFER_SECONDS, attachment)
                 self._changed.notify_all()
                 return result
             if kind is EffectKind.CONFIGURE:
@@ -512,6 +524,16 @@ class LiveClaude:
                     self._last_seen = time.monotonic()
                 if path == "/event":
                     self._event(message)
+                elif path == "/image":
+                    if self._paused:
+                        return 409, {}
+                    image = inline_image(message.get("data"))
+                    if not image:
+                        return 400, {}
+                    if len(self._images) >= 8:
+                        self._images.pop(next(iter(self._images)))
+                    self._images[image["ref"]] = image
+                    return 200, {"ref": image["ref"]}
                 elif path == "/poll":
                     return self._poll(message.get("busy") is True, message.get("wait") is True, connection)
                 elif path == "/result":
@@ -526,6 +548,24 @@ class LiveClaude:
         except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
             return 400, {}
 
+    def _take_images(self, message: dict[str, Any]) -> list[dict[str, Any]]:
+        refs = message.get("images", [])
+        if not isinstance(refs, list) or len(refs) > 8 or not all(isinstance(ref, str) for ref in refs):
+            raise ValueError("invalid image references")
+        return [self._images.pop(ref) for ref in refs if ref in self._images]
+
+    def _publish_prompt(self, offer: _Offer, echo: str | None = None) -> None:
+        if offer.published:
+            return
+        offer.published = True
+        if offer.attachment is not None:
+            if len(self._uploads) >= MAX_FILES:
+                self._uploads.pop(next(iter(self._uploads)))
+            self._uploads[str(offer.attachment.path)] = offer.attachment.name
+            self._message("user", offer.display(), offer.command_id, file_image(offer.attachment.path))
+        else:
+            self._message("user", echo if echo is not None else offer.display(), offer.command_id)
+
     def _event(self, message: dict[str, Any]) -> None:
         event = message["type"]
         if event == "end":
@@ -534,14 +574,12 @@ class LiveClaude:
             command_id = message.get("command_id")
             submit = self._submit
             if command_id is None:
-                self._message("user", _text(message["text"]))
+                self._message("user", _text(message["text"]), None, *self._take_images(message))
             elif submit is not None and submit.offered and not submit.published and submit.command_id == command_id:
-                self._message("user", _text(message["text"]), submit.command_id)
-                submit.published = True
+                self._publish_prompt(submit, _text(message["text"]))
             elif self._steer is not None and not self._steer.published and self._steer.command_id == command_id:
                 # A held prompt goes in as its own turn after the last one ended.
-                self._message("user", _text(message["text"]), command_id)
-                self._steer.published = True
+                self._publish_prompt(self._steer, _text(message["text"]))
         elif event == "turn_start":
             turn = identity_field(message.get("turn_id"), "turn id")
             if self._turn is None:
@@ -572,14 +610,13 @@ class LiveClaude:
             if steer is not None and steer.command_id == message.get("id"):
                 self._steer = None
                 self._changed.notify_all()
-                if not steer.published:
-                    self._message("user", steer.text, steer.command_id)
+                self._publish_prompt(steer)
         elif event == "steer_dropped":
             steer = self._steer
             if steer is not None and steer.command_id == message.get("id"):
                 self._steer = None
                 self._changed.notify_all()
-                self._message("system", f"DeskHelm could not hand this message to Claude: {steer.text}")
+                self._message("system", f"DeskHelm could not hand this message to Claude: {steer.display()}")
         elif event == "permission_end":
             reason = message["reason"]
             if reason not in {"native", "cancelled"}:
@@ -615,12 +652,12 @@ class LiveClaude:
                 self._message("assistant", answer)
         self._emit(FactKind.TURN_TERMINAL, meta)
 
-    def _message(self, role: str, text: str, command_id: str | None = None) -> None:
-        if text:
+    def _message(self, role: str, text: str, command_id: str | None = None, *images: dict[str, Any] | None) -> None:
+        if text or any(images):
             meta = {"role": role, "phase": "complete", "message_ref": uuid4().hex}
             if command_id is not None:
                 meta["command_id"] = command_id
-            self._emit(FactKind.MESSAGE, meta, {"text": text})
+            self._emit(FactKind.MESSAGE, meta, with_images(self._upload_prefix.sub("📎 ", text), *images))
 
     def _set_catalog(self, message: dict[str, Any]) -> None:
         options = message.get("options")
@@ -659,9 +696,11 @@ class LiveClaude:
             self._catalog, self._model_ids = catalog, frozenset(ids)
             self._emit(FactKind.CATALOG, {}, {"catalog": catalog})
 
-    def _queue_control(self, command_id: str, command: dict[str, Any], now: float) -> Future[EffectOutcome]:
+    def _queue_control(
+        self, command_id: str, command: dict[str, Any], now: float, attachment: Attachment | None = None,
+    ) -> Future[EffectOutcome]:
         result: Future[EffectOutcome] = Future()
-        self._control = _Control(command_id, command, result, now + _OFFER_SECONDS)
+        self._control = _Offer(command_id, command, result, now + _OFFER_SECONDS, attachment)
         self._changed.notify_all()
         return result
 
@@ -679,7 +718,7 @@ class LiveClaude:
             return None
         control.offered = True
         control.deadline = now + _ACK_SECONDS
-        return 200, {"command": {"id": control.command_id, **control.command}}
+        return 200, {"command": control.native()}
 
     def _tool_start(self, message: dict[str, Any]) -> None:
         tool_ref = identity_field(message.get("id"), "tool id")
@@ -692,7 +731,7 @@ class LiveClaude:
         self._tools[tool_ref] = label
         # The command or path is content, which only the operator sees.
         self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "start"},
-                   {"text": title} if title else None)
+                   {"text": self._upload_prefix.sub("📎 ", title)} if title else None)
 
     def _tool_end(self, message: dict[str, Any]) -> None:
         tool_ref = identity_field(message.get("id"), "tool id")
@@ -700,15 +739,17 @@ class LiveClaude:
         failed = message.get("failed") is True
         if self._turn is None:
             return
+        images = self._take_images(message) if not failed else []
         label = self._tools.pop(tool_ref, "tool")
         if output:
             self._emit(FactKind.TOOL, {
                 "tool_ref": tool_ref, "label": label, "phase": "output", "stream": "stderr" if failed else "stdout",
-            }, {"text": output})
+            }, {"text": self._upload_prefix.sub("📎 ", output)})
         # Claude reports a refused tool as an error result. Only a refusal
         # DeskHelm delivered is known to be one.
         status = "declined" if failed and tool_ref in self._declined else "failed" if failed else "completed"
-        self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "complete", "status": status})
+        self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "complete", "status": status},
+                   {"images": images} if images else None)
 
     def _poll(self, busy: bool, wait: bool, connection: socket.socket) -> tuple[int, dict[str, Any]]:
         # An interrupt reaches a running turn, so a busy poll may carry it.
@@ -748,7 +789,7 @@ class LiveClaude:
             return 200, {}
         pending.offered = True
         pending.deadline = now + _ACK_SECONDS
-        return 200, {"command": {"id": pending.command_id, "kind": "prompt", "text": pending.text}}
+        return 200, {"command": pending.native()}
 
     def _command_result(self, message: dict[str, Any]) -> None:
         status = message["status"]
@@ -758,7 +799,7 @@ class LiveClaude:
         if control is not None and control.offered and control.command_id == message.get("id"):
             self._control = None
             if status == "accepted" and control.command["kind"] == "steer":
-                self._steer = _Steer(control.command_id, control.command["text"])
+                self._steer = control
             self._changed.notify_all()
             _settle(control.result, status)
             return
@@ -766,8 +807,8 @@ class LiveClaude:
         if pending is None or pending.command_id != message.get("id") or not pending.offered:
             return
         self._submit = None
-        if status == "accepted" and not pending.published:
-            self._message("user", pending.text, pending.command_id)
+        if status == "accepted":
+            self._publish_prompt(pending)
         _settle(pending.result, status)
 
     def _open_permission(self, message: dict[str, Any], connection: socket.socket) -> dict[str, Any]:
@@ -834,6 +875,11 @@ class LiveClaude:
                     or not isinstance(detail, str) or not detail or len(detail) > MAX_DETAIL_CHARS):
                 return None
             detail = _text(detail, MAX_DETAIL_CHARS)
+            if self._upload_prefix.search(detail):
+                # 只用本会话已发送附件的精确路径替换 Read 详情。不可改写待审批命令。
+                if tool != "Read" or detail not in self._uploads:
+                    return None
+                detail = f"DeskHelm 上传的附件：{self._uploads[detail]}"
             request = OpenRequest(provider_ref, RequestKind.APPROVAL, f"Allow {tool}?", expires, True, detail)
             content = {"detail": detail}
         permit = _Permission(request, time.monotonic() + _APPROVAL_SECONDS)
