@@ -23,7 +23,10 @@ If your app predates 0.8.0, install the latest public APK manually once.
 From 0.8.0, **设置 → 关于 DeskHelm → 自动更新** is on by default. The app
 checks the public GitHub latest release at startup when due and schedules a
 network job every 12 hours. Android can delay background jobs. Use **检查更新**
-to check immediately. The updater does not use the workstation or its credentials.
+to open **应用更新** immediately. It shows the check, downloaded size and
+percentage, then APK verification. **收起** hides the dialog without stopping
+the download. **查看进度** reopens the same task without starting another one.
+The updater does not use the workstation or its credentials.
 
 From 0.9.2, manual checks show a short list of changes from the verified APK
 before installation. Choose **立即更新** to install or **稍后** to defer.

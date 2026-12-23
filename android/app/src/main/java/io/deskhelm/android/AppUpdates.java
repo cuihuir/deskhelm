@@ -41,6 +41,10 @@ public final class AppUpdates extends Application {
     private Intent confirmation;
     private boolean busy;
     private boolean manual;
+    private boolean fetching;
+    private boolean showProgress;
+    private long received;
+    private long total;
     private boolean reviewed;
     private String installedVersion = "";
     private List<String> installedNotes = Collections.emptyList();
@@ -74,6 +78,16 @@ public final class AppUpdates extends Application {
 
     boolean enabled() { return prefs.getBoolean("auto", true); }
     boolean busy() { return busy; }
+    boolean fetching() { return fetching; }
+    boolean showingProgress() { return showProgress; }
+    long received() { return received; }
+    long total() { return total; }
+
+    void hideProgress() {
+        showProgress = false;
+        if (foreground != null) foreground.refreshUpdates();
+    }
+
     String status() {
         if (!status.isEmpty()) return status;
         return enabled() ? "每 12 小时检查 GitHub 正式版，有新版时自动下载并尝试安装。" : "自动更新已关闭。";
@@ -89,6 +103,7 @@ public final class AppUpdates extends Application {
                 confirmation = null;
             }
             ready = null;
+            fetching = showProgress = false;
             busy = false;
             setStatus("");
         } else if (enabled) {
@@ -112,6 +127,7 @@ public final class AppUpdates extends Application {
         foreground = activity;
         pausedWithDraft = false;
         schedule();
+        activity.refreshUpdates();
         if (activity.showingUpdateDialog()) return;
         if (confirmation != null || ready != null) {
             advance();
@@ -135,7 +151,14 @@ public final class AppUpdates extends Application {
     }
 
     void checkNow() {
-        if (confirmation != null) {
+        if (fetching) {
+            manual = true;
+            showProgress = true;
+            foreground.refreshUpdates();
+            return;
+        }
+        if (confirmation != null || ready != null) {
+            manual = true;
             advance();
             return;
         }
@@ -158,6 +181,9 @@ public final class AppUpdates extends Application {
         }
         int generation = ++checking;
         manual = requested;
+        fetching = true;
+        showProgress = requested;
+        received = total = 0;
         reviewed = false;
         busy = true;
         ready = null;
@@ -167,7 +193,12 @@ public final class AppUpdates extends Application {
             ReleaseApk result = null;
             String message = "已是最新版本。";
             try {
-                result = ReleaseApk.latest(this);
+                result = ReleaseApk.latest(this, (version, bytes, size) -> main.post(() -> {
+                    if (generation != checking || !fetching) return;
+                    received = bytes;
+                    total = size;
+                    setStatus(bytes == size ? "正在验证安装包…" : "正在下载 DeskHelm " + version);
+                }));
             } catch (SecurityException mismatch) {
                 message = "签名与当前应用不同，无法覆盖安装。";
             } catch (Exception failed) {
@@ -177,7 +208,8 @@ public final class AppUpdates extends Application {
             String text = message;
             main.post(() -> {
                 if (generation == checking) {
-                    busy = false;
+                    fetching = busy = false;
+                    if (apk != null) showProgress = false;
                     ready = apk;
                     prefs.edit().putBoolean("waiting", apk != null).apply();
                     if (apk == null) {
@@ -220,7 +252,7 @@ public final class AppUpdates extends Application {
             return;
         }
         boolean needsPermission = !getPackageManager().canRequestPackageInstalls();
-        if (needsPermission || (manual && !reviewed && !ready.notes.isEmpty())) {
+        if (needsPermission || (manual && !reviewed)) {
             if (foreground == null || foreground.showingUpdateDialog()) return;
             if (reviewed) {
                 finishUpdate("未获得安装权限，可点「检查更新」重试。");
@@ -244,6 +276,7 @@ public final class AppUpdates extends Application {
         }
         if (foreground == null && Build.VERSION.SDK_INT < 31) return;
         busy = true;
+        showProgress = manual;
         setStatus("正在安装 " + ready.version + "…");
         ReleaseApk apk = ready;
         int generation = checking;
@@ -285,7 +318,7 @@ public final class AppUpdates extends Application {
         if (generation != checking || !safe() || (!manual && !enabled())) {
             abandon(installer, id);
             if (generation == checking) {
-                busy = false;
+                busy = showProgress = false;
                 setStatus("已暂缓更新，请先处理草稿或待提交的操作。");
             }
             return;
@@ -314,7 +347,7 @@ public final class AppUpdates extends Application {
 
     private void finishUpdate(String text) {
         prefs.edit().remove("session").putBoolean("waiting", false).apply();
-        busy = false;
+        busy = showProgress = false;
         manual = false;
         ready = null;
         confirmation = null;
@@ -329,7 +362,7 @@ public final class AppUpdates extends Application {
         if (code == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             confirmation = intent.getParcelableExtra(Intent.EXTRA_INTENT);
             if (confirmation != null) {
-                busy = false;
+                busy = showProgress = false;
                 prefs.edit().putBoolean("waiting", true).apply();
                 setStatus("等待系统安装确认。");
                 advance();

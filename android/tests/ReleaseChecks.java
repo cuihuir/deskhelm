@@ -7,6 +7,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -61,7 +62,30 @@ public final class ReleaseChecks {
         }
     }
 
+    private static void checkProgress() throws Exception {
+        List<Long> received = new ArrayList<>();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayInputStream in = new ByteArrayInputStream("abc".getBytes(StandardCharsets.UTF_8)) {
+            @Override public int read(byte[] bytes, int start, int length) {
+                return super.read(bytes, start, 1);
+            }
+        };
+        ReleaseApk.copyVerified(in, out, 3, ABC_SHA256, bytes -> {
+            check(out.size() == bytes);
+            received.add(bytes);
+        });
+        check(received.equals(List.of(1L, 2L, 3L)));
+        received.clear();
+        try {
+            ReleaseApk.copyVerified(new ByteArrayInputStream(new byte[4]), out, 3, ABC_SHA256, received::add);
+            throw new AssertionError("超限下载未被拒绝");
+        } catch (IOException expected) {
+            check(received.isEmpty());
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        checkProgress();
         checkNotes(Path.of(args[0]), Path.of(args[1]));
         check(ReleaseApk.newer("0.10.0", "0.9.9"));
         check(ReleaseApk.newer("1.0.0", "0.99.9"));

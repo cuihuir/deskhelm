@@ -17,6 +17,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
@@ -30,6 +31,7 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.method.PasswordTransformationMethod;
+import android.text.format.Formatter;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
@@ -41,6 +43,7 @@ import android.widget.ImageButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
+import android.widget.ProgressBar;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
@@ -94,6 +97,11 @@ public final class MainActivity extends Activity {
     private TextView updateStatus;
     private Button checkUpdates;
     private AlertDialog updateDialog;
+    private AlertDialog progressDialog;
+    private ProgressBar downloadBar;
+    private TextView downloadStage;
+    private TextView downloadSize;
+    private TextView downloadPercent;
     private Button scan;
     private Button pastePairCode;
     private Button openLink;
@@ -606,6 +614,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         handler.removeCallbacks(expire);
         if (updateDialog != null) updateDialog.dismiss();
+        if (progressDialog != null) progressDialog.dismiss();
         if (model.activity == this) model.activity = null;
         clearOverlayBack();
         if (!isChangingConfigurations()) {
@@ -2017,9 +2026,55 @@ public final class MainActivity extends Activity {
     }
 
     void refreshUpdates() {
-        if (updateStatus == null) return;
-        setText(updateStatus, updates.status());
-        ui.enable(checkUpdates, !updates.busy());
+        if (updateStatus != null) {
+            setText(updateStatus, updates.status());
+            setText(checkUpdates, updates.fetching() ? "查看进度" : "检查更新");
+            ui.enable(checkUpdates, !updates.busy() || updates.fetching());
+        }
+        if (!updates.showingProgress()) {
+            if (progressDialog != null) progressDialog.dismiss();
+            return;
+        }
+        if (progressDialog == null) {
+            LinearLayout body = ui.column();
+            ui.pad(body, 24, 8, 24, 12);
+            downloadStage = ui.label("", 16, ui.text);
+            downloadStage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            ui.add(body, downloadStage, 0);
+            downloadBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            downloadBar.setProgressTintList(ColorStateList.valueOf(ui.accent));
+            downloadBar.setIndeterminateTintList(ColorStateList.valueOf(ui.accent));
+            downloadBar.setMax(100);
+            ui.add(body, downloadBar, 18);
+            LinearLayout row = ui.row();
+            downloadSize = ui.label("", 14, ui.secondary);
+            downloadPercent = ui.heading("", 15);
+            row.addView(downloadSize, new LinearLayout.LayoutParams(0, WRAP, 1));
+            ui.action(row, downloadPercent, 8);
+            ui.add(body, row, 8);
+            progressDialog = dialog().setTitle("应用更新").setView(ui.scroll(body))
+                    .setNegativeButton("收起", (dialog, which) -> updates.hideProgress())
+                    .setOnCancelListener(dialog -> updates.hideProgress()).create();
+        }
+        long size = updates.total();
+        long received = updates.received();
+        boolean downloading = updates.fetching() && size > 0;
+        setText(downloadStage, updates.status());
+        downloadBar.setVisibility(updates.busy() ? View.VISIBLE : View.GONE);
+        ((View) downloadSize.getParent()).setVisibility(updates.busy() ? View.VISIBLE : View.GONE);
+        downloadBar.setIndeterminate(!downloading);
+        if (downloading) {
+            int percent = (int) (received * 100 / size);
+            downloadBar.setProgress(percent);
+            setText(downloadPercent, percent + "%");
+            setText(downloadSize, Formatter.formatShortFileSize(this, received) + " / "
+                    + Formatter.formatShortFileSize(this, size));
+        } else {
+            setText(downloadPercent, "");
+            setText(downloadSize, updates.fetching() ? "正在获取版本信息" : "正在准备系统安装程序");
+        }
+        if (!progressDialog.isShowing()) progressDialog.show();
+        setText(progressDialog.getButton(AlertDialog.BUTTON_NEGATIVE), updates.busy() ? "收起" : "知道了");
     }
 
     boolean safeToUpdate() {

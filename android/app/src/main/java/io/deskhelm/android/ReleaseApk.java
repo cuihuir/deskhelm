@@ -86,7 +86,11 @@ final class ReleaseApk {
         throw new IOException();
     }
 
-    static ReleaseApk latest(Context app) throws Exception {
+    interface Progress {
+        void update(String version, long received, long size);
+    }
+
+    static ReleaseApk latest(Context app, Progress progress) throws Exception {
         HttpURLConnection http = open(LATEST, false);
         JSONObject release;
         try {
@@ -116,7 +120,8 @@ final class ReleaseApk {
                     || !digest.matches("sha256:[a-f0-9]{64}") || size <= 0 || size > MAX_BYTES) throw new IOException();
             String hash = digest.substring(7);
             try {
-                download(url, file, size, hash);
+                progress.update(version, 0, size);
+                download(url, file, size, hash, version, progress);
                 String apkVersion = verify(pm, installed, file, version);
                 return apkVersion == null ? null : new ReleaseApk(file, apkVersion, hash, size);
             } catch (Exception error) {
@@ -127,19 +132,26 @@ final class ReleaseApk {
         throw new IOException();
     }
 
-    private static void download(String url, File file, long size, String sha256) throws Exception {
+    private static void download(String url, File file, long size, String sha256,
+                                 String version, Progress progress) throws Exception {
         HttpURLConnection http = open(url, true);
         try (InputStream in = http.getInputStream(); FileOutputStream out = new FileOutputStream(file)) {
             long length = http.getContentLengthLong();
             if (length >= 0 && length != size) throw new IOException();
-            copyVerified(in, out, size, sha256);
+            copyVerified(in, out, size, sha256, received -> progress.update(version, received, size));
         } finally {
             http.disconnect();
         }
     }
 
     static void copyVerified(InputStream in, java.io.OutputStream out, long expected, String hash) throws Exception {
+        copyVerified(in, out, expected, hash, null);
+    }
+
+    static void copyVerified(InputStream in, java.io.OutputStream out, long expected, String hash,
+                             java.util.function.LongConsumer progress) throws Exception {
         if (expected <= 0 || expected > MAX_BYTES) throw new IOException();
+        long lastPercent = 0;
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         long total = 0;
         long deadline = System.nanoTime() + 120_000_000_000L;
@@ -152,6 +164,11 @@ final class ReleaseApk {
             }
             digest.update(buffer, 0, count);
             out.write(buffer, 0, count);
+            long percent = total * 100 / expected;
+            if (progress != null && percent > lastPercent) {
+                lastPercent = percent;
+                progress.accept(total);
+            }
         }
         StringBuilder hex = new StringBuilder();
         for (byte b : digest.digest()) hex.append(Integer.toHexString((b & 255) | 256).substring(1));
