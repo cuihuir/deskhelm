@@ -1,7 +1,6 @@
 """Drive the installed app on an emulator against a private Bridge and scripted sessions."""
 
 import argparse
-import base64
 import importlib.util
 import os
 import re
@@ -11,6 +10,7 @@ import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -134,14 +134,38 @@ def run(codex, grok, link):
         choose("Codex")
     find("GPT-5.5 Codex", part=True)
     check("idle: plain hint and no stop", hint(IDLE) and not shown(STOP))
-    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
-    image = store_image(png, "test.png")
+    from PIL import Image
+    pattern = Image.new("RGB", (800, 600), "navy")
+    pattern.paste("orange", (460, 0, 800, 600))
+    png = BytesIO()
+    pattern.save(png, "PNG")
+    image = store_image(png.getvalue(), "test.png")
     codex.emit(F.MESSAGE, {"message_ref": "picture", "role": "assistant", "phase": "complete"},
                {"text": "图片", "images": [image]})
     tap(find("查看原图，test.png"))
     find("关闭")
     check("原图加载完成", gone("正在加载原图…") and not shown("图片已过期，请在电脑上查看"))
     shot("image")
+    screen = Image.open(BytesIO(adb("exec-out", "screencap", "-p")))
+    x, y = screen.width // 2, screen.height // 2
+    click = f"input tap {x} {y}"
+    drag = f"input swipe {x} {y} {x // 2} {y} 350"
+    shell(click)
+    check("单击原图回到会话", gone("关闭"))
+    tap("查看原图，test.png")
+    find("test.png")
+    shell(drag)
+    check("未放大时滑动关闭", gone("关闭"))
+    tap("查看原图，test.png")
+    find("test.png")
+    shell(f"{click}; sleep 0.10; {click}")
+    find("关闭")
+    before = Image.open(BytesIO(adb("exec-out", "screencap", "-p")))
+    check("双击放大", before.getpixel((x + x // 4, y)) != screen.getpixel((x + x // 4, y)))
+    shell(drag)
+    find("关闭")
+    after = Image.open(BytesIO(adb("exec-out", "screencap", "-p")))
+    check("放大后拖动平移", after.getpixel((x, y)) != before.getpixel((x, y)))
     shell("input keyevent BACK")
     check("关闭查看器不发起新轮次", gone("关闭") and codex.performed.empty())
     shot("1-idle")

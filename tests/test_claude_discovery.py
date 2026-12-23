@@ -46,6 +46,44 @@ class ClaudeDiscoveryTests(unittest.TestCase):
             self.assertTrue(guard.check(UUID(FIRST_ID), 123))
             self.assertEqual(list_writers.call_count, 2)
 
+    def test_background_control_requires_exact_process_workspace_and_unique_uuid(self):
+        pid = os.getpid()
+        project = Path.cwd()
+        started = discovery.process_start_time(pid)
+        row = {"kind": "background", "pid": pid, "sessionId": FIRST_ID, "cwd": str(project),
+               "status": "idle", "name": "合成会话"}
+
+        def verify():
+            return discovery.verified_background(sys.executable, pid, started, UUID(FIRST_ID), project)
+
+        with patch.object(discovery, "_inventory") as inventory, \
+                patch.object(discovery, "_is_native_terminal", return_value=True), \
+                patch.object(discovery, "process_start_time", return_value=started) as start:
+            inventory.return_value = sys.executable, [row]
+            self.assertEqual(verify()["title"], "合成会话")
+            start.return_value = started + 1
+            self.assertIsNone(verify())
+            start.return_value = started
+            for rows in ([row, {**row, "pid": pid + 1}], [row, None], [{**row, "kind": "interactive"}],
+                         [{**row, "state": "stopped"}], [{**row, "cwd": "/"}], [{**row, "sessionId": SECOND_ID}]):
+                inventory.return_value = sys.executable, rows
+                self.assertIsNone(verify())
+            inventory.return_value = "/bin/sh", [row]
+            self.assertIsNone(verify())
+            inventory.return_value = None
+            self.assertIsNone(verify())
+
+    def test_background_inventory_describes_only_unmanaged_live_sessions(self):
+        row = {"kind": "background", "pid": 101, "sessionId": FIRST_ID, "cwd": "/work/project",
+               "name": "任务" * 100, "status": "busy"}
+        with patch.object(discovery, "_inventory", return_value=("claude", [row])), \
+                patch.object(discovery, "_is_native_terminal", return_value=True), \
+                patch.object(discovery, "_has_live_lease", return_value=False) as managed:
+            self.assertEqual(discovery.discover(), [("background-" + FIRST_ID, "project", {
+                "mode": "background", "title": "任务" * 64, "status": "busy"})])
+            managed.return_value = True
+            self.assertEqual(discovery.discover(), [])
+
     def test_reports_only_confirmed_uuid_and_project_basename(self) -> None:
         # Synthetic rows matching the Claude Code 2.1.312 active-list shape.
         first = {
@@ -70,7 +108,8 @@ class ClaudeDiscoveryTests(unittest.TestCase):
             patch.object(discovery, "_active_list", return_value=rows),
             patch.object(discovery, "_is_native_terminal", side_effect=lambda pid, _: pid in {101, 102}) as tty,
         ):
-            self.assertEqual(discovery.discover(), [(FIRST_ID, "project"), (SECOND_ID, "project")])
+            info = {"mode": "foreground", "title": "A private prompt", "status": "idle"}
+            self.assertEqual(discovery.discover(), [(FIRST_ID, "project", info), (SECOND_ID, "project", info)])
         self.assertEqual([call.args[0] for call in tty.call_args_list], [100, 101, 102])
 
     def test_distinguishes_empty_inventory_from_unavailable(self) -> None:

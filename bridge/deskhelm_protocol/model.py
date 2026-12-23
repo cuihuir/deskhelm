@@ -343,6 +343,7 @@ def answers_field(value: Any) -> dict[str, list[str]]:
 
 
 class FactKind(StrEnum):
+    SESSION_INFO = "session_info"
     READY = "ready"
     TURN_STARTED = "turn_started"
     MESSAGE = "message"
@@ -432,6 +433,14 @@ def _optional_identity(meta: dict[str, Any], name: str) -> None:
     if name in meta and meta[name] is not None:
         identity_field(meta[name], name)
 
+
+def _validate_session_info(meta: dict[str, Any], content: dict[str, Any]) -> None:
+    if meta or set(content) != {"mode", "title", "status"}:
+        raise ProtocolViolation("invalid session info")
+    title = text_field(content["title"], "session title", MAX_LABEL_CHARS, allow_empty=True)
+    if (not all(c.isprintable() for c in title) or content["mode"] not in ("foreground", "background")
+            or content["status"] not in ("busy", "idle", "waiting", "unknown")):
+        raise ProtocolViolation("invalid session info")
 
 def _validate_ready(meta: dict[str, Any], content: dict[str, Any]) -> None:
     _no_content(content)
@@ -542,6 +551,7 @@ def _validate_session_ended(meta: dict[str, Any], content: dict[str, Any]) -> No
 
 
 _FACT_VALIDATORS = {
+    FactKind.SESSION_INFO: _validate_session_info,
     FactKind.READY: _validate_ready,
     FactKind.TURN_STARTED: _validate_turn_started,
     FactKind.MESSAGE: _validate_message,

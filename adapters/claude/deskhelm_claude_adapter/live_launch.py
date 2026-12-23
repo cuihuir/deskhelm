@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
+import json
 import os
 from pathlib import Path
 import secrets
@@ -33,7 +34,6 @@ _VALUE_OPTIONS = frozenset({
     "--permission-mode", "--plugin-dir", "--plugin-url", "--session-id", "--setting-sources",
 })
 _OPTIONAL_VALUE_OPTIONS = frozenset({"-r", "--resume", "-w", "--worktree", "--from-pr"})
-_PLUGIN_ENV = "CLAUDE_CODE_PLUGIN_DIRS"
 _SOCKET_ENV = "DESKHELM_CLAUDE_LIVE_SOCKET"
 _TOKEN_ENV = "DESKHELM_CLAUDE_LIVE_TOKEN"
 _SIDECAR_ENV = ("HOME", "PATH", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR")
@@ -185,6 +185,9 @@ def _launch_with_mod(executable: str, argv: list[str], bridge: Path, runtime: Pa
         socket_path = private / "m.sock"
         # Claude writes generated type information beside sideloaded mod code.
         shutil.copytree(_MOD, plugin)
+        hook = plugin / "hooks" / "register.js"
+        hook.write_text(hook.read_text().replace('const registry = "";',
+                        f'const registry = {json.dumps(str(private / "r.sock"))};'))
         token = secrets.token_urlsafe(32)
         sidecar_env = {name: os.environ[name] for name in _SIDECAR_ENV if name in os.environ}
         sidecar_env[_TOKEN_ENV] = token
@@ -201,9 +204,8 @@ def _launch_with_mod(executable: str, argv: list[str], bridge: Path, runtime: Pa
                 start_new_session=True, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         env = {**os.environ, _SOCKET_ENV: str(socket_path), _TOKEN_ENV: token}
-        existing = env.get(_PLUGIN_ENV)
-        env[_PLUGIN_ENV] = f"{existing}:{plugin}" if existing else str(plugin)
-        os.execve(executable, argv, env)
+        # 已启动的 daemon 不会继承本次启动的插件环境。
+        os.execve(executable, [argv[0], "--plugin-dir", str(plugin), *argv[1:]], env)
     finally:
         # Exec success hands the private directory to the sidecar.
         if sidecar is not None and sidecar.poll() is None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import Future
 from contextlib import ExitStack, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -33,7 +33,8 @@ from deskhelm_protocol.model import MAX_DETAIL_CHARS, MAX_TEXT_CHARS, identity_f
 from deskhelm_protocol.paths import runtime_directory
 
 from .command import NativeSessionUnavailable, native_session_lease
-from .discovery import WriterConflict
+from .discovery import WriterConflict, verified_background
+from .background import Registry
 from .driver import MAX_TEXT_CHARS as MAX_OUTPUT_CHARS, MAX_TITLE_CHARS, _clip, _label
 from .live_transport import LiveTransport, live_marker_address, process_start_time
 from .questions import QUESTION_TOOL, answer_map, questions
@@ -173,14 +174,16 @@ def _cleanup_launch(path: Path, expected: os.stat_result) -> None:
 class LiveClaude:
     def __init__(
         self, project: Path, bridge: Path, version: str, pid: int, start_time: int,
-        executable: str | None = None,
+        executable: str | None = None, background: UUID | None = None,
     ) -> None:
-        self.runtime = RuntimeIdentity("deskhelm-claude-live", "0.10.1", "claude-code", version[:128] or "claude-code")
+        self.runtime = RuntimeIdentity("deskhelm-claude-live", "0.11.0", "claude-code", version[:128] or "claude-code")
         self.capabilities = _capabilities()
         self._project = project.resolve()
         self._pid = pid
         self._start_time = start_time
         self._executable = executable
+        self._background = background
+        self._info = None
         self._writer_conflict = WriterConflict(executable)
         self._changed = Condition()
         self._key: SessionKey | None = None
@@ -215,7 +218,7 @@ class LiveClaude:
         self.link = BridgeLink(
             bridge, None, self, client_id=f"claude-live-{uuid4().hex}",
             perform_bound=self.perform_bound, capture_state=self.state, io_timeout=1,
-            lease_lost=self._lease_lost, project_root=self._project,
+            lease_lost=self._lease_lost, project_root=self._project, restore_display=True,
         )
 
     def _select(self, message: dict[str, Any], native_id: UUID, sequence: int) -> bool:
@@ -226,6 +229,14 @@ class LiveClaude:
         cwd = message.get("cwd")
         if not isinstance(cwd, str) or not Path(cwd).is_absolute() or Path(cwd).resolve() != self._project:
             return False
+        if self._background:
+            if native_id != self._background or not self._executable:
+                return False
+            self._info = verified_background(self._executable, self._pid, self._start_time, native_id, self._project)
+            if not self._info:
+                return False
+        else:
+            self._info = {"mode": "foreground", "title": "", "status": "unknown"}
         turn = identity_field(message["turn_id"], "turn id") if "turn_id" in message else None
         reservation = ExitStack()
         try:
@@ -246,6 +257,9 @@ class LiveClaude:
         self.capabilities = _capabilities(message.get("approvals") is True, frozenset(
             name for name in controls if isinstance(name, str) and name in _CONTROLS
         ) if isinstance(controls, list) else frozenset())
+        if self._background:
+            # 未单独验收的控制仍留给原生界面。
+            self.capabilities = replace(_capabilities(), prompt_attachment=False)
         self._first_facts = []
         self.link.bind(self._key)
         if turn is not None:
@@ -360,10 +374,10 @@ class LiveClaude:
             if on_capture is not None:
                 on_capture()
             if self._first_facts is not None:
-                return SessionState(ready=self._key is not None)
+                return SessionState(ready=self._key is not None, session_info=self._info)
             return SessionState(ready=self._key is not None, turn_ref=self._turn, open_requests=tuple(
                 permit.request for permit in self._permissions.values() if not permit.offered
-            ), catalog=self._catalog)
+            ), catalog=self._catalog, session_info=self._info)
 
     def _flush_gap_messages(self) -> None:
         for meta, content in self._gap_messages or ():
@@ -408,7 +422,12 @@ class LiveClaude:
             conflict, native_id = self._writer_conflict, self._native_id
         # Inventory has a bounded subprocess lookup. Keep native events and
         # permission hooks responsive while it runs, then recheck the binding.
-        detected = conflict.check(native_id, self._pid)
+        if self._background:
+            if not verified_background(self._executable, self._pid, self._start_time, native_id, self._project):
+                return EffectOutcome.UNDELIVERED
+            detected = False
+        else:
+            detected = conflict.check(native_id, self._pid)
         with self._changed:
             now = time.monotonic()
             if session != self._key or self._paused or not self._foreground() or now - self._last_seen >= _HEARTBEAT_SECONDS:
@@ -923,6 +942,7 @@ def main() -> int:
     parser.add_argument("--native-start-time", required=True, type=int)
     parser.add_argument("--version", required=True)
     parser.add_argument("--claude-executable")
+    parser.add_argument("--background", type=UUID)
     args = parser.parse_args()
     token = os.environ.pop("DESKHELM_CLAUDE_LIVE_TOKEN", "")
     if not token.isascii() or len(token) < 32 or len(token) > 128:
@@ -936,16 +956,25 @@ def main() -> int:
         if not stat.S_ISSOCK(details.st_mode) or details.st_mode & 0o077 or details.st_uid != os.geteuid():
             return 2
         host = LiveClaude(Path.cwd(), args.bridge, args.version, args.native_pid, args.native_start_time,
-                          args.claude_executable)
+                          args.claude_executable, args.background)
+        registry = None if args.background else Registry(path.parent, args)
         with LiveTransport(listener, host, token, args.native_pid, args.native_start_time) as server:
             host.link.start()
             try:
                 while not stop.is_set() and process_start_time(args.native_pid) == args.native_start_time:
                     server.handle_request()
                     host.tick()
+                    if registry:
+                        registry.active()
             finally:
                 host.close()
-                _cleanup_launch(path, details)
+                if registry:
+                    # /bg 可能先关闭终端，再启动新的后台进程。
+                    deadline = time.monotonic() + (15 if args.claude_executable else 0)
+                    while not stop.is_set() and (time.monotonic() < deadline or registry.active(finish=True)):
+                        stop.wait(0.5)
+                    registry.close()
+                    _cleanup_launch(path, details)
     return 0
 
 

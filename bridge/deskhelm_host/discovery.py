@@ -9,7 +9,7 @@ from time import monotonic
 from uuid import UUID
 
 from deskhelm_protocol import (
-    ApprovalOverflow, ApprovalSupport, CapabilityMatrix, EffectOutcome, InputSupport,
+    ApprovalOverflow, ApprovalSupport, CapabilityMatrix, EffectOutcome, FactKind, InputSupport,
     RuntimeIdentity, SessionKey,
 )
 
@@ -28,11 +28,14 @@ class Presence:
         user_input=InputSupport.NONE, resume=False, presence_only=True,
     )
 
-    def __init__(self, vendor: str) -> None:
+    def __init__(self, vendor: str, info: dict[str, str] | None = None) -> None:
+        self.info = info
         self.runtime = RuntimeIdentity("native-presence", "1", vendor, "unknown")
 
-    def state(self) -> SessionState:
-        return SessionState()
+    def state(self, on_capture: Callable[[], None] | None = None) -> SessionState:
+        if on_capture:
+            on_capture()
+        return SessionState(session_info=self.info)
 
     def perform(self, kind, payload) -> EffectOutcome:
         return EffectOutcome.UNSUPPORTED
@@ -48,6 +51,7 @@ class NativeSessions:
 
     def refresh(self) -> None:
         desired = set()
+        descriptions = {}
         for vendor, discover in self.sources.items():
             try:
                 rows = discover()
@@ -59,29 +63,38 @@ class NativeSessions:
                     desired.update(keys)
                 continue
             keys = set()
-            for native_id, project in rows:
-                if not project or project in (".", "..") or "/" in project or not project.isprintable():
+            for native_id, project, *details in rows:
+                if not isinstance(project, str) or not project or project in (".", "..") or "/" in project or not project.isprintable():
                     continue
                 if not isinstance(native_id, str):
                     continue
                 # A vendor UUID identifies a thread. A terminal key stays
                 # with the running TUI even when its user selects another thread.
-                terminal = native_id.startswith("terminal-")
+                prefix = next((p for p in ("terminal-", "background-") if native_id.startswith(p)), "")
                 try:
-                    session_id = str(UUID(native_id.removeprefix("terminal-")))
+                    session_id = str(UUID(native_id.removeprefix(prefix)))
                 except ValueError:
                     continue
-                prefix = "terminal-" if terminal else "native-"
-                keys.add(SessionKey(vendor, prefix + session_id, project.strip()[:256] or vendor))
+                key = SessionKey(vendor, (prefix or "native-") + session_id, project.strip()[:256] or vendor)
+                keys.add(key)
+                if details:
+                    descriptions[key] = details[0]
             self.last_seen[vendor] = (monotonic(), keys)
             desired.update(keys)
 
+        for key in self.leases.keys() & descriptions.keys():
+            link = self.leases[key]
+            info = descriptions[key]
+            if link.driver.info != info:
+                link.driver.info = info
+                link.emit(FactKind.SESSION_INFO, content=info)
         for key in self.leases.keys() - desired:
             self.leases.pop(key).close()
         for key in sorted(desired - self.leases.keys(), key=lambda k: (k.agent_id, k.session_id, k.project_id)):
             if len(self.leases) >= MAX_OBSERVED:
                 break
-            link = self.link_factory(self.socket_path, key, Presence(key.agent_id),
+            driver = Presence(key.agent_id, descriptions.get(key))
+            link = self.link_factory(self.socket_path, key, driver, capture_state=driver.state,
                                      client_id=f"discover-{key.agent_id}-{key.session_id}")
             self.leases[key] = link
             link.start()

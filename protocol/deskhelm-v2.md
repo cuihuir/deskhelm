@@ -75,7 +75,7 @@ it:
 | `prompt_attachment` | optional boolean, true when the host accepts an attachment reference on submit |
 
 `presence_only: true` opens an observed lease for a native session whose
-presence is known. The lease carries no open requests, facts, or effects and
+presence is known. The lease carries no open requests, effects or facts except `session_info` and
 can send `session_close`. Commands targeting it return `unsupported` when
 otherwise permitted for the client tier. A lease cannot change its mode after
 opening. An observed lease cannot replace a disconnected session.
@@ -89,6 +89,7 @@ interaction stream.
 
 | Kind | `meta` | `content` |
 |---|---|---|
+| `session_info` | — | `mode` (foreground/background), `title` (0–128 printable characters), `status` (busy/idle/waiting/unknown) |
 | `ready` | — | — |
 | `turn_started` | `turn_ref`, optional `command_id` | — |
 | `message` | `message_ref`, `role` (`user`, `assistant`, `system`), `phase` (`delta`, `complete`), optional `command_id` | `text`, optional `images` on completion |
@@ -100,6 +101,10 @@ interaction stream.
 | `catalog` | — | `catalog` object, at most 256 KiB |
 | `capabilities` | `capabilities` (a full matrix) | — |
 | `session_ended` | `reason` | — |
+
+`session_info` is an operator-only interaction, not a transcript item. Keep only the latest
+per lease outside the rolling window. HTTP projects it on the session row. It never
+changes identity, authority, activity, ordering, focus or turn state (ADR 0066).
 
 An `output` fact's text extends the tool's output; with `replace: true` it
 replaces it, for a vendor that reports the whole output each time. A `start`

@@ -13,10 +13,11 @@ from threading import Thread
 import time
 import unittest
 from unittest.mock import patch
-from uuid import uuid4
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 from deskhelm_claude_adapter.live_host import LiveClaude
-from deskhelm_claude_adapter import discovery, live_host, live_transport
+from deskhelm_claude_adapter import background, discovery, live_host, live_transport
 from deskhelm_claude_adapter.live_transport import LiveTransport, process_start_time
 from deskhelm_client.connection import BridgeClient
 from deskhelm_client.transcript import Transcript
@@ -129,6 +130,24 @@ class ClaudeLiveHostTests(unittest.TestCase):
                     and (session["last_outcome"] or {}).get("status") == "completed")
 
         self._until(idle_after_completion)
+
+    def test_background_selection_cannot_change_uuid_or_submit_without_fresh_proof(self):
+        self.host._background = UUID(self.session_id)
+        self.host._executable = "/fixture/claude"
+        info = {"mode": "background", "title": "合成标题", "status": "idle"}
+        with patch.object(live_host, "verified_background", return_value=info) as proof:
+            key = self._select(approvals=True, controls=["model", "interrupt", "steer", "questions"])
+            self.assertFalse(self.host.capabilities.steer)
+            self.assertFalse(self.host.capabilities.interrupt)
+            self.assertFalse(self.host.capabilities.prompt_attachment)
+            proof.return_value = None
+            outcome = self.host.perform_bound(key, EffectKind.SUBMIT, {"text": "do not send"})
+            self.assertEqual(outcome, EffectOutcome.UNDELIVERED)
+            self.assertNotIn("command", self._post("/poll", busy=False)[1])
+            self.selection += 1
+            self.session_id = str(uuid4())
+            self.assertEqual(self._post("/event", type="select", cwd=str(self.project))[0], 409)
+            self.assertIsNone(self.host.link.connected_session())
 
     def test_remote_submit_and_keyboard_observation_are_once_on_the_same_lease(self):
         key = self._select()
@@ -809,6 +828,29 @@ with socket.socket(socket.AF_UNIX) as sock:
         self._until(lambda: self.host.link.connected_session() == key)
         self.assertEqual(self._post("/poll"), (200, {}))
 
+    def test_restart_restores_completed_display_only_once_without_a_new_submit(self):
+        key = self._select()
+        self._event("user", text="original")
+        self._event("turn_start", turn_id="first")
+        self._event("turn_complete", turn_id="first", reason="answer", answer="done")
+        self._wait_for_completed_turn(key)
+        self._until(lambda: self._messages() == ["original", "done"])
+        original = self.client.console().instance_id
+        self.interactions.clear()
+        self.bridge.close()
+        replacement = BridgeServer(self.bridge.socket_path)
+        replacement.start()
+        self.addCleanup(replacement.close)
+        self._until(lambda: self.client.console().instance_id != original and len(self._messages()) >= 2)
+        self.assertEqual(self._messages(), ["original", "done"])
+        self.assertFalse(self.client.console().session(key)["last_outcome"])
+        self.assertNotIn("command", self._post("/poll", busy=False)[1])
+        self.host.link._drop()
+        self._until(lambda: self.host.link.connected_session() == key)
+        self._event("user", text="second")
+        self._until(lambda: "second" in self._messages())
+        self.assertEqual(self._messages(), ["original", "done", "second"])
+
     def test_bridge_restart_reopens_the_same_key_with_native_turn_and_pending_approval(self):
         key = self._select(approvals=True, controls=["model", "effort", "interrupt"])
         self._publish_catalog(key, 1, model="opus")
@@ -828,6 +870,46 @@ with socket.socket(socket.AF_UNIX) as sock:
         self.assertEqual(native.result(timeout=1), (200, {}))
         self._event("turn_complete", turn_id="tool-turn", reason="answer", answer="Continued")
         self._until(lambda: "Continued" in self._messages())
+
+
+class BackgroundRegistryTests(unittest.TestCase):
+    def test_registry_accepts_only_verified_registration_and_reuses_one_child(self):
+        directory = Path(self.enterContext(TemporaryDirectory(prefix="dcr-")))
+        args = SimpleNamespace(native_pid=-1, native_start_time=1, claude_executable="/fixture/claude")
+        registry = background.Registry(directory, args)
+        self.addCleanup(registry.close)
+        session = uuid4()
+        fields = {"session_id": str(session)}
+
+        def post(route, body):
+            connection = _UnixHTTP(registry.path)
+            try:
+                connection.request("POST", route, json.dumps(body), {
+                    "Content-Type": "application/json", "X-DeskHelm-Launch": "register",
+                })
+                response = connection.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                connection.close()
+
+        child = background.Child(SimpleNamespace(poll=lambda: None), directory / "child.sock", "fixture", session)
+        with patch.object(background, "process_start_time", return_value=123), \
+                patch.object(background, "verified_background", return_value=None) as proof, \
+                patch.object(registry, "spawn", return_value=child) as spawn:
+            self.assertEqual(post("/event", fields), (400, {}))
+            self.assertEqual(post("/register", {**fields, "pid": 1}), (400, {}))
+            self.assertEqual(post("/register", fields), (403, {}))
+            spawn.assert_not_called()
+            proof.return_value = {"mode": "background"}
+            first = post("/register", fields)
+            self.assertEqual(first, (200, {"socketPath": str(child.path), "token": "fixture"}))
+            self.assertEqual(post("/register", fields), first)
+            self.assertEqual(post("/register", {"session_id": str(uuid4())}), (409, {}))
+            spawn.assert_called_once_with(os.getpid(), 123, session)
+            self.assertTrue(registry.active(finish=True))
+            child.process.poll = lambda: 0
+            self.assertFalse(registry.active(finish=True))
+            self.assertEqual(post("/register", fields), (403, {}))
 
 
 class ClaudeLiveCleanupTests(unittest.TestCase):

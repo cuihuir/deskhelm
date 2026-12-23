@@ -29,6 +29,7 @@ final class ImageViewer extends Dialog {
         frame.setFitsSystemWindows(true);
         image = new ZoomImage(ui);
         image.setContentDescription(title);
+        image.setOnClickListener(v -> dismiss());
         frame.addView(image, new FrameLayout.LayoutParams(MATCH, MATCH));
         status = ui.label("正在加载原图…", 14, ui.secondary);
         frame.addView(status, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER));
@@ -54,6 +55,8 @@ final class ImageViewer extends Dialog {
         private final Matrix matrix = new Matrix();
         private final GestureDetector gestures;
         private final ScaleGestureDetector pinch;
+        private boolean multiTouch;
+        private boolean dismissOnUp;
         private float minimum;
         private float scale;
         private float left;
@@ -73,7 +76,10 @@ final class ImageViewer extends Dialog {
                 @Override public boolean onDown(MotionEvent event) { return true; }
 
                 @Override public boolean onScroll(MotionEvent start, MotionEvent event, float dx, float dy) {
-                    if (event.getPointerCount() == 1 && !pinch.isInProgress()) {
+                    if (multiTouch) return true;
+                    if (scale <= minimum) {
+                        dismissOnUp = true;
+                    } else {
                         left -= dx;
                         top -= dy;
                         apply();
@@ -91,17 +97,24 @@ final class ImageViewer extends Dialog {
                     return performClick();
                 }
             });
-            setOnClickListener(v -> {
-                if (scale > minimum) fit();
-                else zoom(2.5f, getWidth() / 2f, getHeight() / 2f);
-            });
+            gestures.setIsLongpressEnabled(false);
         }
 
         // 在 onSingleTapConfirmed 中调用 performClick，避免把双击算成两次单击。
         @android.annotation.SuppressLint("ClickableViewAccessibility")
         @Override public boolean onTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                multiTouch = false;
+                dismissOnUp = false;
+            } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                // 单指滑动可能是双指缩放的开头，等最后一指松开再决定是否关闭。
+                multiTouch = true;
+                dismissOnUp = false;
+            }
             pinch.onTouchEvent(event);
             gestures.onTouchEvent(event);
+            if (action == MotionEvent.ACTION_UP && dismissOnUp) performClick();
             return true;
         }
 

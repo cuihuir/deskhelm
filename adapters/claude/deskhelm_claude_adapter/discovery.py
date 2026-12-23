@@ -243,16 +243,60 @@ def _has_live_lease(native_id: UUID, pid: int) -> bool:
     return True
 
 
-def discover() -> list[tuple[str, str]] | None:
+def session_info(row: dict) -> dict[str, str]:
+    title = row.get("name")
+    if not isinstance(title, str) or not title.isprintable() or "/" in title or "\\" in title:
+        title = ""
+    status = row.get("status")
+    return {"mode": "background" if row.get("kind") == "background" else "foreground",
+            "title": title[:MAX_LABEL_CHARS].strip(),
+            "status": status if status in ("busy", "idle", "waiting") else "unknown"}
+
+def verified_background(executable: str, pid: int, started: int, native_id: UUID, project: Path) -> dict | None:
+    inventory = _inventory(executable, timeout=1.5)
+    if inventory is None:
+        return None
+    binary, rows = inventory
+    matches = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("sessionId"), str):
+            return None
+        try:
+            parsed = UUID(row["sessionId"])
+        except ValueError:
+            return None
+        if row.get("pid") == pid or parsed == native_id:
+            matches.append(row)
+    if len(matches) != 1:
+        return None
+    row = matches[0]
+    cwd = row.get("cwd")
+    if (row.get("state") in ("stopped", "failed") or row.get("kind") != "background" or row.get("sessionId") != str(native_id)
+            or type(row.get("pid")) is not int or row["pid"] != pid or not isinstance(cwd, str)
+            or not cwd.startswith("/") or row.get("status") not in ("busy", "idle", "waiting")):
+        return None
+    try:
+        proc = Path("/proc") / str(pid)
+        if (Path(cwd).resolve() == project and (proc / "cwd").samefile(project)
+                and (proc / "exe").samefile(binary) and _is_native_terminal(pid, binary)
+                and process_start_time(pid, foreground=True) == started):
+            return session_info(row)
+    except (ValueError, OSError, RuntimeError):
+        pass
+    return None
+
+def discover() -> list[tuple[str, str, dict[str, str]]] | None:
     """Return confirmed native UUIDs and project labels, or None if unavailable."""
     inventory = _inventory()
     if inventory is None:
         return None
     executable, rows = inventory
 
-    sessions: dict[str, str] = {}
+    sessions = {}
     for row in rows:
-        if not isinstance(row, dict) or row.get("kind") != "interactive":
+        if not isinstance(row, dict) or row.get("kind") not in ("interactive", "background"):
+            continue
+        if row.get("kind") == "background" and row.get("state") in ("stopped", "failed"):
             continue
         session, pid, cwd = row.get("sessionId"), row.get("pid"), row.get("cwd")
         if not isinstance(session, str) or type(pid) is not int or pid <= 0:
@@ -268,5 +312,9 @@ def discover() -> list[tuple[str, str]] | None:
         if _is_native_terminal(pid, executable) and not _has_live_lease(UUID(native_id), pid):
             name = PurePosixPath(cwd).name
             label = "".join(character for character in name if character.isprintable()).strip()
-            sessions[native_id] = label[:MAX_LABEL_CHARS].rstrip() or "Claude"
-    return list(sessions.items())
+            project = label[:MAX_LABEL_CHARS].rstrip() or "Claude"
+            if row["kind"] == "background":
+                sessions[native_id] = ("background-" + native_id, project, session_info(row))
+            else:
+                sessions[native_id] = (native_id, project, session_info(row))
+    return list(sessions.values())

@@ -33,6 +33,7 @@ class SessionState:
     attention: bool = False
     open_requests: tuple[OpenRequest, ...] = ()
     catalog: dict[str, Any] | None = None
+    session_info: dict[str, str] | None = None
 
 
 class DriverSession(Protocol):

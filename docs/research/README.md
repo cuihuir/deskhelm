@@ -13,6 +13,9 @@
 
 ## Software Research
 
+- [`2026-12-23-claude-background-sessions.md`](2026-12-23-claude-background-sessions.md) —
+  Claude Code 后台会话的多终端附接、Mod 事件、历史读取及守护进程环境差异。
+
 - [`2026-11-25-mobile-operator-relay.md`](2026-11-25-mobile-operator-relay.md) —
   手机以 operator 表面接入本机 DeskHelm；VPS 只做端到端加密字节拼接，不复用
   现有 frps，也不改 sing-box。尚未立 ADR。

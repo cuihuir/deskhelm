@@ -8,7 +8,28 @@ const effortLevels = ["low", "medium", "high", "xhigh", "max"];
 const maxModels = 40;
 const staleScope = {};
 
+const registry = "";
 let connection;
+
+async function connect($, id) {
+  if (registry) {
+    const reply = await $.http.fetch("http://localhost/register", {
+      method: "POST", socketPath: registry,
+      headers: { "Content-Type": "application/json", "X-DeskHelm-Launch": "register" },
+      body: JSON.stringify({ session_id: id }),
+    });
+    if (!reply.ok) return null;
+    const target = JSON.parse(reply.text);
+    if (!target.foreground) {
+      return target.socketPath?.startsWith("/") && target.token ? target : null;
+    }
+  }
+  const [socketPath, token] = await Promise.all([
+    $.env.get("DESKHELM_CLAUDE_LIVE_SOCKET"),
+    $.env.get("DESKHELM_CLAUDE_LIVE_TOKEN"),
+  ]);
+  return socketPath?.startsWith("/") && token ? { socketPath, token } : null;
+}
 let timer;
 let current;
 let sequence = 0;
@@ -170,6 +191,8 @@ async function poll($) {
   polling = true;
   try {
     const id = await $.session.id();
+    if (!connection) connection = await connect($, id);
+    if (!connection) return retryLater();
     if (current && current.id !== id) retire($, current);
     if (id === retiredId) return;
     if (!current?.ready && !pickingSession) await select($, id);
@@ -212,12 +235,7 @@ async function poll($) {
 
 async function initialize($) {
   try {
-    const [socketPath, token] = await Promise.all([
-      $.env.get("DESKHELM_CLAUDE_LIVE_SOCKET"),
-      $.env.get("DESKHELM_CLAUDE_LIVE_TOKEN"),
-    ]);
-    if (!socketPath?.startsWith("/") || !token || timer) return;
-    connection = { socketPath, token };
+    if (timer) return;
     timer = $.clock.every(300, () => { void poll($); });
     void poll($);
   } catch {

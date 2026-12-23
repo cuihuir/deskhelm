@@ -156,6 +156,36 @@ class WebSurfaceTests(unittest.TestCase):
              "expires_at": int(time.time() * 1000) + 60_000, "answerable": True},
         )
 
+    def test_background_presence_updates_in_place_without_chat_or_resume(self):
+        from deskhelm_host.discovery import NativeSessions
+
+        native = "background-809c3218-cd47-4065-8d68-005ebfd1e50e"
+        info = {"mode": "background", "title": "第一项", "status": "busy"}
+        sessions = NativeSessions(self.path, {"claude": lambda: [(native, "project", info.copy())]})
+        web = self._web()
+        sessions.refresh()
+        link, = sessions.leases.values()
+        self.addCleanup(link.close)
+
+        def row(surface):
+            return next((s for s in self._get(surface, "/api/snapshot")[1]["sessions"]
+                         if s["session_id"] == native), {})
+
+        _wait(lambda: row(web).get("session_info") == info)
+        before = row(web)
+        self.assertIn("后台", before["label"])
+        self.assertNotIn("terminal_handoff", before)
+        info.update(title="第二项", status="waiting")
+        sessions.refresh()
+        _wait(lambda: row(web).get("session_info") == info)
+        self.assertEqual(row(web)["updated_at"], before["updated_at"])
+        self.assertIn("等待输入", row(web)["label"])
+        late = self._web()
+        _wait(lambda: row(late).get("session_info") == info)
+        self.assertNotIn(before["key"], late.snapshot()["transcripts"])
+        link.close()
+        _wait(lambda: not row(web))
+
     def test_requests_need_the_token_and_a_loopback_host(self) -> None:
         web = self._web()
         missing, headers, _ = self._raw(web, "GET", "/api/snapshot")

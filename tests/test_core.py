@@ -239,6 +239,34 @@ class HandshakeAndSessionTests(unittest.TestCase):
 
 
 class ObservedSessionTests(unittest.TestCase):
+    def test_session_info_is_private_deduplicated_and_replays_only_the_latest(self):
+        h = _Harness()
+        for tier in ("voice", "device", "observer"):
+            h.client(tier, tier)
+        h.client("web", streams=("console", "interaction"))
+        h.host("presence", capabilities={**CAPS, "presence_only": True})
+        h.take("web")
+        info = {"mode": "background", "title": "私有标题", "status": "busy"}
+        for title in ("旧标题", info["title"], info["title"]):
+            h.fact("presence", "session_info", content={**info, "title": title})
+        self.assertEqual([f["type"] for f in h.take("web")], ["interaction", "interaction"])
+        for tier in ("voice", "device", "observer"):
+            self.assertNotIn("标题", str(h.take(tier)))
+        h.client("phone", streams=("interaction",))
+        self.assertEqual([f["event"]["payload"] for f in h.take("phone", "interaction")], [info])
+        h.drop("presence")
+        h.client("late", streams=("interaction",))
+        self.assertFalse(h.take("late", "interaction"))
+
+    def test_session_info_rejects_invalid_descriptions(self):
+        info = {"mode": "background", "title": "私有标题", "status": "idle"}
+        for change in ({"title": "x" * 129}, {"title": "a\nb"}, {"mode": []},
+                       {"status": "ready"}, {"cwd": "/project"}, {}):
+            h = _Harness()
+            h.host("presence", capabilities={**CAPS, "presence_only": True})
+            h.fact("presence", "session_info", {} if change else {"title": "private"}, {**info, **change})
+            self.assertEqual(h.closed["presence"], "protocol_violation")
+
     def test_observed_presence_reaches_console_and_disappears_on_disconnect(self) -> None:
         harness = _Harness()
         harness.client("web", streams=("console", "interaction"))

@@ -7,6 +7,7 @@ import { copyText, h, icon } from "../dom.js";
 import { activityText, activityTone, presenceOnly, relativeTime } from "../text.js";
 
 function discoveredHint(session) {
+  if (session.session_info && session.session_info.mode === "background") return "仅发现后台会话，未接入消息和控制。请在电脑的 Claude Agent View 中继续。";
   switch (session.agent_id) {
     case "codex": return "先在电脑上运行 deskhelm，再启动 Codex。";
     case "claude": return "先在电脑上运行 deskhelm，再启动 Claude。";

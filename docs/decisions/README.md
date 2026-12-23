@@ -216,3 +216,5 @@ their own terms.
 
 [0065 · Session image previews](0065-session-images.md)
 keeps bounded image snapshots outside the Bridge and authorizes each preview against its session.
+
+[0066 · Claude 后台会话和操作端标题](0066-claude-background-sessions.md)

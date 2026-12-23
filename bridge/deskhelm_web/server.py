@@ -97,6 +97,7 @@ class WebSurface(WebHttp):
         self._notice = ""
         self._transcripts: dict[SessionKey, Transcript] = {}
         self._previews: dict[SessionKey, str] = {}
+        self._info: dict[SessionKey, dict[str, str]] = {}
         self._updated: dict[SessionKey, int] = {}
         self.client = BridgeClient(
             socket_path,
@@ -129,6 +130,7 @@ class WebSurface(WebHttp):
                 # A new Bridge holds none of the old activity.
                 self._epoch = uuid.uuid4().hex
                 self._transcripts, self._previews, self._updated = {}, {}, {}
+                self._info.clear()
                 self._notice = "bridge_restarted"
             for key, view in change.state.sessions.items():
                 # A session's time is when it opened or last did something in its
@@ -138,6 +140,7 @@ class WebSurface(WebHttp):
                 del self._updated[key]
                 self._transcripts.pop(key, None)
                 self._previews.pop(key, None)
+                self._info.pop(key, None)
             settled = []
             for key, view in change.state.sessions.items():
                 before = change.previous.sessions.get(key)
@@ -158,6 +161,11 @@ class WebSurface(WebHttp):
             return
         view = self.client.console().sessions.get(key)
         with self._lock:
+            if event.get("kind") == "session_info":
+                if view is not None and self._info.get(key) != event["payload"]:
+                    self._info[key] = event["payload"]
+                    self._emit_locked("sessions", self._sessions_locked())
+                return
             transcript = self._transcripts.get(key)
             if transcript is None:
                 if len(self._transcripts) >= MAX_TRANSCRIPTS:
@@ -212,7 +220,8 @@ class WebSurface(WebHttp):
             "notice": self._notice,
             "focus": None if state.focus is None else _joined(state.focus),
             "sessions": [
-                _session_view(key, view, self._updated.get(key, 0), self._previews.get(key, ""), now)
+                _session_view(key, view, self._updated.get(key, 0), self._previews.get(key, ""), now,
+                              self._info.get(key))
                 for key, view in state.sessions.items()
             ],
         }
@@ -484,7 +493,8 @@ def _actions(view: dict[str, Any], capabilities: dict[str, Any]) -> dict[str, di
     }
 
 
-def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, preview: str, now: int) -> dict[str, Any]:
+def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, preview: str, now: int,
+                  info: dict[str, str] | None = None) -> dict[str, Any]:
     runtime = view.get("runtime") if isinstance(view.get("runtime"), dict) else {}
     capabilities = view.get("capabilities") if isinstance(view.get("capabilities"), dict) else {}
     outcome = view.get("last_outcome") if isinstance(view.get("last_outcome"), dict) else None
@@ -513,6 +523,16 @@ def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, previe
         "queued": int(view.get("queued") or 0),
         "preview": preview,
     }
+    if info:
+        payload["session_info"] = info
+        mode = "后台" if info["mode"] == "background" else "前台"
+        payload["label"] += " · " + mode
+        if info["title"]:
+            payload["label"] += " · " + info["title"]
+        if capabilities.get("presence_only"):
+            state = {"busy": "运行中", "idle": "空闲", "waiting": "等待输入"}.get(info["status"])
+            if state:
+                payload["label"] += " · " + state
     if key.agent_id == "claude" and capabilities.get("presence_only") is True and view.get("lifecycle") == "active":
         native_id = _CLAUDE_NATIVE_ID.fullmatch(key.session_id)
         if native_id:

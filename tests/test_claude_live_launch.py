@@ -223,12 +223,15 @@ class ClaudeLiveLaunchTests(unittest.TestCase):
 
             def check_vendor(executable, passed, env):
                 self.assertEqual(executable, "/bin/claude")
-                self.assertEqual(passed, argv)
                 path = Path(env["DESKHELM_CLAUDE_LIVE_SOCKET"])
                 self.assertTrue(path.is_socket())
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
-                self.assertEqual(env["CLAUDE_CODE_PLUGIN_DIRS"], f"/user/first:/user/second:{path.parent}/mod")
+                self.assertEqual(env["CLAUDE_CODE_PLUGIN_DIRS"], "/user/first:/user/second")
+                self.assertEqual(passed, [argv[0], "--plugin-dir", str(path.parent / "mod"), *argv[1:]])
+                source = (path.parent / "mod/hooks/register.js").read_text()
+                self.assertIn(str(path.parent / "r.sock"), source)
+                self.assertNotIn(env["DESKHELM_CLAUDE_LIVE_TOKEN"], source)
                 self.assertTrue((path.parent / "mod" / ".claude-plugin" / "plugin.json").is_file())
                 self.assertTrue((path.parent / "mod" / "hooks" / "register.js").is_file())
                 self.assertEqual(spawn.call_args.kwargs["env"], {
@@ -322,15 +325,16 @@ class ClaudeLiveDiscoveryTests(unittest.TestCase):
         pid = os.getpid()
         started = live_launch.process_start_time(pid)
         rows = [{"kind": "interactive", "pid": pid, "sessionId": str(native), "cwd": "/tmp/same-dir"}]
+        observed = [(str(native), "same-dir", {"mode": "foreground", "title": "", "status": "unknown"})]
         with (
             patch.object(discovery, "_inventory", return_value=("/bin/claude", rows)),
             patch.object(discovery, "_is_native_terminal", return_value=True),
         ):
-            self.assertEqual(discovery.discover(), [(str(native), "same-dir")])
+            self.assertEqual(discovery.discover(), observed)
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as marker:
                 marker.bind(live_marker_address(native, pid, started + 1))
-                self.assertEqual(discovery.discover(), [(str(native), "same-dir")])
+                self.assertEqual(discovery.discover(), observed)
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as marker:
                 marker.bind(live_marker_address(native, pid, started))
                 self.assertEqual(discovery.discover(), [])
-            self.assertEqual(discovery.discover(), [(str(native), "same-dir")])
+            self.assertEqual(discovery.discover(), observed)

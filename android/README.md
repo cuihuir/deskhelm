@@ -162,8 +162,10 @@ limited to 4 MiB, 8192 pixels per side and 16,777,216 source pixels.
 
 Session images are separate from external links. The app requests thumbnails
 only when the image is visible, using the selected computer's authenticated
-connection. Tap a thumbnail or **查看原图** for a full-screen view. Pinch or
-double-tap to zoom, drag to pan, then press Back or **关闭**. Originals are
+connection. Tap a thumbnail or **查看原图** for a full-screen view. Tap once
+anywhere on the image to return to the conversation. Pinch or double-tap to
+zoom; double-tap again to fit. Dragging pans a zoomed image or closes a fitted
+image on release. Back and **关闭** also close the viewer. Originals are
 limited to 8 MiB and decoded at screen scale; GIF previews are still images.
 A thumbnail can expire when the conversation window or image store rolls
 over. Switching computers or leaving the app clears the preview. An external

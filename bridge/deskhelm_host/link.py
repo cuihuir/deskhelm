@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from concurrent.futures import CancelledError, Future
+import json
 from pathlib import Path
 import random
 import select
@@ -47,6 +48,7 @@ class BridgeLink:
         *,
         client_id: str,
         project_root: Path | None = None,
+        restore_display: bool = False,
         ensure_bridge: Callable[[Path], object] | None = None,
         perform_bound: Callable[
             [SessionKey, EffectKind, dict[str, Any]], EffectOutcome | Future[EffectOutcome]
@@ -62,6 +64,10 @@ class BridgeLink:
         self.driver = driver
         self.client_id = client_id
         self._project_root = project_root
+        self._restore_display = restore_display
+        self._display: deque[tuple[int, FactKind, dict, dict]] = deque()
+        self._display_bytes = 0
+        self._display_instance: str | None = None
         self.ensure_bridge = ensure_bridge
         self._perform_bound = perform_bound
         self._lease_lost = lease_lost
@@ -101,6 +107,10 @@ class BridgeLink:
             if session == self.session and not self._paused:
                 return
             self._paused = False
+            if session != self.session:
+                self._display.clear()
+                self._display_bytes = 0
+                self._display_instance = None
             self.session = session
             self._opening_facts = None
             self.opened.clear()
@@ -249,6 +259,13 @@ class BridgeLink:
             if self._opening_overflow:
                 # Snapshot again rather than replay an incomplete fact stream.
                 raise OSError("too many facts arrived while the session opened")
+            if state.session_info is not None:
+                self._send_fact_locked(FactKind.SESSION_INFO, {}, state.session_info)
+            instance = hello.get("instance_id")
+            if self._restore_display and instance and instance != self._display_instance:
+                self._display_instance = instance
+                for _, kind, meta, content in self._display:
+                    self._send_fact_locked(kind, meta, content, restoring=True)
             if state.catalog is not None:
                 self._send_fact_locked(FactKind.CATALOG, {}, {"catalog": state.catalog})
             if state.ready:
@@ -339,8 +356,16 @@ class BridgeLink:
                 _shutdown(sock)
 
     def _send_fact_locked(
-        self, kind: FactKind, meta: dict[str, Any], content: dict[str, Any]
+        self, kind: FactKind, meta: dict[str, Any], content: dict[str, Any], *, restoring: bool = False,
     ) -> None:
+        # 只保留已完成的展示内容。原 Bridge 自己负责同实例重连的回放。
+        if (self._restore_display and not restoring and kind in (FactKind.MESSAGE, FactKind.TOOL)
+                and meta.get("phase") == "complete"):
+            size = len(json.dumps([meta, content], ensure_ascii=False).encode())
+            self._display.append((size, kind, meta, content))
+            self._display_bytes += size
+            while len(self._display) > 100 or self._display_bytes > 192 * 1024:
+                self._display_bytes -= self._display.popleft()[0]
         sock = self._sock
         if sock is None:
             return

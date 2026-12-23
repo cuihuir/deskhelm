@@ -1476,6 +1476,8 @@ public final class MainActivity extends Activity {
     }
 
     private static String discoveredHint(JSONObject session) {
+        if (session != null && "background".equals(string(session.optJSONObject("session_info"), "mode")))
+            return "仅发现后台会话，未接入消息和控制。请在电脑的 Claude Agent View 中继续。";
         return switch (string(session, "agent_id")) {
             case "codex" -> "先在电脑上运行 deskhelm，再启动 Codex。";
             case "claude" -> "先在电脑上运行 deskhelm，再启动 Claude。";

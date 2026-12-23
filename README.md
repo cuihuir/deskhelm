@@ -97,6 +97,12 @@ While local services are running you can start `codex` or `claude` in any integr
 
 ### Continue a Claude Code session
 
+With 0.11.0, start a new managed terminal before using `/fork` or `/bg`.
+A verified background session appears separately and supports text even after
+its original terminal exits. Use Claude’s Agent View for permissions and other
+controls. Existing unbound sessions are discovery-only. DeskHelm does not
+import earlier vendor history.
+
 You can also start Claude Code directly from an ordinary Linux terminal.
 
 ```sh

@@ -370,6 +370,10 @@ Hardware transport decisions remain open.
 
 ### Claude and Grok
 
+- `session_info` 仅供 operator 展示，独立保留最新描述。原生清单、标题、状态不授予控制权。
+  Claude 后台独立核对内核进程身份、工作区和唯一活跃 UUID，不能复用前台的凭据或租约
+  （ADR 0066）。
+
 - Bare `deskhelm agent claude` in a foreground Linux terminal starts or
   reuses the Bridge and opens the native TUI there. Noninteractive Claude,
   explicit UUID handoffs and operator-launched stream-json hosts use the
