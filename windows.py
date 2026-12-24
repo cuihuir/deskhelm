@@ -105,7 +105,7 @@ def main():
                 while not driver.state().ready or web.client.console().sessions.get(key, {}).get("activity") in (None, "starting"):
                     if not args.demo and driver.setup_error:
                         if "active writer" in driver.setup_error:
-                            raise RuntimeError("原会话仍被 Codex 占用。可点击「创建分支继续」，或等原客户端释放会话后重试。")
+                            raise RuntimeError("原会话仍被占用。请彻底退出 Codex 桌面应用后重试，或选择「创建分支继续」。")
                         raise RuntimeError(f"Codex 接入失败：{driver.setup_error[:300]}")
                     if time.monotonic() > deadline:
                         raise RuntimeError("会话未就绪，请检查 Codex 状态和工作目录。")

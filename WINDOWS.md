@@ -11,7 +11,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements-windows.txt
 
 Double-click DeskHelm.cmd to reopen the local Web client. Right-click the tray icon for Android pairing, device revocation, existing sessions, optional login startup and exit. The tray UI is in Simplified Chinese.
 
-- **接入原会话** resumes a saved thread. If another Codex process still owns the thread, release it there or choose **创建分支继续** to fork the saved context. The fork has its own history but shares the project directory.
+- **接入原会话** resumes a saved thread. Fully quit the Codex desktop app before importing the original thread. Closing a conversation window may leave the app running. While DeskHelm owns the thread, Codex reports that another app has it open and disables input for that thread. To hand it back, wait for work to finish, exit DeskHelm from the tray and reopen Codex. To keep typing in the desktop app, choose **创建分支继续** to fork the saved context. The fork has its own history but shares the project directory.
 - **Android 配对与设备** issues a single-use QR code for the Android app. Use a trusted network. Paired devices can control all sessions exposed by this instance. The selected IP is remembered. The optional elevated firewall action allows the Python executable on TCP 8767 from the interface subnet on all network profiles.
 - **关闭局域网连接** stops LAN access without deleting device authorizations. **登录时自动启动** toggles per-user login startup. **退出 DeskHelm** stops this instance.
 
@@ -48,10 +48,10 @@ The preview requests a read-only sandbox and on-request approval. Native termina
 
 右键托盘「接入已有 Codex 会话」，在最近 50 条记录中选择一个本地项目。列表和接入任务在后台运行。已接入本实例或工作目录不存在的记录会被过滤。
 
-- **接入原会话** 使用原 ID 和原目录。Codex 桌面端即使已完成回答，仍可能持有会话写入权限。如果提示占用，请先让原客户端释放会话，再点此按钮。不会自动抢占、重试或创建副本。
+- **接入原会话前，请彻底退出 Codex 桌面应用。** 只关闭对话窗口可能仍会占用会话。DeskHelm 接管后，即使重新打开 Codex，该会话也会显示“被另一个应用打开”，无法在 Codex 中输入。此时可从 DeskHelm 网页或手机继续操作。
 - **创建分支继续** 适合桌面端仍在使用的会话。确认后 Codex 从已保存的历史创建独立会话，手机和网页可在分支中继续。原会话和分支之后的消息互不实时同步。分支共用原项目目录，先等原窗口完成文件修改。
 
-两种方式都会在网页和 App 显示最近 8 轮可用的用户和助手文本，不重放工具和审批。已配对设备可看到新接入的会话。原生 Codex 要继续操作同一 ID 时，先在托盘退出 DeskHelm，再在原目录用 codex resume。
+两种方式都会在网页和 App 显示最近 8 轮可用的用户和助手文本，不重放工具和审批。已配对设备可看到新接入的会话。要恢复 Codex 桌面端输入，请等当前任务结束，右键托盘选择「退出 DeskHelm」，再重新打开 Codex 和原会话。仅关闭网页不会释放会话。
 
 启动和恢复均请求只读沙箱和按需审批。此版未启用文件上传、图片预览、原生终端发现、Claude、语音或外网中继。
 

@@ -144,6 +144,11 @@ class Tray:
 
     def sessions(self):
         frame = self.window("接入已有 Codex 会话")
+        notice = (
+            "接入原会话前，请彻底退出 Codex 桌面应用。只关闭对话窗口可能仍会占用会话。\n"
+            "接管期间，Codex 会提示“被另一个应用打开”，无法在该会话中输入。"
+        )
+        ttk.Label(frame, text=notice, foreground="#854400", justify="left").pack(anchor="w", pady=(10, 0))
         info = ttk.Label(frame, text="正在读取本机最近的会话…")
         info.pack(anchor="w", pady=10)
         listing = ttk.Treeview(frame, columns=("title", "cwd"), show="headings", height=14, selectmode="browse")
@@ -180,7 +185,7 @@ class Tray:
                 if identity not in self.hosts:
                     rows[identity] = title, cwd
                     listing.insert("", "end", iid=identity, values=(title, str(cwd)))
-            info.config(text=f"可选 {len(rows)} 个会话。桌面端仍在使用时，请创建独立分支。")
+            info.config(text=f"可选 {len(rows)} 个会话。如需保留 Codex 桌面端的输入功能，请选「创建分支继续」。")
 
         def opened(key):
             self.close_panel()
@@ -192,7 +197,7 @@ class Tray:
             identity = listing.selection()[0]
             title, cwd = rows[identity]
             detail = ("从已保存的上下文创建新会话，后续消息与原会话独立。" if fork else
-                      "请先让原客户端释放此会话，否则 Codex 会拒绝接入。")
+                      notice + "\n要回到 Codex 输入，请先从托盘退出 DeskHelm，再重新打开 Codex。")
             if not messagebox.askokcancel("接入 Codex", f"{title}\n{cwd}\n\n{detail}\n已配对手机也将能查看并操作该会话。", parent=self.panel):
                 return
             info.config(text="正在创建分支…" if fork else "正在接入原会话…", foreground="#2457ab")
