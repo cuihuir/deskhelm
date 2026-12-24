@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
-import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -14,6 +13,9 @@ import stat
 import tempfile
 import time
 import unicodedata
+
+if os.name != "nt":
+    import fcntl
 
 from deskhelm_protocol.model import SessionKey, attachment_scope
 from deskhelm_protocol.paths import runtime_directory
@@ -40,6 +42,8 @@ class Attachment:
 
 
 def _private_directory(path: Path) -> None:
+    if os.name == "nt":
+        raise OSError("private storage requires POSIX permissions")
     path.mkdir(mode=0o700, exist_ok=True)
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -81,6 +85,8 @@ def _validate(value: object) -> tuple[str, bytes]:
 
 
 def stage_attachment(value: object, issuer: str, target: SessionKey, command_id: str) -> str:
+    if os.name == "nt":
+        raise AttachmentError(400, "attachment_unavailable")
     name, content = _validate(value)
     digest = hashlib.sha256(name.encode() + b"\x00")
     digest.update(content)

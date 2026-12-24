@@ -64,6 +64,8 @@ from .tui_proxy import (
 _INITIALIZE = "initialize"
 _LOADED_LIST = "loaded_list"
 _LOADED_READ = "loaded_read"
+_FORK = "fork"
+_START = "start"
 _RESUME = "resume"
 _TURN_START = "turn_start"
 _TURN_STEER = "turn_steer"
@@ -211,6 +213,11 @@ class CodexAppServerAdapter:
     require_tui_selection: bool = False
     native_tui_factory: Callable[[NativeTuiCallbacks], TuiApprovalProxy] | None = None
     native_cwd: Path | None = None
+    start_cwd: Path | None = None
+    fork_from: str = ""
+    setup_error: str = field(default="", init=False)
+    _setup_complete: bool = field(default=False, init=False)
+    on_history: Callable[[str, MessagePayload], None] | None = None
     source: str = field(default="codex-app-server", init=False)
     _publish: Callable[[InteractionEvent], None] | None = field(
         default=None,
@@ -1017,8 +1024,10 @@ class CodexAppServerAdapter:
                 self._connected_transport(transport)
                 delay = self.reconnect_initial_seconds
                 self._connection_loop(transport)
-            except Exception:
-                pass
+            except Exception as error:
+                if self.start_cwd is not None and not self._setup_complete:
+                    self.setup_error = str(error) or type(error).__name__
+                    return
             finally:
                 transport.close()
                 with self._lock:
@@ -1143,7 +1152,7 @@ class CodexAppServerAdapter:
                 not self._initialized
                 or now < self._next_discovery_at
                 or any(
-                    request.kind in {_LOADED_LIST, _LOADED_READ, _RESUME}
+                    request.kind in {_LOADED_LIST, _LOADED_READ, _FORK, _START, _RESUME}
                     for request in self._pending_client_requests.values()
                 )
             ):
@@ -1159,19 +1168,31 @@ class CodexAppServerAdapter:
                 self._resume_thread_id or self._attached_thread_id
             )
             if resume_thread_id:
-                self._queue_request_locked(
-                    "thread/resume",
-                    {
-                        "threadId": resume_thread_id,
-                        "excludeTurns": True,
-                        "initialTurnsPage": {
-                            "limit": 1,
-                            "sortDirection": "desc",
-                            "itemsView": "summary",
-                        },
+                params = {
+                    "threadId": resume_thread_id,
+                    "excludeTurns": True,
+                    "initialTurnsPage": {
+                        "limit": 8 if self.on_history else 1,
+                        "sortDirection": "desc",
+                        "itemsView": "summary",
                     },
-                    _RESUME,
-                    thread_id=resume_thread_id,
+                }
+                if self.start_cwd is not None:
+                    params.update(cwd=str(self.start_cwd), sandbox="read-only", approvalPolicy="on-request")
+                self._queue_request_locked("thread/resume", params, _RESUME, thread_id=resume_thread_id)
+            elif self.fork_from:
+                self._queue_request_locked(
+                    "thread/fork",
+                    {"threadId": self.fork_from, "cwd": str(self.start_cwd), "sandbox": "read-only",
+                     "approvalPolicy": "on-request", "excludeTurns": True, "attachToSource": False,
+                     "deferGoalContinuation": True},
+                    _FORK,
+                )
+            elif self.start_cwd is not None:
+                self._queue_request_locked(
+                    "thread/start",
+                    {"cwd": str(self.start_cwd), "sandbox": "read-only", "approvalPolicy": "on-request"},
+                    _START,
                 )
             else:
                 if self.require_tui_selection:
@@ -1276,8 +1297,12 @@ class CodexAppServerAdapter:
             if request.kind in {
                 _INITIALIZE,
                 _LOADED_LIST,
+                _FORK,
+                _START,
                 _RESUME,
             }:
+                if self.start_cwd is not None:
+                    raise RuntimeError(message["error"].get("message") or "Codex setup failed")
                 raise RuntimeError("Codex app-server setup request failed")
             if (
                 request.kind == _TURN_STEER
@@ -1322,7 +1347,14 @@ class CodexAppServerAdapter:
         if request.kind == _LOADED_READ:
             self._handle_loaded_thread_read_result(request, result)
             return
-        if request.kind == _RESUME:
+        if request.kind == _FORK:
+            # Subscribe to the new thread via the normal paginated resume path.
+            thread = _mapping(result.get("thread"), "thread")
+            self._resume_thread_id = _bounded_string(thread.get("id"), "thread.id")
+            self.fork_from = ""
+            self._next_discovery_at = time.monotonic()
+            return
+        if request.kind in {_START, _RESUME}:
             self._handle_resume_result(request, result)
             return
         if request.kind == _TURN_START:
@@ -1477,8 +1509,18 @@ class CodexAppServerAdapter:
     ) -> None:
         thread = _mapping(result.get("thread"), "thread")
         thread_id = _bounded_string(thread.get("id"), "thread.id")
-        if thread_id != request.thread_id:
+        if request.kind == _RESUME and thread_id != request.thread_id:
             raise RuntimeError("Codex resumed an unexpected thread")
+        if self.on_history is not None:
+            page = result.get("initialTurnsPage") or {}
+            for turn in reversed(page.get("data", [])):
+                for item in turn["items"]:
+                    if item["type"] not in {"userMessage", "agentMessage"}:
+                        continue
+                    for _, ref, payload in _thread_item_drafts("item/completed", item):
+                        if isinstance(payload, MessagePayload):
+                            self.on_history(ref, payload)
+            self.on_history = None
         active_turn_id = _active_turn_from_resume(result, thread)
         status = thread.get("status")
         with self._lock:
@@ -1490,6 +1532,7 @@ class CodexAppServerAdapter:
                 self._active_correlation_id = active_turn_id
             self._ambiguity_reported = False
             self._confirm_subscription_locked(thread_id)
+            self._setup_complete = True
         if status is not None:
             self._handle_thread_status(thread_id, status)
 
@@ -2086,7 +2129,7 @@ class CodexAppServerAdapter:
             )
             for request_id in expired:
                 request = self._pending_client_requests.pop(request_id)
-                if request.kind in {_INITIALIZE, _LOADED_LIST, _RESUME}:
+                if request.kind in {_INITIALIZE, _LOADED_LIST, _FORK, _START, _RESUME}:
                     internal_timeout = True
                 elif request.kind == _LOADED_READ:
                     failed_loaded_reads.append(request)
@@ -2510,6 +2553,7 @@ def detect_codex_version(
     try:
         result = subprocess.run(
             [executable, "--version"],
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

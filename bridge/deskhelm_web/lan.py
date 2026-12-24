@@ -13,6 +13,9 @@ import ssl
 from threading import BoundedSemaphore, Event, Lock
 from typing import Any
 
+from deskhelm_protocol.local import LocalEndpoint
+from deskhelm_protocol.paths import runtime_directory
+
 from .http import normalize_web_port
 from .lan_credentials import LanCredentials, PAIR_CODE_LIFETIME_SECONDS as PAIR_CODE_LIFETIME_SECONDS
 from .server import WebSurface
@@ -60,6 +63,8 @@ def normalize_public_port(port: int) -> int:
 
 
 def _state_home() -> Path:
+    if os.name == "nt":
+        return runtime_directory() / "lan"
     directory = Path(os.environ.get("XDG_STATE_HOME") or ".")
     if not directory.is_absolute():
         directory = Path.home() / ".local" / "state"
@@ -137,12 +142,13 @@ class LanSurface(WebSurface):
     """Serve the operator projection over pinned, device-authenticated HTTPS."""
 
     def __init__(
-        self, socket_path: Path, *, host: str, port: int,
+        self, socket_path: Path | LocalEndpoint, *, host: str, port: int,
         state_dir: Path | None = None, public: bool = False, launch_projects: Iterable[str] = (),
         launch_roots: Iterable[str] = (),
     ) -> None:
         endpoint: tuple[str, int] | None = None
-        profile_key = os.fsencode(socket_path.resolve()) + b"\0"
+        # Windows has one in-process Bridge per user. Preserve its pairing across restarts.
+        profile_key = (b"local" if isinstance(socket_path, LocalEndpoint) else os.fsencode(socket_path.resolve())) + b"\0"
         if public:
             endpoint = normalize_public_host(host), normalize_public_port(port)
             profile_key += f"link\0{endpoint[0]}:{endpoint[1]}".encode("ascii")

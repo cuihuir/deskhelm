@@ -8,7 +8,6 @@ another session needs.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import fcntl
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -20,6 +19,10 @@ import time
 from typing import Any
 import uuid
 
+if os.name != "nt":
+    import fcntl
+
+from deskhelm_protocol.local import LocalEndpoint
 from deskhelm_protocol import FrameDecoder, WireError, encode_frame
 from deskhelm_protocol.model import MessageType
 
@@ -50,7 +53,7 @@ class BridgeServer:
 
     def __init__(
         self,
-        socket_path: Path,
+        socket_path: Path | LocalEndpoint,
         *,
         instance_id: str | None = None,
         limits: CoreLimits | None = None,
@@ -82,19 +85,20 @@ class BridgeServer:
         return self.core.instance_id
 
     def start(self) -> None:
-        self.socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self._lock_fd = _acquire_lock(self.socket_path.with_name(self.socket_path.name + ".lock"))
-        # Holding the lock proves any existing socket file is stale.
-        self.socket_path.unlink(missing_ok=True)
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        previous = os.umask(0o077)
-        try:
-            listener.bind(str(self.socket_path))
-        finally:
-            os.umask(previous)
-        listener.listen(self.max_connections)
-        listener.settimeout(_POLL_SECONDS)
-        self._listener = listener
+        if isinstance(self.socket_path, Path):
+            self.socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self._lock_fd = _acquire_lock(self.socket_path.with_name(self.socket_path.name + ".lock"))
+            # Holding the lock proves any existing socket file is stale.
+            self.socket_path.unlink(missing_ok=True)
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            previous = os.umask(0o077)
+            try:
+                listener.bind(str(self.socket_path))
+            finally:
+                os.umask(previous)
+            listener.listen(self.max_connections)
+            listener.settimeout(_POLL_SECONDS)
+            self._listener = listener
         for target, name in ((self._accept_loop, "accept"), (self._core_loop, "core")):
             thread = Thread(target=target, name=f"deskhelm-v2-{name}", daemon=True)
             thread.start()
@@ -112,7 +116,8 @@ class BridgeServer:
             _shutdown(peer.sock)
         for thread in self._threads:
             thread.join(timeout=2)
-        self.socket_path.unlink(missing_ok=True)
+        if isinstance(self.socket_path, Path):
+            self.socket_path.unlink(missing_ok=True)
         if self._lock_fd is not None:
             os.close(self._lock_fd)
             self._lock_fd = None
@@ -125,10 +130,13 @@ class BridgeServer:
 
     def _accept_loop(self) -> None:
         listener = self._listener
-        assert listener is not None
         while not self._stop.is_set():
             try:
-                sock, _ = listener.accept()
+                if isinstance(self.socket_path, LocalEndpoint):
+                    sock = self.socket_path.accept(_POLL_SECONDS)
+                else:
+                    assert listener is not None
+                    sock, _ = listener.accept()
             except TimeoutError:
                 continue
             except OSError:

@@ -457,7 +457,9 @@ class _CodexDriverReplay(_DriverReplay):
         # A long discovery interval keeps the outbound order deterministic.
         return CodexSession(
             self.key,
-            socket_path=Path("/tmp/deskhelm-codex-replay.sock"),
+            socket_path=cwd / "deskhelm-codex-replay.sock",
+            start_cwd=cwd if self.transcript.header.get("fork_from") else None,
+            fork_from=self.transcript.header.get("fork_from", ""),
             runtime_version="replay",
             refresh_catalog=False,
             transport_factory=lambda: self._transport,

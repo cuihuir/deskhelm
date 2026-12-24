@@ -904,3 +904,12 @@ visible changes.
 
 Do not commit secrets, credentials, generated binaries, model weights, vendor
 archives, or files with unclear commercial licensing.
+
+## Windows tray and local sessions
+
+See WINDOWS.md for the uv-managed Windows environment, tray, login startup,
+and Windows Firewall scope. Run `DeskHelm.cmd --demo --check` for Web login
+and simulated approval, then `DeskHelm.cmd --check` for a new Codex thread
+without a model turn. Set DESKHELM_TEST_LAN_HOST to a local private IPv4
+address for tests/test_windows_lan.py. Keep tests on temporary LAN profiles.
+Use isolated Codex fixtures for thread/resume tests, never an active user thread.

@@ -17,6 +17,7 @@ from urllib.parse import parse_qs
 import uuid
 
 from deskhelm_protocol import SessionKey
+from deskhelm_protocol.local import LocalEndpoint
 
 from .directories import Directory, LaunchDirectories
 from .http import COMMAND_ID
@@ -60,10 +61,10 @@ class _Receipt:
 
 
 class NativeLaunch:
-    def __init__(self, socket_path: Path, entries: Iterable[str], stop: Event, *, roots: Iterable[str] = ()) -> None:
+    def __init__(self, socket_path: Path | LocalEndpoint, entries: Iterable[str], stop: Event, *, roots: Iterable[str] = ()) -> None:
         self._directories = LaunchDirectories(entries, roots)
         self._projects = self._directories.grants
-        if self._projects and not socket_path.is_absolute():
+        if self._projects and (isinstance(socket_path, LocalEndpoint) or not socket_path.is_absolute()):
             raise ValueError("native launch requires an absolute Bridge socket")
         self._socket_path = socket_path
         self._stop = stop

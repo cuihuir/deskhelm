@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import hmac
 import json
@@ -17,6 +16,14 @@ import tempfile
 from threading import Lock
 import time
 from typing import Callable
+
+if os.name == "nt":
+    import msvcrt
+    import ntsecuritycon
+    import win32api
+    import win32security as security
+else:
+    import fcntl
 
 PAIR_CODE_LIFETIME_SECONDS = 120
 MAX_LAN_DEVICES = 16
@@ -33,6 +40,10 @@ def _check_private(mode: int, owner: int, file_type: Callable[[int], bool]) -> N
 
 
 def _private_file(path: Path, flags: int) -> int:
+    if os.name == "nt":
+        if path.is_symlink() or path.is_dir():
+            raise OSError("LAN pairing state cannot be a link")
+        return os.open(path, flags | os.O_BINARY)
     descriptor = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         info = os.fstat(descriptor)
@@ -54,20 +65,22 @@ def _read_private(path: Path, limit: int) -> bytes:
 def _write_private(path: Path, value: bytes) -> None:
     # The containing directory is private. Replace the entire file and commit
     # the directory entry so a successful enrollment/revocation survives restart.
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-        temporary = Path(handle.name)
-        try:
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temporary = Path(handle.name)
+    try:
+        with handle:
             handle.write(value)
             handle.flush()
             os.fsync(handle.fileno())
-            os.replace(temporary, path)
+        os.replace(temporary, path)
+        if os.name != "nt":
             directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(directory)
             finally:
                 os.close(directory)
-        finally:
-            temporary.unlink(missing_ok=True)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _openssl(*arguments: str) -> None:
@@ -86,14 +99,54 @@ def _openssl(*arguments: str) -> None:
         raise RuntimeError("could not create or validate the LAN TLS certificate") from None
 
 
-def _tls_identity(directory: Path, host: str, *, initialize: bool) -> tuple[ssl.SSLContext, str]:
-    identity = directory / "identity.pem"
+def _windows_identity(identity: Path, host: str, *, initialize: bool) -> bytes:
+    from datetime import datetime, timedelta, timezone
+    from ipaddress import IPv4Address
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    now = datetime.now(timezone.utc)
+    address = x509.IPAddress(IPv4Address(host))
     try:
         pem = _read_private(identity, 16 * 1024)
     except FileNotFoundError:
         if not initialize:
             raise RuntimeError("LAN TLS identity is missing for the device registry") from None
-        with tempfile.TemporaryDirectory(dir=directory) as temporary:
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "DeskHelm")])
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=3650))
+            .add_extension(x509.SubjectAlternativeName([address]), critical=False)
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .sign(key, hashes.SHA256())
+        )
+        pem = cert.public_bytes(serialization.Encoding.PEM) + key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+        )
+        _write_private(identity, pem)
+    else:
+        cert = x509.load_pem_x509_certificate(pem)
+        cert.verify_directly_issued_by(cert)
+        if (not cert.not_valid_before_utc <= now <= cert.not_valid_after_utc
+                or address not in cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+                or x509.ExtendedKeyUsageOID.SERVER_AUTH not in cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value):
+            raise RuntimeError("invalid LAN TLS certificate")
+    return pem
+
+
+def _openssl_identity(identity: Path, host: str, *, initialize: bool) -> bytes:
+    try:
+        pem = _read_private(identity, 16 * 1024)
+    except FileNotFoundError:
+        if not initialize:
+            raise RuntimeError("LAN TLS identity is missing for the device registry") from None
+        with tempfile.TemporaryDirectory(dir=identity.parent) as temporary:
             cert, key = Path(temporary) / "cert.pem", Path(temporary) / "key.pem"
             _openssl(
                 "req", "-config", os.devnull, "-x509", "-newkey", "ec",
@@ -111,6 +164,13 @@ def _tls_identity(directory: Path, host: str, *, initialize: bool) -> tuple[ssl.
         "verify", "-CAfile", str(identity), "-check_ss_sig",
         "-verify_ip", host, "-purpose", "sslserver", str(identity),
     )
+    return pem
+
+
+def _tls_identity(directory: Path, host: str, *, initialize: bool) -> tuple[ssl.SSLContext, str]:
+    identity = directory / "identity.pem"
+    load = _windows_identity if os.name == "nt" else _openssl_identity
+    pem = load(identity, host, initialize=initialize)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     try:
@@ -163,12 +223,30 @@ class LanCredentials:
     def start(self, host: str) -> tuple[ssl.SSLContext, str]:
         self._directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = self._directory.lstat()
-        _check_private(info.st_mode, info.st_uid, stat.S_ISDIR)
+        if os.name == "nt":
+            if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise OSError("LAN pairing state must be a private directory")
+            token = security.OpenProcessToken(win32api.GetCurrentProcess(), ntsecuritycon.TOKEN_QUERY)
+            user, _ = security.GetTokenInformation(token, security.TokenUser)
+            acl = security.ACL()
+            acl.AddAccessAllowedAceEx(
+                security.ACL_REVISION, security.SUB_CONTAINERS_AND_OBJECTS_INHERIT, ntsecuritycon.FILE_ALL_ACCESS, user,
+            )
+            security.SetNamedSecurityInfo(
+                str(self._directory), security.SE_FILE_OBJECT,
+                security.DACL_SECURITY_INFORMATION | security.PROTECTED_DACL_SECURITY_INFORMATION,
+                None, None, acl, None,
+            )
+        else:
+            _check_private(info.st_mode, info.st_uid, stat.S_ISDIR)
         descriptor = _private_file(self._directory / "service.lock", os.O_CREAT | os.O_RDWR)
         try:
             try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+                if os.name == "nt":
+                    msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except (BlockingIOError, PermissionError):
                 raise RuntimeError("pairing is already running for this Bridge and address") from None
             devices = _load_devices(self._registry)
             identity = _tls_identity(self._directory, host, initialize=devices is None)

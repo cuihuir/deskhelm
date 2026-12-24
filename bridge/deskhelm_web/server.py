@@ -38,6 +38,7 @@ from deskhelm_client.texts import (
 from deskhelm_client.transcript import Transcript
 from deskhelm_host.attachments import MAX_FILE_BYTES, AttachmentError, stage_attachment
 from deskhelm_host.images import media_type, read_image
+from deskhelm_protocol.local import LocalEndpoint
 from deskhelm_protocol import SessionKey
 from deskhelm_protocol.model import MAX_IDENTITY_CHARS, MAX_LABEL_CHARS, MAX_TEXT_CHARS, answers_field
 
@@ -78,7 +79,7 @@ _CATALOG_FIELDS = (
 class WebSurface(WebHttp):
     def __init__(
         self,
-        socket_path: Path,
+        socket_path: Path | LocalEndpoint,
         *,
         host: str,
         port: int,
