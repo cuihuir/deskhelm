@@ -178,7 +178,8 @@ class InputSupport(StrEnum):
     NONE = "none"
 
 
-CONFIGURE_FIELDS = frozenset({"model", "effort"})
+ACCESS_MODES = ("read-only", "workspace", "default", "full")
+CONFIGURE_FIELDS = frozenset({"model", "effort", "access"})
 CATALOG_PARTS = frozenset({"models", "mcp", "skills"})
 
 
@@ -680,6 +681,10 @@ def _answer_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _configure_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    if "access" in payload:
+        if set(payload) != {"access"} or payload["access"] not in ACCESS_MODES:
+            raise ProtocolViolation("access requires a single supported mode")
+        return dict(payload)
     if not payload or not set(payload) <= CONFIGURE_FIELDS:
         raise ProtocolViolation("configure_session takes model and/or effort")
     for name, item in payload.items():

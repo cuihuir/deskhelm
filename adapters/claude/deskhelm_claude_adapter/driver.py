@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from base64 import b64encode
 from collections import deque
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -46,6 +47,7 @@ MAX_TEXT_CHARS = 8192
 # Leave room for base64 expansion and the escaped prompt in one vendor line.
 MAX_INLINE_IMAGE_BYTES = MAX_LINE_BYTES * 3 // 8
 MAX_TITLE_CHARS = 2048
+_ACCESS = {"default": "default", "full": "bypassPermissions"}
 MAX_PENDING_APPROVALS = 8
 MAX_DECLINED_TOOLS = 64
 APPROVAL_WINDOW_MS = 10 * 60 * 1000
@@ -53,6 +55,10 @@ _LABEL = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 # The input field that says what a tool works on: a command, a path, a
 # pattern, an address, or a task.
 _TITLE_FIELDS = ("command", "file_path", "notebook_path", "pattern", "path", "url", "query", "description")
+
+
+def _access_mode(value: object) -> str:
+    return next((key for key, native in _ACCESS.items() if native == value), "")
 
 
 def _label(value: object) -> str:
@@ -103,16 +109,25 @@ class ClaudeSession:
         cwd: Path,
         *,
         runtime_version: str = "claude-code",
-        adapter_version: str = "0.11.0",
+        adapter_version: str = "0.11.1",
         native_id: uuid.UUID | None = None,
         resume: bool = False,
+        allow_access: bool = False,
+        full_access: bool = False,
         executable: str = "claude",
         on_native_confirmed: Callable[[uuid.UUID], None] | None = None,
         vendor: VendorProcess | None = None,
         clock: Callable[[], int] = lambda: int(time.time() * 1000),
     ) -> None:
         self.runtime = RuntimeIdentity("deskhelm-claude", adapter_version, "claude-code", runtime_version)
-        self._vendor = vendor or VendorProcess(claude_argv(native_id, resume=resume, executable=executable), cwd)
+        if allow_access and native_id is not None:
+            self.capabilities = replace(self.capabilities, configure=frozenset({"access"}))
+        self._access = ""
+        self._access_request: tuple[str, str, int] | None = None
+        self._vendor = vendor or VendorProcess(claude_argv(
+            native_id, resume=resume, executable=executable, allow_access="access" in self.capabilities.configure,
+            full_access=full_access,
+        ), cwd)
         self._native_id = native_id
         self._writer_conflict = WriterConflict(executable)
         self._resume = resume
@@ -171,7 +186,7 @@ class ClaudeSession:
     def perform(self, kind: EffectKind, payload: dict[str, Any]) -> EffectOutcome:
         if self._resume and not self._ready:
             return EffectOutcome.UNDELIVERED
-        if kind in {EffectKind.SUBMIT, EffectKind.RESPOND, EffectKind.ANSWER}:
+        if kind in {EffectKind.SUBMIT, EffectKind.RESPOND, EffectKind.ANSWER, EffectKind.CONFIGURE}:
             previously_detected = self._writer_conflict.detected
             if self._writer_conflict.check(self._native_id, getattr(self._vendor, "pid", None)):
                 if not previously_detected:
@@ -183,6 +198,8 @@ class ClaudeSession:
                     )
                 return EffectOutcome.UNDELIVERED
         try:
+            if kind is EffectKind.CONFIGURE:
+                return self._change_access(payload)
             if kind is EffectKind.SUBMIT:
                 return self._submit(payload["command_id"], payload["text"], payload.get("attachment"))
             if kind is EffectKind.INTERRUPT:
@@ -222,6 +239,62 @@ class ClaudeSession:
 
     # Effects -----------------------------------------------------------
 
+    def _change_access(self, payload: dict[str, Any]) -> EffectOutcome:
+        mode = payload.get("access")
+        if ("access" not in self.capabilities.configure or set(payload) != {"command_id", "access"}
+                or not isinstance(mode, str) or mode not in _ACCESS):
+            return EffectOutcome.UNSUPPORTED
+        with self._lock:
+            if (not self._ready or self._turn_ref or self._pending or self._access_request
+                    or self._access not in _ACCESS or mode == self._access or not self._vendor.alive()):
+                return EffectOutcome.UNDELIVERED
+            ref = uuid.uuid4().hex
+            self._access_request = (ref, mode, self._clock() + 5000)
+            self._publish_access()
+        try:
+            self._vendor.write_line({"type": "control_request", "request_id": ref,
+                                     "request": {"subtype": "set_permission_mode", "mode": _ACCESS[mode]}})
+        except VendorClosed:
+            with self._lock:
+                self._access_request = None
+                self._publish_access()
+            raise
+        return EffectOutcome.ACCEPTED
+
+    def _publish_access(self, notice: str = "") -> None:
+        if not self._access or not self._ready:
+            return
+        mode = "pending" if self._access_request else self._access
+        if not self._catalog or self._catalog.get("access") != mode:
+            self._catalog = {"model": "", "models": [], **(self._catalog or {}), "access": mode}
+            self._emit(FactKind.CATALOG, content={"catalog": self._catalog})
+        if notice:
+            self._emit(FactKind.MESSAGE, {"role": "system", "phase": "complete", "message_ref": uuid.uuid4().hex},
+                       {"text": notice})
+
+    def _access_response(self, response: dict[str, Any]) -> None:
+        pending = self._access_request
+        if not pending or response.get("request_id") != pending[0]:
+            return
+        if self._clock() >= pending[2]:
+            self._access_unknown()
+            return
+        self._access_request = None
+        data = response.get("response")
+        if response.get("subtype") == "error":
+            self._publish_access("Claude 拒绝了权限变更，请检查电脑端的权限策略。")
+        elif (response.get("subtype") == "success" and isinstance(data, dict)
+              and data.get("mode") == _ACCESS[pending[1]]):
+            self._access = pending[1]
+            self._publish_access()
+        else:
+            self._access_unknown()
+
+    def _access_unknown(self) -> None:
+        self._access_request = None
+        self._access = "unknown"
+        self._publish_access("未能确认 Claude 权限，已暂停远程发送。请在电脑上检查该会话。")
+
     def _submit(self, command_id: str, text: str, ref: str | None) -> EffectOutcome:
         vendor_text = text
         display = _clip(text)
@@ -251,7 +324,7 @@ class ClaudeSession:
         # Record the turn before writing, so a fast reply finds it. The write
         # happens without the lock because a stalled vendor would block it.
         with self._lock:
-            if not self._vendor.alive():
+            if not self._vendor.alive() or self._access_request or self._access == "unknown":
                 return EffectOutcome.UNDELIVERED
             if self._turn_ref is not None:
                 # The Bridge keeps the prompt queued until this turn ends (ADR 0059).
@@ -332,14 +405,26 @@ class ClaudeSession:
             return
         if kind == "control_response":
             # The SDK initialize response carries the account and settings.
-            # Use only its correlation and outcome.
+            # 只读取关联 ID、结果和白名单权限，不转发账号或其他配置。
             response = value.get("response")
-            if isinstance(response, dict) and response.get("request_id") == self._initialize_ref:
+            if not isinstance(response, dict) or value.get("parent_tool_use_id") is not None:
+                return
+            if response.get("request_id") == self._initialize_ref and not self._initialized:
                 if response.get("subtype") == "success":
                     self._initialized = True
+                    data = response.get("response")
+                    if "access" in self.capabilities.configure and isinstance(data, dict):
+                        self._access = _access_mode(data.get("current_permission_mode"))
                     self._complete_startup()
                 elif self._resume:
                     self._reject_startup()
+            else:
+                self._access_response(response)
+        elif kind == "system" and value.get("subtype") == "status" and self._access:
+            if (not self._access_request and value.get("parent_tool_use_id") is None
+                    and value.get("session_id") == str(self._native_id) and "permissionMode" in value):
+                self._access = _access_mode(value["permissionMode"]) or "unknown"
+                self._publish_access()
         elif kind == "system" and value.get("subtype") == "hook_response":
             self._check_session_start(value)
         elif kind == "system" and value.get("subtype") == "init":
@@ -408,6 +493,7 @@ class ClaudeSession:
         if not self._ready:
             self._ready = True
             self._emit(FactKind.READY)
+            self._publish_access()
             self._startup_done.set()
 
     def _init(self, value: dict[str, Any]) -> None:
@@ -429,9 +515,12 @@ class ClaudeSession:
             for item in raw_servers
             if isinstance(item, dict) and _label(item.get("name")) != "tool"
         ]
+        if self._access and "permissionMode" in value:
+            self._access = _access_mode(value["permissionMode"]) or "unknown"
         self._catalog = {
+            **({"access": self._access} if self._access else {}),
             "model": model[:128],
-            "models": [{"id": model[:128], "name": model[:128], "is_default": True}] if model else [],
+            "models": [{"id": model[:128], "name": model[:128], "is_default": True, "efforts": [], "default_effort": ""}] if model else [],
             "mcp_servers": servers[:32],
             "skills": skills[:64],
         }
@@ -636,6 +725,8 @@ class ClaudeSession:
 
     def _expire(self) -> None:
         now = self._clock()
+        if self._access_request and now >= self._access_request[2]:
+            self._access_unknown()
         for provider_ref, request in list(self._pending.items()):
             if request.expires_at <= now:
                 self._decline_tool(self._pending_tools.get(provider_ref, ""))

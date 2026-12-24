@@ -1,0 +1,156 @@
+"""通过工作站已信任的管理 SSH 安装并验证专用中继。"""
+
+import argparse
+from contextlib import closing
+import hashlib
+import http.client
+import os
+from pathlib import Path
+import re
+import shlex
+import socket
+import ssl
+import stat
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from deskhelm_web.lan import LanSurface, normalize_public_host, normalize_public_port
+from .link import SshTunnel, relay_launcher
+
+_FILES = Path(__file__).resolve().parents[2] / 'deploy/relay'
+_BASE = '/etc/deskhelm-relay'
+
+
+def named_launcher(name: str) -> Path:
+    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}', name):
+        raise ValueError('网关名须为 1–40 位字母、数字、下划线或短横线，以字母或数字开头')
+    return relay_launcher().parent / name / 'connect'
+
+
+def _save(path: Path, data: str, mode: int = 0o600) -> None:
+    if not os.path.lexists(path):
+        with TemporaryDirectory(dir=path.parent) as scratch:
+            temp = Path(scratch) / 'new'
+            temp.write_text(data)
+            temp.chmod(mode)
+            os.link(temp, path)
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != mode or path.read_text() != data):
+        raise RuntimeError(f'已有配置或身份不匹配，不覆盖 {path.name}')
+
+
+def _output(*command) -> str:
+    return subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout
+
+
+def _install(target, admin_port, ssh_port, port, identity):
+    config = _output(_FILES / 'render-config', str(ssh_port), f'{_BASE}/ssh_host_ed25519_key',
+                     f'{_BASE}/authorized_keys')
+    authorized = _output(_FILES / 'authorized-key', str(port), identity.with_suffix('.pub'))
+    service = (_FILES / 'deskhelm-relay.service').read_text()
+    script = (_FILES / 'setup.sh').read_text()
+    ssh = ['ssh', '-o', 'StrictHostKeyChecking=yes', '-o', 'ForwardAgent=no', '-o',
+           'ClearAllForwardings=yes', '-o', 'ConnectTimeout=10', '-p', str(admin_port)]
+    prefix = [] if target.startswith('root@') else ['sudo', '--']
+    command = shlex.join([*prefix, '/bin/bash', '-c', script, 'deskhelm-setup',
+                          str(ssh_port), str(port), config, authorized, service])
+    subprocess.run([*ssh, '-tt', '--', target, command], check=True, timeout=180)
+    key = _output(*ssh, '-T', '--', target, f'cut -d" " -f1,2 {_BASE}/ssh_host_ed25519_key.pub').strip()
+    if not re.fullmatch(r'ssh-ed25519 [A-Za-z0-9+/]{68}', key):
+        raise RuntimeError('管理 SSH 未返回唯一的网关 Ed25519 公钥')
+    return key
+
+
+def _probe(web, root):
+    host, port = web.pairing_address
+    identity, = root.glob('*/identity.pem')
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_verify_locations(cafile=str(identity))
+    with socket.create_connection((host, port), timeout=6) as raw, context.wrap_socket(raw, server_hostname=host) as tls:
+        if hashlib.sha256(tls.getpeercert(True)).hexdigest() != web._pin:
+            raise RuntimeError('工作站证书不匹配')
+        with closing(http.client.HTTPConnection(host, port)) as connection:
+            connection.sock = tls
+            connection.request('GET', '/api/snapshot')
+            if connection.getresponse().status != 401:
+                raise RuntimeError('未认证请求没有返回 401')
+
+
+def _check(host, ssh_port, port, identity, known):
+    with TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        with closing(LanSurface(root / 'bridge.sock', host=host, port=port, public=True, state_dir=root)) as web:
+            web.start()
+            with closing(SshTunnel(host, ssh_port, port, web.port, identity, known)) as tunnel:
+                if not tunnel.connect():
+                    raise RuntimeError(f'专用 SSH 或转发未获确认：检查 TCP {ssh_port}、公钥和 TCP {port} 占用')
+                print(f'转发已确认，检查公网 TCP {port}、TLS 1.3、证书和认证…', flush=True)
+                _probe(web, root)
+
+
+def _setup(args):
+    user, _, ip = args.target.partition('@')
+    if not re.fullmatch('[a-zA-Z_][a-zA-Z0-9_-]*', user):
+        raise ValueError('需要 USER@公网IPv4')
+    host = normalize_public_host(ip)
+    ssh_port, port = normalize_public_port(args.ssh_port), normalize_public_port(args.port)
+    if not 1 <= args.admin_port <= 65535 or len({args.admin_port, ssh_port, port}) != 3:
+        raise ValueError('管理 SSH、网关 SSH 和公网路由需要三个不同的有效端口')
+    launcher = named_launcher(args.name) if args.name else relay_launcher()
+    directory = launcher.parent
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise RuntimeError('请检查本地中继目录的权限和所有者')
+    identity, known = directory / 'workstation', directory / 'known_hosts'
+    command = shlex.join(['deskhelm', 'link', '--relay', host, '--ssh-port', str(ssh_port),
+                          '--port', str(port), '--identity', str(identity), '--known-hosts', str(known)])
+    script = f'#!/bin/sh\nexec {command}\n'
+    marker = directory / '.setup-v1'
+    if not os.path.lexists(marker) and any(directory.iterdir()):
+        raise RuntimeError('已有本地配置，不覆盖。请用 --name 另选空目录')
+    _save(marker, script)
+    if os.path.lexists(launcher):
+        _save(launcher, script, 0o700)
+    if not os.path.lexists(identity):
+        if any(os.path.lexists(p) for p in (identity.with_suffix('.pub'), known, launcher)):
+            raise RuntimeError('工作站私钥丢失，拒绝替换')
+        with TemporaryDirectory(dir=directory) as scratch:
+            key = Path(scratch) / 'key'
+            _output('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'deskhelm', '-f', key)
+            os.link(key, identity)
+    info = identity.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise RuntimeError('请检查专用私钥的权限和所有者')
+    _save(identity.with_suffix('.pub'), _output('ssh-keygen', '-y', '-P', '', '-f', identity))
+    print('通过已信任的管理 SSH 检查并安装独立网关…', flush=True)
+    public = _install(args.target, args.admin_port, ssh_port, port, identity)
+    _save(known, f'[{host}]:{ssh_port} {public}\n')
+    print(f'网关服务已启动，检查 TCP {ssh_port} 和转发授权…', flush=True)
+    _check(host, ssh_port, port, identity, known)
+    _save(launcher, script, 0o700)
+    suffix = f' --name {args.name}' if args.name else ''
+    print(f'验证通过：临时隧道已关闭。运行 deskhelm relay{suffix} 开始配对。')
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog='deskhelm relay setup', description='从工作站部署并验证独立 OpenSSH 网关')
+    parser.add_argument('target', metavar='USER@IPv4')
+    parser.add_argument('--admin-port', type=int, default=22, help='管理 SSH 端口（22）')
+    parser.add_argument('--ssh-port', type=int, default=28767, help='专用 SSH 端口（28767）')
+    parser.add_argument('--port', type=int, default=28768, help='公网 HTTPS 端口（28768）')
+    parser.add_argument('--name', help='另存为独立网关，不改变默认连接')
+    args = parser.parse_args(argv)
+    try:
+        _setup(args)
+    except subprocess.SubprocessError:
+        print('部署失败，请检查上方提示、管理 SSH 主机信任和 sudo 权限。', file=sys.stderr)
+        return 1
+    except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
+        print(f'部署检查失败：{error}', file=sys.stderr)
+        print(f'公网不通时请检查安全组和防火墙 TCP {args.ssh_port}/{args.port}，修复后重跑。', file=sys.stderr)
+        return 1
+    return 0

@@ -148,6 +148,7 @@ class ServeTests(unittest.TestCase):
             for listener in listeners:
                 self.assertTrue(listener.client.wait_ready(3))
                 catalog = listener._launch.catalog()
+                self.assertEqual(catalog["codex_full_access"], any(v["id"] == "codex" for v in catalog["vendors"]))
                 self.assertEqual([item["id"] for item in catalog["projects"]], ["one", "work"])
                 epochs.add(catalog["epoch"])
                 status, page = listener._launch.browse(urlencode(

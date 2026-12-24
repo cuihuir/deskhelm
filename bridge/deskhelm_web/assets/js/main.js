@@ -81,6 +81,15 @@ const actions = {
       store.setCatalog(session.key, { status: result.ok ? "ready" : "failed", data: result.payload, rev });
     }
   },
+  async changeAccess(session, entry, access) {
+    if (store.selected()?.key !== session.key || !store.canControl(session) || entry.applying
+        || store.state.catalogs.get(session.key) !== entry || store.selected().catalog_rev !== entry.rev
+        || !actionOf(store.selected(), "configure_session").access_enabled) return;
+    const applying = { ...entry, applying: true };
+    store.setCatalog(session.key, applying);
+    await run("configure_session", session, { access });
+    if (store.state.catalogs.get(session.key) === applying) store.setCatalog(session.key, entry);
+  },
   async configure(session, epoch, model, effort) {
     if (epoch !== store.state.epoch || !store.canControl(session) || store.state.selected !== session.key) return;
     const entry = store.state.catalogs.get(session.key);

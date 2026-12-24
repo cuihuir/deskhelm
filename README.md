@@ -1,7 +1,7 @@
 <h1 align="center"><img src="bridge/deskhelm_web/assets/icon.svg" alt="" width="36" height="36" align="absmiddle">&nbsp; DeskHelm</h1>
 
-<p align="center"><strong>Continue your Codex or Claude Code session from your phone.</strong><br>
-Your agent runs in its native Linux terminal. Android and Web give you a second way in.</p>
+<p align="center"><strong>One place to follow coding agents and act on their requests.</strong><br>
+Start in your native terminal. Continue the same session on Android or the Web.</p>
 
 <p align="center">
   <a href="#install-on-linux"><strong>Install on Linux</strong></a> &nbsp;·&nbsp;
@@ -19,10 +19,17 @@ Your agent runs in its native Linux terminal. Android and Web give you a second 
   <sub>The same scripted conversation in the desktop browser and on an Android handset.</sub>
 </p>
 
-When your agent pauses to run a command, your phone shows what it wants to do.
-Approve it once, read the result, then keep typing in the original terminal.
-After you close the session, the vendor's own resume command brings back the conversation.
-Opening a client, reading a diff, or reconnecting uses zero extra model turns.
+## What is DeskHelm?
+
+DeskHelm is a cross-platform control center for coding agents. It connects to the tools you already use, rather than replacing them with another chat client or streaming your desktop.
+
+- **Find work.** See which sessions are running, which need a decision, and which are discoverable but not connected.
+- **Act from another device.** Review a command or diff, answer a question, or send the next prompt. Return to the same session at your keyboard.
+- **Keep control.** Your agent runs on your computer. The vendor owns the conversation history and native resume. Looking at a session or reconnecting never starts a model turn.
+
+**Available today:** Linux terminals, native Android and desktop Web. Connect over Wi-Fi or use a [self-hosted relay](deploy/relay/README.md). [Agent support](#agent-support) · [How it works](#how-a-session-travels)
+
+**Planned, not shipped:** a Go/Fyne desktop control center and an invitation-only relay. On Windows, the first goal is to connect to existing Codex Desktop, Claude Desktop Code and DeepSeek Harness sessions. Each integration needs independent verification. [Product direction](docs/product/README.md)
 
 ## Install on Linux
 
@@ -30,37 +37,16 @@ Opening a client, reading a diff, or reconnecting uses zero extra model turns.
 curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.sh | bash
 ```
 
-Starting in 0.9.0, run `deskhelm` to open the connection menu. If your
-scripts use `deskhelm serve`, replace it with `deskhelm` and keep the same
-options. To install from source, run `bash install.sh` from this checkout.
-
-The installer sets up DeskHelm for your user in `~/.local/bin`. Install the signed
-**DeskHelm.apk** on Android 8.0 or later. Switching from a differently signed test APK
-requires fresh pairing codes. [Release downloads and checksums](https://github.com/cuihuir/deskhelm/releases/latest) · [Android installation guide](android/README.md#install-the-release)
-
-**Android auto-update** is available from 0.8.0. On older versions, install
-the latest signed APK manually once.
-The app then checks GitHub for a stable release every 12 hours and tries to
-install verified updates in place. Allow DeskHelm to install apps when
-prompted and confirm if Android asks. In **设置 → 关于 DeskHelm** you can
-disable **自动更新** or tap **检查更新** to check now. [Update details](android/README.md#automatic-updates)
-
-From 0.9.2, manual checks preview the changes before installation. After an
-automatic upgrade, the app shows changes you have not already reviewed.
-Read them offline under **设置 → 关于 DeskHelm → 本次更新**.
-
-**Upgrading the workstation?** Run the installer again.
-After your current work finishes, you can restart the workstation so the Bridge
-and Claude sessions load the update. Run `deskhelm`
-and refresh any open browser tabs. [Switching from the old menu](#find-a-missing-qr-code-or-resolve-a-busy-port)
-
-**From 0.9.4, update the workstation before the Android app.** If the app updated
-itself first, the stop, **立即发送** (send now) and model controls stay hidden until
-the workstation catches up. Run the installer, enter `q` in the connection menu,
-then run `deskhelm` again. Agent sessions keep running.
+The installer places the launcher in `~/.local/bin`. To install from a checkout, run `bash install.sh` instead. On Android 8.0 or later, install the signed [DeskHelm.apk](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk). [Checksums](https://github.com/cuihuir/deskhelm/releases/latest) · [Android installation guide](android/README.md#install-the-release)
 
 **Run `deskhelm`** to start any missing local services and [open the connection menu](#connect-your-phone-or-browser).
 Enter `2` for the Wi-Fi QR code or `0` to hide the menu and keep the services running.
+
+### Try the Web demo
+
+Run `deskhelm simulate` in one terminal and `deskhelm` in another. Open the
+Web link from the overview, select the demo session and send `approve`. You'll see a scripted
+tool request you can approve and a result you can read. The demo needs no agent account.
 
 ### Optional startup at login
 
@@ -97,7 +83,7 @@ While local services are running you can start `codex` or `claude` in any integr
 
 ### Continue a Claude Code session
 
-With 0.11.0, start a new managed terminal before using `/fork` or `/bg`.
+Start a new managed terminal before using `/fork` or `/bg`.
 A verified background session appears separately and supports text even after
 its original terminal exits. Use Claude’s Agent View for permissions and other
 controls. Existing unbound sessions are discovery-only. DeskHelm does not
@@ -158,6 +144,28 @@ Authenticated users on every enabled connection, including a public relay,
 can browse these roots and their subdirectories and start agents there.
 Use `7` again to add more roots or select a saved root by number and confirm
 its removal. Existing sessions continue. [Launch scope and limits](docs/decisions/0061-operator-directory-browser.md)
+
+### Claude Code access
+
+Claude sessions created from Web or Android in an authorized directory use Claude’s default approvals, not a read-only sandbox. On supported versions, confirm full access at creation or use the selector beside the composer while idle with no outstanding requests or queued messages. Wait for Claude to confirm the change. Switch back to default approvals explicitly; disconnecting does not restore them.
+
+Any authenticated operator, including over a relay, can change access on supported managed sessions without a launch directory grant. Full access allows commands, network access and writes outside the directory without approval. Ordinary foreground terminals and discovery-only sessions do not offer this control. [Claude access rules](docs/decisions/0071-claude-thread-access.md)
+
+### Change access in the current Codex session
+
+Use the access selector beside the composer on Web or Android. Choose read-only or workspace write with on-request approvals, or confirm full access. Wait for the new mode before sending a prompt. The session must be idle with no open requests or queued messages. No `--yolo` restart or change to Codex defaults is required.
+
+**Any authenticated operator, including over a relay, can change access on supported sessions without a launch directory grant.** Full access allows commands, network access and writes outside the workspace without approval. Discovery alone or a custom policy does not enable switching. Check the terminal if access is unknown. [Switching rules](docs/decisions/0070-codex-thread-access.md)
+
+### Choose Codex access for a new session
+
+Once you grant a working directory, the access selector is available automatically. No additional startup flag is needed. Each new Codex session defaults to a read-only sandbox with on-request approvals.
+
+Choose **新建会话 → Codex → 访问权限 → 完全访问** and confirm when creating the session. This starts Codex with `--yolo`. **Every authenticated operator on the enabled listeners can use this option**, including over a relay. Codex can run commands, use the network and modify files outside the selected directory without approval, with your OS account's privileges. It is not remembered for the next launch and does not change existing sessions. [Access rules](docs/decisions/0069-codex-launch-access.md)
+
+### Updates
+
+Update the workstation first by rerunning the installer. Finish active work before restarting the workstation to load the new Bridge and hosts. Run `deskhelm` and refresh your browser. Android checks for verified releases every 12 hours; open **设置 → 关于 DeskHelm** to check manually, install a downloaded update, review release notes or turn off automatic updates. [Update details](android/README.md#automatic-updates)
 
 ### Find a missing QR code or resolve a busy port
 
@@ -244,19 +252,6 @@ then start `codex` or `claude` in a [terminal with shell integration](#start-cod
 An independently started session stays in its original terminal. To continue
 an eligible Claude conversation, expand **如何继续原对话？** on its row.
 [Claude handoff](docs/decisions/0056-claude-native-session-handoff.md)
-
-## Try the Web demo
-
-Run `deskhelm simulate` in one terminal and `deskhelm` in another. Open the
-Web link from the overview, select the demo session and send `approve`. You'll see a scripted
-tool request you can approve and a result you can read. The demo needs no agent account.
-
-## Why DeskHelm
-
-In our Paseo trial, we couldn't reliably return from an imported conversation to
-the same thread in the vendor CLI. In the herdr terminal view we tried, a long diff
-and its approval prompt competed for space on the phone. We wanted native resume
-at the desk and a touch-friendly approval wherever we were. [Product direction and trial notes](docs/product/README.md#为什么还需要-deskhelm)
 
 ## Designing extensions
 

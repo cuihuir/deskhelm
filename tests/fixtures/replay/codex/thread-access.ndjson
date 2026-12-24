@@ -1,0 +1,15 @@
+{"type":"header","format":"deskhelm-replay-v1","runtime":"codex","scenario":"thread-access","source_type":"synthetic","selected_thread":"thread-1","notes":"Codex 0.180.0 合成：已订阅线程的权限变更不触发模型轮次。"}
+{"type":"outbound","frame":{"method":"initialize","id":"$init","params":{"capabilities":{"experimentalApi":true}}}}
+{"type":"inbound","frame":{"id":"$init","result":{}}}
+{"type":"outbound","frame":{"method":"initialized"}}
+{"type":"outbound","frame":{"method":"thread/resume","id":"$resume","params":{"threadId":"thread-1"}}}
+{"type":"inbound","frame":{"id":"$resume","result":{"cwd":"/demo","runtimeWorkspaceRoots":["/demo"],"approvalsReviewer":"user","approvalPolicy":"on-request","activePermissionProfile":{"id":":read-only","extends":null},"sandbox":{"type":"readOnly","networkAccess":false},"thread":{"id":"thread-1","cwd":"/demo","ephemeral":false,"status":{"type":"idle"},"turns":[]}}}}
+{"type":"control","kind":"configure_session","access":"full"}
+{"type":"outbound","frame":{"method":"thread/settings/update","id":"$full","params":{"threadId":"thread-1","permissions":":danger-full-access","approvalPolicy":"never"}}}
+{"type":"inbound","frame":{"id":"$full","result":{}}}
+{"type":"inbound","frame":{"method":"thread/settings/updated","params":{"threadId":"thread-1","threadSettings":{"activePermissionProfile":{"id":":danger-full-access","extends":null},"sandboxPolicy":{"type":"dangerFullAccess"},"approvalPolicy":"never","approvalsReviewer":"user"}}}}
+{"type":"control","kind":"configure_session","access":"read-only"}
+{"type":"outbound","frame":{"method":"thread/settings/update","id":"$safe","params":{"threadId":"thread-1","permissions":":read-only","approvalPolicy":"on-request"}}}
+{"type":"inbound","frame":{"id":"$safe","result":{}}}
+{"type":"inbound","frame":{"method":"thread/settings/updated","params":{"threadId":"thread-1","threadSettings":{"activePermissionProfile":{"id":":read-only","extends":null},"sandboxPolicy":{"type":"readOnly","networkAccess":false},"approvalPolicy":"on-request","approvalsReviewer":"user"}}}}
+{"type":"events","kinds":[]}

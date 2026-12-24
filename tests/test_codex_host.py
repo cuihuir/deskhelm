@@ -240,7 +240,7 @@ class CodexHostTests(unittest.TestCase):
                     fallback_startup_resume=mock.ANY if resume else None,
                 )
                 self.assertIs(driver.call_args.kwargs["user_input"], InputSupport.ANSWERABLE)
-                self.assertIs(driver.call_args.kwargs["approvals"], ApprovalSupport.NONE if yolo else ApprovalSupport.ANSWERABLE)
+                self.assertIs(driver.call_args.kwargs["approvals"], ApprovalSupport.ANSWERABLE)
 
 
 class _ScriptedAppServer:
@@ -327,7 +327,7 @@ class CodexNativeChannelBindingTests(unittest.TestCase):
         self.sender = mock.Mock(send_message=self.sent.append)
 
     def _select(self, thread_id, cwd=None, status="idle", **settings):
-        self.callbacks.select({**settings, "thread": {
+        self.callbacks.select({"cwd": str(cwd or self.cwd), **settings, "thread": {
             "id": thread_id, "cwd": str(cwd or self.cwd), "ephemeral": False,
             "threadSource": "user", "canAcceptDirectInput": True, "status": {"type": status},
         }})
@@ -336,6 +336,47 @@ class CodexNativeChannelBindingTests(unittest.TestCase):
     def _submit(self, key, command_id, steer=False):
         payload = {"command_id": command_id, "text": "hello", **({"steer": True} if steer else {})}
         return self.driver.perform_bound(key, EffectKind.SUBMIT, payload)
+
+    def test_access_needs_a_matching_vendor_update_and_an_idle_selection(self):
+        # Codex 0.180.0 合成边界，不包含真实会话数据。
+        settings = dict(cwd=str(self.cwd), runtimeWorkspaceRoots=[str(self.cwd)], approvalsReviewer="user",
+                        approvalPolicy="on-request", activePermissionProfile={"id": ":read-only", "extends": None},
+                        sandbox={"type": "readOnly", "networkAccess": False})
+        change = lambda key: self.driver.perform_bound(key, EffectKind.CONFIGURE, {"command_id": "a", "access": "full"})
+        self.assertIs(change(self._select("busy", status="active", **settings)), EffectOutcome.UNDELIVERED)
+        custom = {**settings, "activePermissionProfile": {"id": "other", "extends": None}}
+        self.assertIs(change(self._select("custom", **custom)), EffectOutcome.UNDELIVERED)
+        key = self._select("a", **settings)
+        receipt = change(key)
+        self.callbacks.flush(self.sender)
+        self.assertIs(receipt.result(1), EffectOutcome.ACCEPTED)
+        request, = self.sent
+        self.assertEqual(request["method"], "thread/settings/update")
+        self.assertEqual(request["params"], {"threadId": "a", "permissions": ":danger-full-access", "approvalPolicy": "never"})
+        self.callbacks.receive({"id": request["id"], "result": {}})
+        self.assertIs(change(key), EffectOutcome.UNDELIVERED)
+        event = {"method": "thread/settings/updated", "params": {"threadId": "other", "threadSettings": {
+            "approvalPolicy": "never", "approvalsReviewer": "user", "sandboxPolicy": {"type": "dangerFullAccess"},
+            "activePermissionProfile": {"id": ":danger-full-access", "extends": None}}}}
+        self.callbacks.receive(event)
+        self.assertEqual(self.driver._access, "pending")
+        event["params"]["threadId"] = "a"
+        self.callbacks.receive(event)
+        self.assertEqual(self.driver._access, "full")
+        key2 = self._select("b", **settings)
+        self.assertIs(change(key), EffectOutcome.UNDELIVERED)
+        change(key2)
+        self.callbacks.flush(self.sender)
+        self.callbacks.receive({"id": self.sent[-1]["id"], "error": {"code": -32600}})
+        self.assertEqual(self.driver._access, "read-only")
+        self.assertTrue(any(kind == FactKind.MESSAGE and "拒绝" in data["text"] for kind, _, data in self.facts))
+        change(key2)
+        self.callbacks.flush(self.sender)
+        self.driver._adapter._access_deadline = 0
+        self.callbacks.flush(self.sender)
+        self.assertEqual(self.driver._access, "unknown")
+        self.assertIs(change(key2), EffectOutcome.UNDELIVERED)
+        self.assertEqual(len(self.sent), 3)
 
     def test_completed_plan_explains_the_terminal_picker_once_without_submitting(self):
         self._select("a", status="active")

@@ -28,6 +28,9 @@ export function mountComposer(store, root, actions) {
   const remove = h("button", { class: "icon-button", type: "button", "aria-label": "移除附件", title: "移除附件" }, icon("close"));
   const attachmentChip = h("div", { class: "attachment-chip", hidden: true }, icon("file"), attachmentName, remove);
   const attachmentStatus = h("div", { class: "attachment-status", role: "status" });
+  const access = h("select", { id: "session-access", "aria-label": "当前会话访问权限", hidden: true },
+    new Option("只读", "read-only"), new Option("工作区写入", "workspace"), new Option("完全访问", "full"),
+    new Option("等待确认", "pending"), new Option("权限未知", "unknown"), new Option("默认审批", "default"));
   const chipLabel = h("span", { class: "chip-label" });
   const chip = h("button", { class: "chip", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false" }, icon("sparkle"), chipLabel);
   const menu = h("div", { class: "menu", role: "dialog", "aria-label": "下一轮的模型与推理", hidden: true });
@@ -45,7 +48,8 @@ export function mountComposer(store, root, actions) {
       fileInput,
       attachmentChip,
       attachmentStatus,
-      h("div", { class: "composer-row" }, h("div", { class: "composer-left" }, attach, chip), h("div", { class: "composer-right" }, sendNow, stop, send)),
+      h("div", { class: "composer-row" }, h("div", { class: "composer-left" }, attach, chip,
+        h("div", { class: "access-control" }, icon("shield"), access, icon("chevron"))), h("div", { class: "composer-right" }, sendNow, stop, send)),
       menu,
     ),
     hint,
@@ -310,10 +314,27 @@ export function mountComposer(store, root, actions) {
     else if (queues) hint.textContent = "Enter 排队，Shift+Enter 换行。";
     else hint.textContent = "Enter 发送，Shift+Enter 换行。";
     stop.hidden = !(ready && actionOf(session, "interrupt").state === "available");
-    const configurable = Boolean(actionOf(session, "configure_session").fields?.length);
+    const settings = actionOf(session, "configure_session");
+    const configurable = Boolean(settings.fields?.includes("model"));
+    const claude = session?.agent_id === "claude";
+    const modes = claude ? ["default", "full"] : ["workspace", "read-only", "full"];
+    for (const option of access.options) option.hidden = !modes.includes(option.value);
+    const entry = session && store.state.catalogs.get(session.key);
+    const mode = entry?.data?.access;
+    access.hidden = !mode || !settings.fields?.includes("access") || entry.rev !== session.catalog_rev;
+    access.disabled = !ready || !settings.access_enabled || entry?.applying || !modes.includes(mode);
+    access.title = settings.access_enabled ? "当前会话访问权限 · 从下一轮起生效" : "空闲后可切换访问权限";
+    access.value = mode || "unknown";
+    access.onchange = () => {
+      const next = access.value;
+      access.value = mode;
+      if (access.disabled || mode === next || !modes.includes(next)) return;
+      if (next === "full" && !window.confirm(`为当前会话开启完全访问？\n从下一轮起，${claude ? "Claude" : "Codex"} 可免审批执行命令、联网并修改工作目录外的文件。`)) return;
+      actions.changeAccess(session, entry, next);
+    };
     chip.hidden = !configurable;
     chip.disabled = !ready;
-    if (configurable && ready) actions.ensureCatalog(session);
+    if (settings.fields?.length && ready) actions.ensureCatalog(session);
     if (configurable) chipLabel.textContent = choiceLabel(store.state.catalogs.get(session.key));
     menu.hidden = !(configurable && ready && store.state.ui.menu);
     chip.setAttribute("aria-expanded", menu.hidden ? "false" : "true");

@@ -17,6 +17,25 @@ _PROFILES = {
 }
 
 
+ACCESS_SANDBOX = {"read-only": "read-only", "workspace": "workspace-write", "full": "danger-full-access"}
+
+def access_params(thread_id: str, mode: str) -> dict[str, str]:
+    return {"threadId": thread_id, "permissions": _PROFILES[ACCESS_SANDBOX[mode]][0],
+            "approvalPolicy": "never" if mode == "full" else "on-request"}
+
+def reported_access(settings: dict[str, Any], *, initial: bool = False) -> str:
+    if settings.get("approvalsReviewer") != "user":
+        return ""
+    sandbox = settings.get("sandbox" if initial else "sandboxPolicy")
+    for mode, name in ACCESS_SANDBOX.items():
+        profile, expected = _PROFILES[name]
+        if (settings.get("activePermissionProfile") == {"id": profile, "extends": None}
+                and settings.get("approvalPolicy") == access_params("", mode)["approvalPolicy"]
+                and sandbox == expected
+                and all(sandbox[k] is v for k, v in expected.items() if type(v) is bool)):
+            return mode
+    return ""
+
 @dataclass(frozen=True, slots=True)
 class CodexLaunchPermissions:
     cwd: Path

@@ -29,7 +29,11 @@ the download. **查看进度** reopens the same task without starting another on
 The updater does not use the workstation or its credentials.
 
 From 0.9.2, manual checks show a short list of changes from the verified APK
-before installation. Choose **立即更新** to install or **稍后** to defer.
+before installation. Choose **立即安装** to open the system installer or **稍后** to defer.
+A deferred or rejected installation keeps **安装更新** available while the
+verified download is cached in this process. Retrying rechecks the digest.
+Manual installs request user confirmation; automatic checks still allow
+unattended installation when Android permits it.
 When Android needs permission, the same list appears above **去授权**.
 Automatic updates still install without an extra confirmation where allowed.
 On the first launch after an upgrade, the app shows changes you have not
@@ -225,7 +229,14 @@ In the app, tap **新建会话**, choose a root and enter a folder. Use **上一
 to go back. Tap **使用当前目录**, choose an Agent, then tap
 **创建会话**. The host opens the session in Kitty and the app waits until
 that session appears in the synced list. Send the first prompt when ready.
-Codex sessions created from the phone start with a read-only sandbox.
+
+Managed Claude sessions default to native approvals, not read-only access. Authenticated operators can confirm full access at launch or switch an idle, supported stream-json session between default and full access. Full access extends beyond the selected directory and survives disconnects. Foreground terminals do not offer switching. [ADR 0071](../docs/decisions/0071-claude-thread-access.md)
+
+Codex starts in a read-only sandbox by default. In an authorized directory,
+**访问权限 → 完全访问** starts a new
+Codex with `--yolo` after confirmation. Every authenticated operator on those
+listeners can launch without sandbox or approvals, even outside the chosen
+directory. This does not affect existing sessions. [ADR 0069](../docs/decisions/0069-codex-launch-access.md)
 Without a launch catalog, start the Agent from the computer's terminal.
 
 ## Connect over ADB

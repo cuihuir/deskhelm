@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from uuid import UUID
 
 TESTS = Path(__file__).resolve().parent
 if str(TESTS) not in sys.path:
@@ -121,6 +122,60 @@ class ClaudeReadinessTests(_DriverCase):
         self.assertEqual(len(self.facts.of(FactKind.READY)), 1)
         self.assertEqual(self.driver.state().catalog["model"], "example-model")
 
+
+class ClaudeAccessTests(_DriverCase):
+    def setUp(self):
+        self.start(lambda cwd, vendor, clock: ClaudeSession(
+            cwd, vendor=vendor, clock=clock, native_id=UUID(int=1), allow_access=True))
+        ref = self.vendor.written.get(timeout=2)["request_id"]
+        self.feed({"type": "control_response", "response": {"subtype": "success", "request_id": ref,
+                   "response": {"current_permission_mode": "default", "account": "private"}}})
+        self.facts.wait_for(FactKind.CATALOG)
+        self.assertEqual(self.driver.state().catalog["access"], "default")
+
+    def change(self, mode):
+        return self.driver.perform(EffectKind.CONFIGURE, {"access": mode, "command_id": "c"})
+
+    def test_permission_change_requires_exact_acknowledgement(self):
+        for invalid in ("read-only", "workspace", "bypassPermissions", "dontAsk"):
+            self.assertIs(self.change(invalid), EffectOutcome.UNSUPPORTED)
+        self.assertIs(self.change("full"), EffectOutcome.ACCEPTED)
+        ref = self.vendor.written.get(timeout=2)["request_id"]
+        self.assertIs(self.change("full"), EffectOutcome.UNDELIVERED)
+        self.assertIs(self.driver.perform(EffectKind.SUBMIT, {"command_id": "x", "text": "test"}), EffectOutcome.UNDELIVERED)
+        self.feed({"type": "control_response", "response": {"request_id": "other", "subtype": "success",
+                   "response": {"mode": "bypassPermissions"}}},
+                  {"type": "control_response", "response": {"request_id": ref, "subtype": "error", "error": "private"}})
+        self.facts.wait_for(FactKind.MESSAGE)
+        self.assertEqual(self.driver.state().catalog["access"], "default")
+        self.assertNotIn("private", repr(self.facts.facts))
+        self.assertFalse(self.facts.of(FactKind.TURN_STARTED))
+        self.assertTrue(self.vendor.written.empty())
+
+    def test_permission_timeout_does_not_retry_or_assume_success(self):
+        self.assertIs(self.change("full"), EffectOutcome.ACCEPTED)
+        self.clock[0] += 6000
+        self.feed()
+        self.facts.wait_for(FactKind.MESSAGE)
+        self.assertEqual(self.driver.state().catalog["access"], "unknown")
+        self.assertIs(self.change("default"), EffectOutcome.UNDELIVERED)
+        self.assertEqual(len(_written(self.vendor)), 1)
+
+    def test_late_success_in_first_batch_after_deadline_is_not_confirmation(self):
+        self.assertIs(self.change("full"), EffectOutcome.ACCEPTED)
+        ref = self.vendor.written.get(timeout=2)["request_id"]
+        self.clock[0] += 6000
+        self.feed({"type": "control_response", "response": {"request_id": ref, "subtype": "success",
+                   "response": {"mode": "bypassPermissions"}}})
+        self.facts.wait_for(FactKind.MESSAGE)
+        self.assertEqual(self.driver.state().catalog["access"], "unknown")
+        self.assertIs(self.driver.perform(EffectKind.SUBMIT, {"command_id": "x", "text": "test"}), EffectOutcome.UNDELIVERED)
+        self.assertTrue(self.vendor.written.empty())
+
+    def test_permission_change_is_refused_while_working(self):
+        self.driver.perform(EffectKind.SUBMIT, {"command_id": "x", "text": "test"})
+        self.assertIs(self.change("full"), EffectOutcome.UNDELIVERED)
+        self.assertEqual([item["type"] for item in _written(self.vendor)], ["user"])
 
 class ClaudeDriverTests(_DriverCase):
     def setUp(self) -> None:

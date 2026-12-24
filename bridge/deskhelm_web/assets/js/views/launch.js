@@ -21,17 +21,26 @@ export function mountLaunch(store, trigger, actions) {
   const up = h("button", { class: "button ghost", text: "上一级", on: { click: () => load(trail.slice(0, -1)) } });
   const folders = h("div", { class: "launch-folders", role: "group", "aria-label": "目录列表" });
   const pages = h("div", { class: "launch-pages" });
-  const agent = h("select", { id: "launch-agent" });
+  const vendors = h("div", { class: "launch-vendors", role: "radiogroup", "aria-label": "Agent" });
+  const standard = h("input", { type: "radio", name: "access", value: "default", checked: true });
+  const full = h("input", { type: "radio", name: "access", value: "full" });
+  const description = h("small");
+  const permission = h("div", { class: "launch-section", role: "radiogroup", "aria-label": "访问权限" },
+    h("div", { class: "launch-caption", text: "访问权限" }),
+    h("div", { class: "launch-modes" },
+      h("label", {}, standard, h("span", {}, "默认审批", description)),
+      h("label", {}, full, h("span", {}, "完全访问", h("small", { text: "跳过操作审批" })))));
+  let agent = "";
   const fields = h("fieldset", {},
-    h("div", { class: "launch-row" }, h("span", { text: "工作目录" }), up),
+    h("div", { class: "launch-row" }, h("span", { class: "launch-caption", text: "工作目录" }), up),
     location, folders, pages,
-    h("label", { for: "launch-agent" }, "Agent", agent));
-  const message = h("p", { role: "status" });
+    h("div", { class: "launch-section" }, h("div", { class: "launch-caption", text: "Agent" }), vendors), permission);
+  const message = h("p", { class: "launch-notice", role: "status" });
   const retry = h("button", { class: "button", text: "重新读取", on: { click: () => load([]) } });
   const create = h("button", { class: "button primary", text: "创建会话", on: { click: submit } });
   dialog.append(
     h("div", { class: "launch-row" }, h("h2", { id: "launch-title", text: "新建会话" }), close),
-    fields, message, h("div", { class: "launch-actions" }, retry, create));
+    fields, h("div", { class: "launch-actions" }, message, retry, create));
   document.body.append(dialog);
 
   let trail = [];
@@ -63,15 +72,23 @@ export function mountLaunch(store, trigger, actions) {
     }
     if (!dialog.open) return;
     const active = catalog?.enabled && (trail.length || catalog.projects.length);
+    permission.hidden = !["codex", "claude"].includes(agent);
+    description.textContent = agent === "claude" ? "按 Claude 规则询问" : "只读沙箱，按需询问";
+    full.disabled = catalog?.[`${agent}_full_access`] !== true;
     fields.hidden = !active;
     fields.disabled = loading || pending || !online;
     create.hidden = !active;
-    create.disabled = fields.disabled || !trail.length || !agent.value || Boolean(notice);
+    create.disabled = fields.disabled || !trail.length || !agent || Boolean(notice);
     create.textContent = pending ? "正在创建…" : "创建会话";
     retry.hidden = !online || loading || pending || !notice;
+    message.classList.toggle("warning", !notice && !pending && !loading && full.checked);
     message.textContent = !online ? "等待电脑连接并同步…" : loading ? "正在读取工作目录…"
       : expected ? "会话已创建，正在同步会话列表…" : pending ? "等待 Agent 就绪。如需登录或确认，请查看电脑上的终端。"
-      : notice || "将在这台电脑上打开一个新的 Kitty 终端。";
+      : notice || (!permission.hidden && full.disabled
+        ? "当前工作站未提供完全访问，请更新电脑端。"
+        : !permission.hidden && full.checked
+          ? "可免审批执行命令、联网并修改目录外文件。"
+          : "在本机 Kitty 终端中打开");
   }
 
   function showChoices() {
@@ -107,9 +124,11 @@ export function mountLaunch(store, trigger, actions) {
           disabled: step < 0 ? !current.page : !catalog.more, on: { click: turn } }));
       }
     }
-    const previous = agent.value;
-    agent.replaceChildren(new Option("选择 Agent", ""), ...catalog.vendors.map((v) => new Option(v.label, v.id)));
-    if (catalog.vendors.some((v) => v.id === previous)) agent.value = previous;
+    standard.checked = true;
+    if (!catalog.vendors.some((v) => v.id === agent)) agent = "";
+    vendors.replaceChildren(...catalog.vendors.map((v) => h("label", {},
+      h("input", { type: "radio", name: "agent", value: v.id, checked: agent === v.id }),
+      h("span", { text: v.label }))));
   }
 
   async function load(next) {
@@ -149,10 +168,17 @@ export function mountLaunch(store, trigger, actions) {
   }
 
   async function submit() {
-    if (!dialog.open || pending || loading || create.disabled || !catalog?.enabled || !trail.length || !agent.value) return;
+    if (!dialog.open || pending || loading || create.disabled || !catalog?.enabled || !trail.length || !agent) return;
     const epoch = store.state.epoch;
     const project = trail.length > 1 ? trail.at(-1).label : trail.at(-1).id;
-    const command = { epoch: catalog.epoch, command_id: newId(), project_id: trail.at(-1).id, agent_id: agent.value };
+    const command = { epoch: catalog.epoch, command_id: newId(), project_id: trail.at(-1).id, agent_id: agent };
+    if (full.checked) {
+      const name = agent === "claude" ? "Claude" : "Codex";
+      if (permission.hidden || full.disabled || !window.confirm(
+        `为 ${location.textContent} 启动完全访问的 ${name}？\n可免审批执行命令、联网并修改工作目录外的文件。断开远程连接不会恢复审批。`)) return;
+      command.access = "full";
+      standard.checked = true;
+    }
     pending = true;
     render();
     const result = await launchSession(command);
@@ -168,7 +194,10 @@ export function mountLaunch(store, trigger, actions) {
     }
   }
 
-  agent.addEventListener("change", () => {
+  permission.addEventListener("change", render);
+  vendors.addEventListener("change", (event) => {
+    agent = event.target.value;
+    standard.checked = true;
     if (notice === errors.launch_busy) notice = "";
     render();
   });
@@ -177,7 +206,8 @@ export function mountLaunch(store, trigger, actions) {
     if (pending) return render();
     catalog = null;
     trail = [];
-    agent.replaceChildren();
+    agent = "";
+    vendors.replaceChildren();
     load([]);
   });
   for (const topic of ["connection", "snapshot", "sessions"]) store.on(topic, render);

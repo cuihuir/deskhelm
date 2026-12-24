@@ -46,7 +46,7 @@ from deskhelm_protocol import (
 )
 from deskhelm_web import WebSurface
 from deskhelm_web.directories import LaunchDirectories
-from playwright.sync_api import Page, Route, sync_playwright
+from playwright.sync_api import Page, Route, expect, sync_playwright
 
 TOKEN = "check-web-page-token-0123456789"
 CODEX = SessionKey("codex", "local-3f2a9c", "deskhelm")
@@ -65,6 +65,7 @@ NATIVE_CLAUDE = (
 CATALOG = {
     "model": "gpt-5.5-codex",
     "reasoning_effort": "medium",
+    "access": "read-only",
     "models": [
         {"id": "gpt-5.5-codex", "name": "GPT-5.5 Codex", "is_default": True, "default_effort": "medium",
          "efforts": [{"id": "low"}, {"id": "medium"}, {"id": "high"}]},
@@ -392,7 +393,7 @@ def shared_session(desktop: Page, mobile: Page, driver: ScriptedDriver, check: C
     for kind, fraction in (("touchStart", 0.8), ("touchMove", 0.6), ("touchMove", 0.4), ("touchMove", 0.2), ("touchEnd", 0)):
         points = [{"x": box["x"] + box["width"] * fraction, "y": box["y"] + 30}] if fraction else []
         touch.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
-    mobile.wait_for_function("document.querySelector('pre.diff').scrollLeft > 0", timeout=5000)
+    expect(diff_block).not_to_have_js_property("scrollLeft", 0, timeout=5000)
     touch.detach()
     check("a touch drag keeps the diff color and scroll inside its pane", mobile.evaluate("""() => {
       const diff = document.querySelector('pre.diff');
@@ -987,6 +988,23 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     check("the model menu can return to the agent's own setting", (reset["model"], reset["effort"]) == (None, None))
     page.keyboard.press("Escape")
 
+    access = page.locator("#session-access")
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    access.select_option("full")
+    check("取消完全访问不派发", access.input_value() == "read-only" and codex.performed.empty())
+    page.once("dialog", lambda dialog: dialog.accept())
+    access.select_option("full")
+    change = codex.take(EffectKind.CONFIGURE)
+    check("权限单独派发，不预报成功", change.get("access") == "full" and "model" not in change
+          and access.input_value() == "read-only")
+    for mode in ("pending", "full"):
+        codex.emit(FactKind.CATALOG, content={"catalog": {**CATALOG, "access": mode}})
+        page.locator(f'#session-access:has(option[value="{mode}"]:checked)').wait_for(timeout=5000)
+        check("权限状态 " + mode, access.is_disabled() == (mode == "pending"))
+    access.select_option("read-only")
+    check("权限可切回只读", codex.take(EffectKind.CONFIGURE).get("access") == "read-only")
+    codex.emit(FactKind.CATALOG, content={"catalog": CATALOG})
+
     # Markdown and tools from the replay window.
     check("a reply renders Markdown code, lists, and tables",
           page.locator(".msg.assistant .md .code pre").count() == 1
@@ -1073,7 +1091,7 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     refused.locator("button", has_text="撤回").click()
     refused.wait_for(state="detached", timeout=5000)
     # The queue empties before the withdrawal's own response restores the text.
-    page.wait_for_function("document.querySelector('#prompt').value === 'not delivered'", timeout=5000)
+    expect(page.locator("#prompt")).to_have_value("not delivered", timeout=5000)
     check("a withdrawn prompt returns to the composer", True)
     page.fill("#prompt", "")
     codex.outcome = EffectOutcome.ACCEPTED
@@ -1260,6 +1278,20 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     page.locator("#session-list .session", has_text="Claude").click()
     page.locator(".msg.user", has_text="Summarize the pricing page").wait_for(timeout=5000)
     check("switching sessions switches the transcript", page.locator("#topbar h1").text_content() == "Claude")
+    catalog = {"model": "", "models": [], "access": "default"}
+    claude.emit(FactKind.CATALOG, content={"catalog": catalog})
+    expect(access).to_have_value("default")
+    check("Claude 只提供默认审批与完全访问", not page.locator(".chip").is_visible()
+          and access.locator("option:not([hidden])").all_text_contents() == ["完全访问", "默认审批"])
+    page.once("dialog", lambda dialog: dialog.accept())
+    access.select_option("full")
+    check("Claude 可开启完全访问", claude.take(EffectKind.CONFIGURE).get("access") == "full")
+    claude.emit(FactKind.CATALOG, content={"catalog": {**catalog, "access": "full"}})
+    expect(access).to_have_value("full")
+    access.select_option("default")
+    check("Claude 可恢复默认审批", claude.take(EffectKind.CONFIGURE).get("access") == "default")
+    claude.emit(FactKind.CATALOG, content={"catalog": catalog})
+    expect(access).to_have_value("default")
     claude.emit(FactKind.MESSAGE, {"message_ref": "c2", "role": "assistant", "phase": "complete"}, {"text": "Second note."})
     page.locator(".msg.assistant", has_text="Second note.").wait_for(timeout=5000)
     drivers["grok"].emit(FactKind.MESSAGE, {"message_ref": "g1", "role": "assistant", "phase": "complete"}, {"text": "Grok news."})
@@ -1376,6 +1408,11 @@ def check_launch(desktop: Page, mobile: Page, path: Path, links: list[BridgeLink
           picker.locator(".launch-path").text_content() == "workspace / 应用开发"
           and picker.locator(".launch-folder").count() == 1
           and picker.evaluate("node => node.scrollWidth <= node.clientWidth"))
+    picker.get_by_role("radio", name="Claude Code").check()
+    picker.get_by_role("radio", name="完全访问").check()
+    check("窄屏显示完全访问警告且无需横向滚动",
+          picker.locator(".launch-notice.warning").is_visible()
+          and picker.evaluate("node => node.scrollWidth <= node.clientWidth"))
     if shots:
         mobile.screenshot(path=str(shots / "mobile-launch.png"))
     picker.get_by_role("button", name="关闭").click()
@@ -1386,7 +1423,51 @@ def check_launch(desktop: Page, mobile: Page, path: Path, links: list[BridgeLink
     picker.get_by_text("没有子目录", exact=False).wait_for()
     create = picker.get_by_role("button", name="创建会话")
     check("launch requires an explicit agent", create.is_disabled())
-    picker.get_by_label("Agent").select_option("claude")
+    picker.get_by_role("radio", name="Codex").check()
+    access = picker.get_by_role("radio", name="默认审批")
+    check("Codex defaults to sandboxed launches", access.is_checked())
+    picker.get_by_role("radio", name="完全访问").check()
+    desktop.once("dialog", lambda dialog: dialog.dismiss())
+    create.click()
+    check("cancelling full access starts no process", not (path.parent / "started").exists() and create.is_enabled())
+    def confirm_launch(route: Route):
+        submissions.append(route.request.post_data_json)
+        route.fulfill(status=403, json={"error": "launch_not_allowed"})
+
+    submissions = []
+    desktop.route("**/api/launch", confirm_launch)
+    desktop.once("dialog", lambda dialog: dialog.accept())
+    create.click()
+    picker.get_by_text("工作目录或 Agent 已不可用", exact=False).wait_for()
+    check("confirmation sends full access once then resets the selection",
+          len(submissions) == 1 and submissions[0]["access"] == "full" and access.is_checked())
+    desktop.unroute("**/api/launch", confirm_launch)
+    picker.get_by_role("button", name="关闭").click()
+    picker = open_picker(desktop)
+    picker.get_by_role("button", name="demo project").click()
+    picker.get_by_text("没有子目录", exact=False).wait_for()
+    picker.get_by_role("radio", name="Codex").check()
+    picker.get_by_role("radio", name="完全访问").check()
+    picker.get_by_role("radio", name="Claude Code").check()
+    check("changing agent forgets full access", access.is_visible() and access.is_checked()
+          and "按 Claude 规则询问" in picker.inner_text())
+    picker.get_by_role("radio", name="完全访问").check()
+    desktop.once("dialog", lambda dialog: dialog.dismiss())
+    picker.get_by_role("button", name="创建会话").click()
+    check("取消 Claude 完全访问不启动进程", not (path.parent / "started").exists())
+    desktop.route("**/api/launch", confirm_launch)
+    desktop.once("dialog", lambda dialog: dialog.accept())
+    create.click()
+    picker.get_by_text("工作目录或 Agent 已不可用", exact=False).wait_for()
+    check("确认 Claude 完全访问仅提交一次并重置选择",
+          len(submissions) == 2 and submissions[-1]["agent_id"] == "claude"
+          and submissions[-1]["access"] == "full" and access.is_checked())
+    desktop.unroute("**/api/launch", confirm_launch)
+    picker.get_by_role("button", name="关闭").click()
+    picker = open_picker(desktop)
+    picker.get_by_role("button", name="demo project").click()
+    picker.get_by_text("没有子目录", exact=False).wait_for()
+    picker.get_by_role("radio", name="Claude Code").check()
     if shots:
         desktop.screenshot(path=str(shots / "desktop-launch.png"))
     writes = []
@@ -1436,11 +1517,12 @@ def main() -> int:
             bridge["server"].start()
 
         drivers = {
-            "codex": ScriptedDriver(capabilities(configure=frozenset({"model", "effort"}),
+            "codex": ScriptedDriver(capabilities(configure=frozenset({"model", "effort", "access"}),
                                                  catalog=frozenset({"models", "mcp", "skills"}),
                                                  user_input=InputSupport.ANSWERABLE,
                                                  prompt_attachment=True)),
-            "claude": ScriptedDriver(capabilities(user_input=InputSupport.ANSWERABLE)),
+            "claude": ScriptedDriver(capabilities(user_input=InputSupport.ANSWERABLE, configure=frozenset({"access"}),
+                                                  catalog=frozenset({"models"}))),
             "grok": ScriptedDriver(capabilities()),
         }
         links = [host(path, key, drivers[key.agent_id]) for key in (CODEX, CLAUDE, GROK)]
@@ -1463,6 +1545,7 @@ def main() -> int:
         executable.write_text('#!/bin/sh\nprintf "%s\\n" "$(pwd)" "$@" > "${0%/*}/started"\n')
         executable.chmod(0o700)
         (path.parent / "claude").symlink_to(executable)
+        (path.parent / "codex").symlink_to(executable)
         with patch.dict("os.environ", {"PATH": directory}):
             web = WebSurface(path, host="127.0.0.1", port=0, access_token=TOKEN,
                              launch_roots=[f"workspace={directory}"])

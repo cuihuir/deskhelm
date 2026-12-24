@@ -506,6 +506,20 @@ class WebSurfaceTests(unittest.TestCase):
         self.assertEqual((bad_id, bad_steer), ((400, {"error": "invalid_control_request"}),) * 2)
         self.assertEqual(self.driver.performed.qsize(), 0)
 
+    def test_access_rejects_mixed_settings_and_cannot_resolve_an_approval(self):
+        web = self._web()
+        caps = replace(self.driver.capabilities, configure=frozenset({"model", "access"}))
+        self.driver.emit(FactKind.CAPABILITIES, {"capabilities": caps.to_dict()})
+        enabled = lambda: self._session(web)["actions"]["configure_session"].get("access_enabled")
+        _wait(enabled)
+        request = {"kind": "configure_session", **KEY.to_dict(), "access": "full", "command_id": "access-1"}
+        for extra in ({"model": None}, {"access": True}, {"access": "--yolo"}, {"sandbox": "custom"}):
+            self.assertEqual(self._post(web, {**request, **extra})[0], 400)
+        self._approval()
+        _wait(lambda: not enabled())
+        self.assertEqual(self._post(web, request)[1]["code"], "undelivered")
+        self.assertEqual(len(self._session(web)["approvals"]), 1)
+
     def test_the_catalog_comes_from_the_bridge_cache(self) -> None:
         self.driver.emit(FactKind.CATALOG, content={"catalog": {"model": "example-model", "models": [], "skills": [],
                                                                  "agent_capabilities": ["fs.read"],

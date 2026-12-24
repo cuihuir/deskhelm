@@ -4,6 +4,8 @@ DeskHelm 让习惯在终端使用编码 Agent 的开发者，离开电脑后仍�
 
 Android 和 Web 都可以回答 Claude 提问。在 Android 上翻查看历史消息后，点击浮动向下箭头可回到最新消息。自 v0.9.0 起，运行 `deskhelm` 可补启动本机服务并打开连接管理，运行 `deskhelm init` 可选择登录自启。手机与工作站在同一局域网时可扫码连接，外网访问需先配置中继。[Linux 安装](../../README.md#install-on-linux) · [下载 Android APK](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk) · [Android 安装与配对](../../android/README.md#install-the-release)
 
+**下一阶段（规划，尚未交付）**：从原生终端扩展到厂商桌面应用。Windows 优先验证 Codex Desktop、Claude Desktop 的 Code 本地会话与 DeepSeek Harness。使用 [Go + Fyne 控制中心](../decisions/0068-desktop-control-center-and-go.md) 配置电脑和手机，保留现有 Linux 工作流。
+
 ## 为什么还需要 DeskHelm
 
 这个项目起于一个具体需求：我在终端让 Codex 改代码，出门后用手机看 diff、回答它的问题。第二天即使没开 DeskHelm，我仍然能用 `codex resume` 继续昨天那条线程；以后再打开 DeskHelm，又能从手机接手。试用 Paseo 和 herdr 数天后，我们决定保留两件事：厂商原生会话可以独立延续，手机也有适合触屏的交互。

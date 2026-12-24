@@ -173,8 +173,11 @@ class _Console:
             print("  1  Web 总览")
             print(f"  2  局域网配对（{self.status['lan']}）")
             print(f"  3  公网配对（{self.status['relay']}）")
+            print("     已认证用户可将支持切换的 Codex 或受管 Claude 会话设为完全访问，不受工作目录授权限制。")
             count = len(self.directories.roots) if self.directories else 0
             print(f"  7  工作目录（{'已授权 ' + str(count) + ' 个' if count else '未授权，选择后可新建会话'}）")
+            if count:
+                print("     已认证用户可新建完全访问的 Codex 或受管 Claude，操作范围不限于授权目录。")
             print("  0  收起菜单，保持服务运行")
             print("  q  退出并停止连接服务")
             if self.directories and self.directories.notice:

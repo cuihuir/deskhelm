@@ -53,6 +53,7 @@ from .app_server_transport import (
     AppServerTransport,
     UnixWebSocketTransport,
 )
+from .tui_permissions import ACCESS_SANDBOX, access_params, reported_access
 from .tui_channel import NativeTuiCallbacks, NativeTuiSender
 from .tui_proxy import (
     CodexTuiProxy,
@@ -64,6 +65,7 @@ from .tui_proxy import (
 _INITIALIZE = "initialize"
 _LOADED_LIST = "loaded_list"
 _LOADED_READ = "loaded_read"
+_ACCESS = "access"
 _RESUME = "resume"
 _TURN_START = "turn_start"
 _TURN_STEER = "turn_steer"
@@ -189,7 +191,7 @@ class CodexAppServerAdapter:
     socket_path: Path
     session: SessionKey
     source_version: str
-    client_version: str = "0.11.0"
+    client_version: str = "0.11.1"
     thread_id: str = ""
     approval_timeout_ms: int = 300_000
     user_input_timeout_ms: int = 300_000
@@ -207,6 +209,12 @@ class CodexAppServerAdapter:
     on_binding: Callable[[str, bool, str], None] | None = None
     on_disconnect: Callable[[], None] | None = None
     _native_reconnecting: bool = field(default=False, init=False)
+    on_access_changed: Callable[[str, str], None] | None = None
+    _access: str = field(default="", init=False)
+    _access_rpc: int | None = field(default=None, init=False)
+    _access_target: str = field(default="", init=False)
+    _access_deadline: float = field(default=0.0, init=False)
+    _access_idle: bool = field(default=False, init=False)
     on_model_settings_changed: Callable[[], None] | None = None
     require_tui_selection: bool = False
     native_tui_factory: Callable[[NativeTuiCallbacks], TuiApprovalProxy] | None = None
@@ -434,6 +442,7 @@ class CodexAppServerAdapter:
                 if self.native_tui_factory is not None:
                     proxy = self.native_tui_factory(NativeTuiCallbacks(
                         select=self._select_native_tui,
+                        select_without_access=lambda result: self._select_native_tui(result, access=False),
                         disconnected=self._disconnect_native_tui,
                         receive=self._receive_native_tui,
                         flush=self._flush_native_tui,
@@ -508,7 +517,7 @@ class CodexAppServerAdapter:
             self._native_reconnecting = self.on_disconnect is not None
             self._change_selection_locked("", disconnected=self._native_reconnecting)
 
-    def _select_native_tui(self, result: dict[str, Any] | None) -> bool:
+    def _select_native_tui(self, result: dict[str, Any] | None, *, access: bool = True) -> bool:
         """Bind to the TUI's confirmed selection on its existing subscription."""
         with self._lock:
             self._connected = self._initialized = False
@@ -539,6 +548,7 @@ class CodexAppServerAdapter:
             self._active_turn_id = self._active_correlation_id = _active_turn_from_resume(result, thread)
             self._native_active_turn_unconfirmed = status.get("type") == "active" and not self._active_turn_id
             self._attached_thread_id = thread_id
+            self._reset_access_locked(result if access else None)
             self._vendor_model_settings = _model_settings(result) or _model_settings(thread)
             self._restart_transport = False
             self._connected = self._initialized = True
@@ -665,6 +675,8 @@ class CodexAppServerAdapter:
         A prompt that does not steer only starts a turn. While one runs it is
         undelivered, and the Bridge keeps it queued (ADR 0059).
         """
+        if self._access_rpc is not None or self._access == "unknown":
+            raise ControlUndelivered("Codex access is unconfirmed")
         if self._native_active_turn_unconfirmed:
             raise ControlUndelivered("Codex has not reported its current turn yet")
         if self._turn_submission_pending:
@@ -802,6 +814,37 @@ class CodexAppServerAdapter:
     def reject(self, command: ControlCommand) -> None:
         self._decide_approval(command, "decline")
 
+    def _reset_access_locked(self, result: dict[str, Any] | None = None) -> None:
+        self._access = ""
+        self._access_idle = False
+        self._access_rpc = None
+        if not result or not (self.require_tui_selection or self.native_tui_factory):
+            return
+        cwd = result.get("cwd")
+        if (isinstance(cwd, str) and cwd and result.get("runtimeWorkspaceRoots") == [cwd]
+                and result["thread"].get("cwd") == cwd and result["thread"].get("ephemeral") is False):
+            self._access = reported_access(result, initial=True)
+
+    def _publish_access_locked(self, notice: str = "") -> None:
+        if self.on_access_changed is not None:
+            self.on_access_changed("pending" if self._access_rpc is not None else self._access, notice)
+
+    def change_access(self, mode: str) -> None:
+        with self._lock:
+            thread = self._attached_thread_id
+            if (not thread or thread != self._subscribed_thread_id or not self._initialized
+                    or not self._access_idle or self._active_turn_id or self._native_active_turn_unconfirmed
+                    or self._turn_submission_pending or self._waiting_on_approval or self._pending_approvals
+                    or self._pending_user_inputs or self._pending_questions or self._access_rpc is not None
+                    or self._access not in ACCESS_SANDBOX or mode not in ACCESS_SANDBOX or mode == self._access):
+                raise ControlUndelivered("Codex access change unavailable")
+            self._access_rpc = self._queue_request_locked(
+                "thread/settings/update", access_params(thread, mode), _ACCESS, thread_id=thread,
+            )
+            self._access_target = mode
+            self._access_deadline = time.monotonic() + self.request_timeout_seconds
+            self._publish_access_locked()
+
     def configure_session(self, command: ControlCommand) -> None:
         self._validate_target(command)
         payload = command.payload
@@ -870,6 +913,7 @@ class CodexAppServerAdapter:
             if models_notice == "":
                 self._model_cache = model_cache
                 self._model_cache_at = time.monotonic()
+            access = "pending" if self._access_rpc is not None else self._access
             model, effort = (
                 (self._model_override, self._effort_override) if self._model_override
                 else self._vendor_model_settings or thread_settings or ("", "")
@@ -878,6 +922,7 @@ class CodexAppServerAdapter:
             "available": True,
             "notice": "",
             "model": model,
+            **({"access": access} if access else {}),
             "reasoning_effort": effort,
             "models": models,
             "models_notice": models_notice,
@@ -1093,6 +1138,7 @@ class CodexAppServerAdapter:
             self._plan_turn_id = ""
             self._subscribed_thread_id = ""
             self._vendor_model_settings = None
+            self._reset_access_locked()
             self._active_turn_id = ""
             self._active_correlation_id = ""
             self._turn_submission_pending = ""
@@ -1195,6 +1241,15 @@ class CodexAppServerAdapter:
                 if "method" in outbound.message:
                     self._discard_unsent_request(request_id)
                 continue
+            if outbound.message.get("method") == "thread/settings/update" and (
+                request_id != self._access_rpc or not self._access_idle or self._active_turn_id
+                or self._pending_approvals or self._pending_user_inputs or self._pending_questions
+                or time.monotonic() >= self._access_deadline
+            ):
+                self._discard_unsent_request(request_id)
+                if receipt is not None:
+                    receipt.set_result(EffectOutcome.UNDELIVERED)
+                continue
             if self.native_tui_factory is not None and request_id not in self._pending_client_requests:
                 if receipt is not None:
                     receipt.set_result(EffectOutcome.UNDELIVERED)
@@ -1217,6 +1272,9 @@ class CodexAppServerAdapter:
         with self._lock:
             request = self._pending_client_requests.pop(request_id, None)
             if request is not None:
+                if request.kind == _ACCESS and request_id == self._access_rpc:
+                    self._access_rpc = None
+                    self._publish_access_locked()
                 if request.wait is not None:
                     request.wait.fail("catalog_unavailable")
                 if request.kind == _TURN_START and self._turn_submission_pending == request.command_id:
@@ -1245,6 +1303,12 @@ class CodexAppServerAdapter:
         with self._lock:
             request = self._pending_client_requests.pop(request_id, None)
         if request is None:
+            return
+        if request.kind == _ACCESS:
+            with self._lock:
+                if self._access_rpc == request_id and "error" in message:
+                    self._access_rpc = None
+                    self._publish_access_locked("Codex 拒绝了权限变更，请检查终端设置。")
             return
         if request.wait is not None:
             if "error" in message:
@@ -1484,6 +1548,7 @@ class CodexAppServerAdapter:
         with self._lock:
             self._attached_thread_id = thread_id
             self._resume_thread_id = thread_id
+            self._reset_access_locked(result)
             self._vendor_model_settings = _model_settings(result) or _model_settings(thread)
             if not self._active_turn_id:
                 self._active_turn_id = active_turn_id
@@ -1515,6 +1580,17 @@ class CodexAppServerAdapter:
             settings = params.get("threadSettings")
             selection = _model_settings(settings, effort_field="effort") if isinstance(settings, dict) else None
             with self._lock:
+                if (self._access and self._attached_thread_id
+                        and params.get("threadId") == self._attached_thread_id == self._subscribed_thread_id):
+                    mode = reported_access(settings) if isinstance(settings, dict) else ""
+                    # 只有当前订阅的实际策略能确认；空 RPC 回执不代表生效。
+                    if self._access_rpc is not None and mode != self._access_target:
+                        # 旧通知或并发终端设置不能提前解除等待。
+                        self._access = mode or "unknown"
+                    elif mode != self._access or self._access_rpc is not None:
+                        self._access = mode or "unknown"
+                        self._access_rpc = None
+                        self._publish_access_locked()
                 if (
                     selection is not None
                     and params.get("threadId") == self._attached_thread_id == self._subscribed_thread_id
@@ -1564,6 +1640,7 @@ class CodexAppServerAdapter:
                 self._subscribed_thread_id = ""
                 self._plan_turn_id = ""
                 self._vendor_model_settings = None
+                self._reset_access_locked()
                 if not self.thread_id:
                     self._resume_thread_id = ""
                 self._active_turn_id = ""
@@ -1759,6 +1836,7 @@ class CodexAppServerAdapter:
             self._subscribed_thread_id = ""
             self._resume_thread_id = thread_id
             self._vendor_model_settings = None
+            self._reset_access_locked()
             self._active_turn_id = ""
             self._active_correlation_id = ""
             self._turn_submission_pending = ""
@@ -1785,6 +1863,7 @@ class CodexAppServerAdapter:
         self._submitted_prompts.clear()
         self._model_override = self._effort_override = ""
         self._vendor_model_settings = None
+        self._reset_access_locked()
         self._model_cache.clear()
         self._model_cache_at = 0.0
         for request in self._pending_client_requests.values():
@@ -2066,6 +2145,7 @@ class CodexAppServerAdapter:
                 return
             if isinstance(status_value, dict) and status_value.get("type") in ("idle", "systemError"):
                 self._native_active_turn_unconfirmed = False
+            self._access_idle = isinstance(status_value, dict) and status_value.get("type") == "idle"
             if waiting == self._waiting_on_approval:
                 return
             self._waiting_on_approval = waiting
@@ -2079,6 +2159,10 @@ class CodexAppServerAdapter:
         failed_commands: list[str] = []
         failed_loaded_reads: list[_ClientRequest] = []
         with self._lock:
+            if self._access_rpc is not None and now >= self._access_deadline:
+                self._access_rpc = None
+                self._access = "unknown"
+                self._publish_access_locked("未能确认 Codex 权限。请在电脑终端核对并重新选择权限。")
             expired = tuple(
                 request_id
                 for request_id, request in self._pending_client_requests.items()

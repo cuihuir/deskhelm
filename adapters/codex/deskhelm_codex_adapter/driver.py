@@ -158,7 +158,7 @@ class CodexSession:
         *,
         socket_path: Path,
         runtime_version: str,
-        adapter_version: str = "0.11.0",
+        adapter_version: str = "0.11.1",
         tui_proxy_socket_path: Path | None = None,
         approvals: ApprovalSupport = ApprovalSupport.ANSWERABLE,
         user_input: InputSupport = InputSupport.ANSWERABLE,
@@ -180,7 +180,7 @@ class CodexSession:
             approval_overflow=ApprovalOverflow.NATIVE_UI,
             user_input=user_input,
             resume=True,
-            configure=frozenset({"model", "effort"}),
+            configure=frozenset({"model", "effort", "access"}),
             catalog=frozenset({"models", "mcp", "skills"}),
         )
         self._key = AdapterSessionKey(session.agent_id, session.session_id, session.project_id)
@@ -192,6 +192,7 @@ class CodexSession:
             tui_proxy_socket_path=tui_proxy_socket_path,
             on_binding=self._on_binding if bind is not None else None,
             on_disconnect=self._on_disconnect if suspend is not None else None,
+            on_access_changed=self._access_changed,
             on_model_settings_changed=lambda: self._refresh_catalog(retry_if_busy=True),
             **adapter_options,
         )
@@ -215,6 +216,7 @@ class CodexSession:
         self._submitting: set[str] = set()
         self._attention = False
         self._requests: dict[str, OpenRequest] = {}
+        self._access = ""
         self._catalog: dict[str, Any] | None = None
         self._catalog_at = 0.0
         self._refreshing = False
@@ -369,7 +371,25 @@ class CodexSession:
         if not self._adapter.after_delivery(forget):
             forget(True)
 
+    def _access_changed(self, access: str, notice: str) -> None:
+        with self._lock:
+            self._access = access
+            if self._ready and notice:
+                self._emit(FactKind.MESSAGE, {"role": "system", "phase": "complete", "message_ref": uuid.uuid4().hex},
+                           {"text": notice})
+            if self._ready and self._catalog is not None:
+                self._catalog = {**self._catalog, "access": access}
+                self._emit(FactKind.CATALOG, content={"catalog": self._catalog})
+
     def _configure(self, payload: dict[str, Any]) -> EffectOutcome:
+        if "access" in payload:
+            if set(payload) != {"access", "command_id"}:
+                return EffectOutcome.UNSUPPORTED
+            try:
+                self._adapter.change_access(payload["access"])
+            except RuntimeError:
+                return EffectOutcome.UNDELIVERED
+            return EffectOutcome.ACCEPTED
         with self._lock:
             fresh = self._catalog_at > 0 and time.monotonic() - self._catalog_at < CATALOG_FRESH_SECONDS
         if not fresh:
@@ -444,6 +464,7 @@ class CodexSession:
             self._turn = self._pending_turn = None
             self._submitting.clear()
             self._requests.clear()
+            self._access = ""
             self._catalog, self._catalog_at = None, 0.0
             self._suspend()
 
@@ -461,6 +482,7 @@ class CodexSession:
                 self._turn = self._pending_turn = None
                 self._submitting.clear()
                 self._requests.clear()
+                self._access = ""
                 self._catalog, self._catalog_at = None, 0.0
                 bind(None)
             if not subscribed or self._binding is not None or self._closed.is_set():
@@ -726,6 +748,8 @@ class CodexSession:
                 not changed and isinstance(catalog, dict) and catalog.get("available")
                 and len(json.dumps(catalog)) <= MAX_CATALOG_BYTES
             ):
+                if self._access:
+                    catalog = {**catalog, "access": self._access}
                 self._catalog = catalog
                 if catalog.get("models_notice") == "":
                     self._catalog_at = time.monotonic()

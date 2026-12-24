@@ -863,6 +863,8 @@ class Core:
         if command.kind is CommandKind.CONFIGURE_SESSION:
             if not set(command.payload) <= capabilities.configure:
                 return ResultCode.UNSUPPORTED
+            if "access" in command.payload and (record.queue or record.tickets or not self._turn_free(record)):
+                return ResultCode.UNDELIVERED
             return EffectKind.CONFIGURE, dict(command.payload), None
         approval_id = command.payload["approval_id"]
         if approval_id in record.decided:

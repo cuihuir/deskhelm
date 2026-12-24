@@ -448,8 +448,9 @@ Hardware transport decisions remain open.
 
 - Sessions start from the terminal or an explicitly enabled Android/Web
   launch catalog (ADR 0061). Use terminal shortcuts for the
-  TUI dashboard and settings. Keep the desktop footprint to CLI, TUI, and
-  an optional browser. The native Android App and desktop Web share the operator projection.
+  TUI dashboard and settings. 保留 CLI、TUI 和可选 Web；按 ADR 0068 增加可选的 Go + Fyne 跨平台控制中心，
+  项目分组件迁移到 Go。Windows 优先验证 Codex Desktop、Claude Desktop Code、
+  DeepSeek Harness 桌面会话，不以 PowerShell CLI 为前置。WSL 仅按 Linux 说明。 The native Android App and desktop Web share the operator projection.
   Each owns its controls and layout. Mobile browser checks cover Web
   breakpoints; Android acceptance runs the installed APK. See the
   [surface design proposal](docs/architecture/mobile-native-sessions.md)
@@ -766,6 +767,12 @@ service and existing proxies separate. Run `tests.test_public_link` with
 the root uv project and `sh android/tests/check-pairing.sh` with the Android
 SDK and JDK (ADR 0050).
 
+`deskhelm relay setup USER@IPv4 [--name NAME]` 从工作站经已验证的管理 SSH
+部署新的可信自建网关。只传公开配置，保留已有身份和服务。使用隔离的临时
+HTTPS 端点检查转发、TLS 和 401。命名网关用 `deskhelm relay --name NAME`
+单独连接。运行 `tests.test_relay_setup` 和 `tests.test_public_link`；不要在日常
+网关试装。官方服务隔离提案见 ADR 0067。
+
 `deskhelm relay` executes the workstation's saved `deskhelm/relay/connect`
 launcher under the user's XDG config directory (default `~/.config`) in the
 current terminal. Bare `deskhelm` resolves that launcher's `link` options through a
@@ -784,6 +791,23 @@ The local Kitty host reports the actual ready Bridge key (ADRs 0051, 0061).
 Do not send a prompt to initialize an empty session. Run
 `uv run --locked python -m unittest tests.test_native_launch tests.test_settings`
 and the Chrome and installed APK checks after launch changes.
+
+Web/Android 在已授权目录新建 Codex 时默认提供权限选择，无额外启动参数。
+默认只读、按需审批；已认证用户可以确认后新建 `--yolo` 进程。
+服务端校验 `access` 并将其纳入回执冲突判断。不得记忆完全访问选择、
+通过新建流程改变已有会话或自动回答审批（ADR 0069）。
+
+已有 Codex 线程的权限切换独立于目录授权（ADR 0070）。只允许已认证 operator
+在已验证、空闲、无待处理请求和排队的目标上单独发送 `configure_session.access`。
+只映射内建策略；`thread/settings/update` 的空响应不确认权限，须等同一订阅的
+`thread/settings/updated`。不得重试或改写全局设置。测试 `tests.test_codex_host`、
+`tests.test_replay_transcripts`、`tests.test_web_surface` 以及两端安装验收。
+
+Claude 仅对持有 UUID、支持原生预授权的受管 stream-json 进程开放权限切换（ADR 0071）。
+默认启动保留 `default`，只有明确确认的新建请求可直接启动 `bypassPermissions`。
+沿用 operator、空闲和二次确认限制；只按原生初始模式及匹配请求 ID 和目标模式的
+`set_permission_mode` 回执确认切换。不得替前台接受警告或修改全局配置。
+测试 `tests.test_claude_resume`、`tests.test_drivers`、回放及 Web 和 Android 仅权限会话。
 
 The Android settings page contains Appearance and About. Android 0.8.0+
 checks GitHub's latest stable DeskHelm release on a 12-hour JobScheduler

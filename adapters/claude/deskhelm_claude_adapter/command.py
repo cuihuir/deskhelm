@@ -14,8 +14,11 @@ from .discovery import _read_cli, active_session
 
 def claude_argv(
     native_id: UUID | None = None, *, resume: bool = False, executable: str = "claude",
+    allow_access: bool = False, full_access: bool = False,
 ) -> list[str]:
     """Start one long-lived Claude stream. The prompt is never an argument."""
+    if full_access and (resume or not allow_access or native_id is None):
+        raise ValueError("full access requires a new managed Claude session")
     if resume and native_id is None:
         raise ValueError("a native UUID is required to resume Claude")
     argv = [
@@ -28,7 +31,7 @@ def claude_argv(
         "--verbose",
         "--include-partial-messages",
         "--permission-mode",
-        "default",
+        "bypassPermissions" if full_access else "default",
         "--permission-prompts",
         "host",
         # Without this, -p never sends can_use_tool and silently denies every
@@ -37,6 +40,8 @@ def claude_argv(
         "stdio",
         "--strict-mcp-config",
     ]
+    if allow_access:
+        argv.append("--allow-dangerously-skip-permissions")
     if native_id is not None:
         argv.extend(("--resume" if resume else "--session-id", str(native_id)))
     if resume:

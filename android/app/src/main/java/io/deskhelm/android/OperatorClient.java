@@ -405,16 +405,16 @@ public final class OperatorClient {
 
     void loadLaunchCatalog(String requestedHost, long requestedGeneration, String epoch,
                            OperatorLaunch.Folder folder, LaunchListener listener) {
-        startLaunch(requestedHost, requestedGeneration, epoch, null, null, null, folder, listener);
+        startLaunch(requestedHost, requestedGeneration, epoch, null, null, null, false, folder, listener);
     }
 
     void launchSession(String requestedHost, long requestedGeneration, String launchEpoch, String project,
-                       String vendor, String id, OperatorLaunch.Folder folder, LaunchListener listener) {
+                       String vendor, String id, boolean fullAccess, OperatorLaunch.Folder folder, LaunchListener listener) {
         if (!OperatorLaunch.validTarget(project, vendor) || !validLaunchId(launchEpoch, id)) {
             main.post(() -> { if (!closed) listener.onReply(null, "invalid_launch_request"); });
             return;
         }
-        startLaunch(requestedHost, requestedGeneration, launchEpoch, project, vendor, id, folder, listener);
+        startLaunch(requestedHost, requestedGeneration, launchEpoch, project, vendor, id, fullAccess, folder, listener);
     }
 
     private static boolean validLaunchId(String epoch, String id) {
@@ -422,7 +422,7 @@ public final class OperatorClient {
     }
 
     private void startLaunch(String requestedHost, long requestedGeneration, String launchEpoch, String project,
-                             String vendor, String id, OperatorLaunch.Folder folder, LaunchListener listener) {
+                             String vendor, String id, boolean fullAccess, OperatorLaunch.Folder folder, LaunchListener listener) {
         if (closed) return;
         Attempt attempt = visibleAttempt;
         boolean catalog = id == null;
@@ -435,7 +435,7 @@ public final class OperatorClient {
             return;
         }
         LaunchRequest request = new LaunchRequest(attempt, view.snapshot.optString("epoch"),
-                launchEpoch, project, vendor, id, folder, listener);
+                launchEpoch, project, vendor, id, fullAccess, folder, listener);
         if (!attempt.reserve(request)) {
             main.post(() -> { if (!closed) listener.onReply(null, "command_not_sent"); });
             return;
@@ -924,7 +924,8 @@ public final class OperatorClient {
                 if (session.optInt("max_attachment_bytes") <= 0) return "unsupported";
             }
             if ("configure_session".equals(send.kind)) {
-                if (!SessionSettings.supports(session, "model")) return "unsupported";
+                if (send.changesAccess ? !SessionSettings.accessEnabled(session)
+                        : !SessionSettings.supports(session, "model")) return "unsupported";
                 if (send.settingsRevision <= 0 || SessionSettings.revision(session) != send.settingsRevision) {
                     return "catalog_changed";
                 }
@@ -960,7 +961,8 @@ public final class OperatorClient {
             if (!canWrite(expectedGeneration, epoch)) return false;
             JSONObject session = OperatorProjection.session(snapshot, key);
             return revision > 0 && SessionSettings.revision(session) == revision
-                    && "active".equals(session.opt("lifecycle")) && SessionSettings.supports(session, "model");
+                    && "active".equals(session.opt("lifecycle"))
+                    && (SessionSettings.supports(session, "model") || SessionSettings.supports(session, "access"));
         }
 
         synchronized boolean reserve(LaunchRequest request) {
@@ -1020,6 +1022,7 @@ public final class OperatorClient {
         final String key;
         final String kind;
         final long settingsRevision;
+        final boolean changesAccess;
         final String approvalId;
         final byte[] bytes;
         final byte[] attachmentData;
@@ -1039,6 +1042,7 @@ public final class OperatorClient {
             key = OperatorProjection.target(value);
             kind = OperatorProjection.text(value, "kind");
             this.settingsRevision = settingsRevision;
+            changesAccess = value.has("access");
             switch (kind) {
                 case "approve":
                 case "reject":
@@ -1202,6 +1206,7 @@ public final class OperatorClient {
         final String bridgeEpoch;
         final String launchEpoch;
         final OperatorLaunch.Folder folder;
+        final boolean fullAccess;
         final String project;
         final String vendor;
         final String id;
@@ -1213,11 +1218,12 @@ public final class OperatorClient {
         private boolean delivered;
 
         LaunchRequest(Attempt attempt, String bridgeEpoch, String launchEpoch, String project,
-                      String vendor, String id, OperatorLaunch.Folder folder, LaunchListener listener) {
+                      String vendor, String id, boolean fullAccess, OperatorLaunch.Folder folder, LaunchListener listener) {
             this.attempt = attempt;
             generation = view.generation;
             this.bridgeEpoch = bridgeEpoch;
             this.launchEpoch = launchEpoch;
+            this.fullAccess = fullAccess;
             this.folder = folder;
             this.project = project;
             this.vendor = vendor;
@@ -1238,8 +1244,10 @@ public final class OperatorClient {
         }
 
         private void submit() throws JSONException, InterruptedException {
-            byte[] body = new JSONObject().put("epoch", launchEpoch).put("command_id", id)
-                    .put("project_id", project).put("agent_id", vendor).toString().getBytes(StandardCharsets.UTF_8);
+            JSONObject command = new JSONObject().put("epoch", launchEpoch).put("command_id", id)
+                    .put("project_id", project).put("agent_id", vendor);
+            if (fullAccess) command.put("access", "full");
+            byte[] body = command.toString().getBytes(StandardCharsets.UTF_8);
             try {
                 OperatorLaunch.Reply reply = request("/api/launch", body);
                 if (!reply.pending()) {

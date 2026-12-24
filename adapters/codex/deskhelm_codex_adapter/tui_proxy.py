@@ -30,7 +30,7 @@ from .app_server_transport import (
     WEBSOCKET_GUID,
 )
 from .tui_channel import NativeTuiCallbacks, NativeTuiChannel, NativeTuiWorkspace, NativeWorkspaceRead
-from .tui_permissions import CodexLaunchPermissions
+from .tui_permissions import ACCESS_SANDBOX, CodexLaunchPermissions
 
 
 _COMMAND_APPROVAL_METHOD = "item/commandExecution/requestApproval"
@@ -888,6 +888,10 @@ class CodexTuiProxy:
         permissions = self.launch_permissions
         method = message.get("method")
         native_channel = self._native_channel if track_approvals else None
+        if native_channel is not None and method == "initialize":
+            params = message.get("params")
+            caps = params.get("capabilities") if isinstance(params, dict) else None
+            native_channel.experimental = isinstance(caps, dict) and caps.get("experimentalApi") is True
         if workspace is not None and workspace.pending is not None and "method" in message:
             rpc_id = message.get("id")
             if rpc_id == workspace.pending.original_id:
@@ -1006,7 +1010,9 @@ class CodexTuiProxy:
         if method in ("turn/start", "turn/steer", "turn/interrupt") and not matches:
             self._retire_native_selection(channel)
         permissions = self.launch_permissions
-        if matches and (method == "turn/start" or (method == "thread/settings/update" and permissions is not None)):
+        if permissions is not None and channel.access:
+            permissions = CodexLaunchPermissions(permissions.cwd, ACCESS_SANDBOX[channel.access], native_defaults=True)
+        if matches and method in ("turn/start", "thread/settings/update"):
             if channel.changes_workspace(params) or (permissions is not None and permissions.changes_policy(params)):
                 self._retire_native_selection(channel)
         if selection is None:

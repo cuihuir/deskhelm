@@ -1,0 +1,10 @@
+{"type":"header","format":"deskhelm-replay-v1","runtime":"claude","scenario":"thread-access","source_type":"synthetic","notes":"Claude Code 2.1.312 stream-json 合成：控制请求切换与恢复权限，无提示词或模型轮次。"}
+{"type":"outbound","frame":{"type":"control_request","request_id":"$init","request":{"subtype":"initialize"}}}
+{"type":"inbound","frame":{"type":"control_response","response":{"subtype":"success","request_id":"$init","response":{"current_permission_mode":"default"}}}}
+{"type":"control","kind":"configure_session","access":"full"}
+{"type":"outbound","frame":{"type":"control_request","request_id":"$full","request":{"subtype":"set_permission_mode","mode":"bypassPermissions"}}}
+{"type":"inbound","frame":{"type":"control_response","response":{"subtype":"success","request_id":"$full","response":{"mode":"bypassPermissions"}}}}
+{"type":"control","kind":"configure_session","access":"default"}
+{"type":"outbound","frame":{"type":"control_request","request_id":"$restore","request":{"subtype":"set_permission_mode","mode":"default"}}}
+{"type":"inbound","frame":{"type":"control_response","response":{"subtype":"success","request_id":"$restore","response":{"mode":"default"}}}}
+{"type":"events","kinds":[]}

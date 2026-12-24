@@ -87,8 +87,11 @@ def main(argv: list[str] | None = None) -> int:
     _session_arguments(parser)
     _codex_arguments(parser)
     _claude_arguments(parser)
+    parser.add_argument("--claude-full-access", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_intermixed_args(argv)
     _check_claude_arguments(parser, args)
+    if args.claude_full_access and (args.agent != "claude" or args.command):
+        parser.error("--claude-full-access requires a new Claude session")
     codex_only = (args.yolo, args.voice, args.default_source, args.check, args.tui,
                   args.prepare_empty_thread, args.codex_sandbox != "read-only")
     if args.agent != "codex" and any(codex_only):
@@ -241,6 +244,11 @@ def _run_claude(cwd: Path, socket_path: Path, project_id: str, args: argparse.Na
         print("deskhelm host: this Claude CLI cannot verify a native resume", file=sys.stderr)
         return 1
     selected_id = native_id if resume or b"--session-id" in flags else None
+    allow_access = selected_id is not None and b"--allow-dangerously-skip-permissions" in flags
+    full_access = getattr(args, "claude_full_access", False)
+    if full_access and not allow_access:
+        print("deskhelm host: Claude does not support access switching", file=sys.stderr)
+        return 1
     binding = uuid4().hex
     prefix = (args.session_id or "claude")[:MAX_IDENTITY_CHARS - len(binding) - 1].rstrip()
     session = SessionKey("claude", f"{prefix}-{binding}", project_id)
@@ -250,6 +258,7 @@ def _run_claude(cwd: Path, socket_path: Path, project_id: str, args: argparse.Na
     driver = ClaudeSession(
         cwd, runtime_version=runtime_version(executable), native_id=selected_id,
         resume=resume, executable=executable, on_native_confirmed=announce,
+        allow_access=allow_access, full_access=full_access,
     )
 
     def stop(signum, frame) -> None:

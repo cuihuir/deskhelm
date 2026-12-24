@@ -69,7 +69,7 @@ it:
 | `approval_overflow` | `decline`, `native_ui` |
 | `user_input` | `answerable`, `native_ui`, `none` |
 | `resume` | boolean |
-| `configure` | subset of `["model", "effort"]` |
+| `configure` | subset of `["model", "effort", "access"]` |
 | `catalog` | subset of `["models", "mcp", "skills"]` |
 | `presence_only` | optional boolean, defaults to `false` and omitted when false |
 | `prompt_attachment` | optional boolean, true when the host accepts an attachment reference on submit |
@@ -149,7 +149,7 @@ The Bridge asks the host to act:
 | `interrupt` | — |
 | `respond` | `provider_ref`, `decision` (`approve`, `reject`) |
 | `answer` | `provider_ref`, `answers` |
-| `configure` | `model` and/or `effort` |
+| `configure` | `model` and/or `effort`, or `access` alone |
 
 The host answers every effect promptly with
 `{"type": "effect_result", "effect_id": "…", "outcome": "accepted"}`.
@@ -255,7 +255,7 @@ has let it go.
 | `approve`, `reject` | `approval_id` | operator, voice, device |
 | `answer` | `approval_id` of an input request, `answers` by question id | operator |
 | `dismiss_input` | `approval_id` of a non-blocking input request | operator |
-| `configure_session` | `model` and/or `effort` | operator |
+| `configure_session` | `model` and/or `effort`, or `access` alone | operator |
 
 `issued_by` must equal the client's `client_id`. Every valid command gets one
 `command_result` with `command_id`, `status` (`accepted`, `rejected`),
@@ -348,3 +348,7 @@ objects with `ref` (64 lowercase hex digits), `name` (plain filename up to
 `bytes` (1–8388608), and optional `source` (`deskhelm-image:` plus that ref)
 for a rewritten Markdown destination. The operator interaction payload retains
 these fields. No image data, local paths or upload handles travel in them.
+
+### 当前线程权限（ADR 0070、0071）
+
+仅 operator 可单独发送 `access`：Codex 接受 `read-only`、`workspace` 或 `full`；Claude 受管流接受 `default`（厂商默认审批，非只读）或 `full`。要求空闲、无排队和待处理请求。HTTP `actions.configure_session.access_enabled` 表示当前可操作性；宿主复核。`dispatched` 不确认生效，operator catalog 的 `access` 只取厂商确认值或 `pending`、`unknown`；缺省不提供入口。

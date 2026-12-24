@@ -143,6 +143,14 @@ Agents under that root, including the root itself. To allow only one
 directory use `--launch-project`. Both options can be repeated. Keep Kitty
 available in the workstation's graphical session. [Launch contract](../docs/decisions/0061-operator-directory-browser.md)
 
+
+Managed Claude sessions default to native approvals, not read-only access. Authenticated operators can confirm full access at launch or switch an idle, supported stream-json session between default and full access. Full access extends beyond the selected directory and survives disconnects. Foreground terminals do not offer switching. [ADR 0071](../docs/decisions/0071-claude-thread-access.md)
+
+Granting a launch directory also allows every authenticated operator on that
+listener to choose full access for a new Codex process. The default remains
+read-only with on-request approvals. Confirming full access starts Codex with
+`--yolo`; the selected directory is not a containment boundary. [ADR 0069](../docs/decisions/0069-codex-launch-access.md)
+
 The Android app pairs with `deskhelm pair` on the LAN. Its terminal QR
 pins the TLS certificate and grants one device credential. The listener shares
 the operator projection with the page. In standalone pairing, use `1` for the URI,

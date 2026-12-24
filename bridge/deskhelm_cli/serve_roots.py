@@ -99,7 +99,8 @@ class RootMenu:
                 print("  1  确认移除授权，已启动的 Agent 继续运行")
             else:
                 print("保存后，本次及以后启用的 Web、局域网和公网中继的已认证用户")
-                print("都可浏览此目录及其子目录，并在其中启动 Agent。\n")
+                print("都可浏览此目录及其子目录，并在其中启动 Agent。")
+                print("完全访问的 Codex 或受管 Claude 可免审批执行命令、修改目录外的文件。\n")
                 print("  1  确认授权并保存")
         elif self.folder is not None:
             print(f"{self.folder}\n")

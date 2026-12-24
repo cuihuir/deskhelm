@@ -39,7 +39,7 @@ from deskhelm_client.transcript import Transcript
 from deskhelm_host.attachments import MAX_FILE_BYTES, AttachmentError, stage_attachment
 from deskhelm_host.images import media_type, read_image
 from deskhelm_protocol import SessionKey
-from deskhelm_protocol.model import MAX_IDENTITY_CHARS, MAX_LABEL_CHARS, MAX_TEXT_CHARS, answers_field
+from deskhelm_protocol.model import ACCESS_MODES, MAX_IDENTITY_CHARS, MAX_LABEL_CHARS, MAX_TEXT_CHARS, answers_field
 
 from .directories import Directory
 from .http import COMMAND_ID, WebHttp
@@ -71,6 +71,7 @@ _CATALOG_FIELDS = (
     "skills",
     "skills_notice",
     "settings_scope",
+    "access",
     "truncated",
 )
 
@@ -447,6 +448,11 @@ def _control(value: object) -> tuple[str, SessionKey, dict[str, Any], str | None
         # Answers by question id; the protocol's own check bounds them.
         answers = answers_field(value.get("answers"))
         return kind, key, {"approval_id": _identity(value.get("approval_id")), "answers": answers}, command_id
+    if kind == "configure_session" and "access" in value:
+        if (value.keys() != {"agent_id", "session_id", "project_id", "kind", "command_id", "access"}
+                or not command_id or value["access"] not in ACCESS_MODES):
+            raise ValueError("invalid access change")
+        return kind, key, {"access": value["access"]}, command_id
     if kind == "configure_session":
         payload: dict[str, Any] = {}
         for name in ("model", "effort"):
@@ -484,12 +490,15 @@ def _actions(view: dict[str, Any], capabilities: dict[str, Any]) -> dict[str, di
 
     unsupported = {"state": "unavailable", "reason": "unsupported"}
     fields = capabilities.get("configure") or []
+    configure = action(fields=fields) if fields else unsupported
+    if "access" in fields:
+        configure["access_enabled"] = not (blocked or queues or view.get("approvals"))
     return {
         # ``steer``: a prompt sent now can join the running turn.
         "submit_prompt": action(queues=queues, steer=steer and running),
         "steer_prompt": action() if steer else unsupported,
         "interrupt": action("" if running else "no_active_turn") if capabilities.get("interrupt") else unsupported,
-        "configure_session": action(fields=fields) if fields else unsupported,
+        "configure_session": configure,
     }
 
 

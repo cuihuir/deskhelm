@@ -134,6 +134,14 @@ class ClaudeStartupProofTests(unittest.TestCase):
 
 
 class ClaudeNativeCommandTests(unittest.TestCase):
+    def test_arming_access_keeps_default_approvals_until_explicitly_selected(self):
+        for full, mode in ((False, "default"), (True, "bypassPermissions")):
+            argv = command.claude_argv(NATIVE_ID, allow_access=True, full_access=full)
+            self.assertIn("--allow-dangerously-skip-permissions", argv)
+            self.assertEqual(argv[argv.index("--permission-mode") + 1], mode)
+        with self.assertRaises(ValueError):
+            command.claude_argv(NATIVE_ID, allow_access=True, full_access=True, resume=True)
+
     def test_fresh_and_resume_use_only_the_corresponding_native_option(self) -> None:
         fresh = command.claude_argv(NATIVE_ID)
         resumed = command.claude_argv(NATIVE_ID, resume=True)
@@ -237,6 +245,23 @@ class ClaudeHostStartupTests(unittest.TestCase):
         host.BridgeLink.return_value.start.assert_called_once()
         self.assertIs(host.BridgeLink.call_args.kwargs["capture_state"], driver.state)
         self.assertIsInstance(ClaudeSession.call_args.kwargs["native_id"], UUID)
+
+    def test_full_access_requires_a_new_managed_process_with_native_support(self):
+        from deskhelm_claude_adapter.driver import ClaudeSession
+
+        args = ["claude", "--agent-workdir", str(self.cwd), "--no-start-bridge", "--claude-full-access"]
+        self.assertEqual(host.main(args), 1)
+        with self.assertRaises(SystemExit):
+            host.main([*args, "resume", str(NATIVE_ID)])
+        with self.assertRaises(SystemExit):
+            host.main(["grok", "--claude-full-access"])
+        ClaudeSession.assert_not_called()
+        ClaudeSession.return_value.wait.return_value = 0
+        with patch.object(command, "native_flags", return_value=NATIVE_FLAGS | {b"--allow-dangerously-skip-permissions"}):
+            for full in (False, True):
+                self.assertEqual(host.main(args if full else args[:-1]), 0)
+                self.assertTrue(ClaudeSession.call_args.kwargs["allow_access"])
+                self.assertIs(ClaudeSession.call_args.kwargs["full_access"], full)
 
     def test_explicit_resume_on_unsupported_cli_never_starts_a_vendor(self) -> None:
         from deskhelm_claude_adapter.driver import ClaudeSession

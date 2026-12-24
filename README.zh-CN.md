@@ -1,7 +1,7 @@
 <h1 align="center"><img src="bridge/deskhelm_web/assets/icon.svg" alt="" width="36" height="36" align="absmiddle">&nbsp; DeskHelm</h1>
 
-<p align="center"><strong>在手机上，接着用终端里的 Codex 或 Claude Code。</strong><br>
-Agent 跑在你的 Linux 工作站。拿起手机或打开浏览器，就能接手同一条会话。</p>
+<p align="center"><strong>一个入口，管理不同厂商的编程 Agent。</strong><br>
+在电脑上开始工作，离开工位后用手机或浏览器继续同一条会话。</p>
 
 <p align="center">
   <a href="#安装与试用"><strong>安装 Linux 版</strong></a> &nbsp;·&nbsp;
@@ -19,7 +19,17 @@ Agent 跑在你的 Linux 工作站。拿起手机或打开浏览器，就能接�
   <sub>同一段脚本演示对话，分别截自桌面浏览器和 Android 真机。</sub>
 </p>
 
-离开工位前，你让 Agent 跑测试。它需要批准时，拿起手机就能核对命令、批准一次、读到结果。回到键盘前，可以在原来的终端接着问。退出以后，原生 CLI 仍能恢复这段对话。打开页面、查看 diff、断线重连都不会额外触发模型调用。
+## DeskHelm 是什么？
+
+DeskHelm 是面向不同厂商编程 Agent 的跨平台会话控制中心。它连接你已经在用的工具，不替代厂商客户端，也不把电脑屏幕搬到手机上。
+
+- **找到任务**：看哪些会话还在工作，哪些在等你决定，哪些只是被发现、还不能接管。
+- **接着操作**：在手机上核对命令和代码改动、处理审批、回答问题或发出下一条指令。回到电脑后，原来的会话仍能继续。
+- **掌握连接**：Agent 在你的电脑上运行，完整历史和恢复由厂商负责。查看会话、翻阅改动和断线重连不会额外触发模型调用。
+
+**目前可用**：Linux 原生终端、Android App 和桌面 Web。支持局域网连接和[自建公网中继](deploy/relay/README.md)。[查看 Agent 支持范围](#agent-支持) · [了解会话如何同步](#会话如何同步)
+
+**规划中，尚未发布**：Go + Fyne 桌面控制中心、邀请制官方中继。Windows 优先验证 Codex Desktop、Claude Desktop 本地 Code 会话和 DeepSeek Harness 桌面端的现有会话接管能力。WSL 按 Linux 独立使用。[产品方向](docs/product/README.md)
 
 ## 安装与试用
 
@@ -29,19 +39,13 @@ Agent 跑在你的 Linux 工作站。拿起手机或打开浏览器，就能接�
 curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.sh | bash
 ```
 
-从 0.9.0 起，直接运行 `deskhelm` 打开连接管理。旧脚本中的 `deskhelm serve` 请改为 `deskhelm`，原有参数可以保留。从源码安装时，在仓库根目录运行 `bash install.sh`。
-
-手机安装签名版 **DeskHelm.apk**，支持 Android 8.0 及以上。从使用其他签名的测试版换到发布版后，需要重新扫码配对。[发布包与校验值](https://github.com/cuihuir/deskhelm/releases/latest) · [Android 安装说明](android/README.md#install-the-release)
-
-**Android 自动更新** 从 0.8.0 开始支持。低于 0.8.0 的版本需要先手动安装一次最新正式 APK。此后 App 默认每 12 小时检查 GitHub 最新正式版，校验通过后自动尝试覆盖安装，保留配对。首次提示时允许 DeskHelm 安装应用，返回后按系统提示确认。可在「设置 → 关于 DeskHelm」关闭「自动更新」或点「检查更新」。电脑端仍需单独更新。
-
-从 0.9.2 起，手动检查更新时可以先看更新清单，再点「立即更新」或「稍后」。自动升级后首次打开 App 会显示还没看过的改动。在「设置 → 关于 DeskHelm → 本次更新」可随时离线回看。
-
-**更新电脑端** 时，重新执行安装命令。要让正在运行的 Bridge 和 Claude 会话加载新版，可以等手头任务完成后重启电脑，再运行 `deskhelm`，刷新已打开的浏览器页面。[从旧菜单切换](#找不到二维码或端口已占用)
-
-**从 0.9.4 起，请先更新电脑端，再更新手机 App。** 如果 App 已经自动更新，在电脑端跟上之前，会看不到中断、「立即发送」和模型切换。在电脑上重新执行安装命令，在连接管理输入 `q` 停止连接服务，再运行 `deskhelm` 即可。Agent 会话不受影响。
+从源码安装时，在仓库根目录运行 `bash install.sh`。手机安装签名版 [DeskHelm.apk](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk)，支持 Android 8.0 及以上。[发布包与校验值](https://github.com/cuihuir/deskhelm/releases/latest) · [Android 安装说明](android/README.md#install-the-release)
 
 **安装后，直接运行 `deskhelm`**。它会补启动缺少的本机服务，然后打开[连接管理](#连接手机或浏览器)。输入 `2` 显示局域网配对二维码，输入 `0` 收起菜单，服务继续运行。
+
+### 试用 Web 演示
+
+在一个终端运行 `deskhelm simulate`，另一个运行 `deskhelm`。打开总览里的 Web 链接，选中演示会话，发送 `approve`，即可核对模拟命令、批准并看到结果。这个演示无需 Agent 账号。
 
 ### 可选的登录自启
 
@@ -106,6 +110,28 @@ deskhelm
 
 **授权会立即生效并保存在这台电脑上。** 所有已启用入口的已认证用户都能浏览这些目录和子目录、在其中启动 Agent，包括通过公网中继连接的用户。再次进入 `7` 可以添加其他目录，或输入已授权目录的编号并确认移除。移除不会关闭已有会话。[目录权限与启动限制](docs/decisions/0061-operator-directory-browser.md)
 
+### Claude Code 的访问权限
+
+在已授权目录通过 Web 或 App 新建 Claude 时，默认使用「默认审批」，不是只读沙箱。在支持的版本上，可在创建时或会话空闲、没有待处理请求和排队消息时，在输入框旁选择「完全访问」并确认。等 Claude 确认后再发送消息。切回「默认审批」只影响后续操作，断开连接不会自动恢复审批。
+
+所有已认证操作者（包括中继用户）都能为支持切换的受管会话开启完全访问，无需另行授权启动目录。Claude 可免审批执行命令、联网和修改目录外文件。普通前台终端和仅发现的会话不提供切换。[Claude 权限规则](docs/decisions/0071-claude-thread-access.md)
+
+### 切换当前 Codex 会话的权限
+
+在 Web 或 App 输入框旁点当前权限，可选择「只读」「工作区写入」或「完全访问」。前两档按需审批，完全访问需再次确认。会话须空闲，没有待处理请求或排队消息。等界面显示新权限后再发送下一条消息。无需用 `--yolo` 重启，也不会修改 Codex 默认配置。
+
+**已有会话不需要新建目录授权。** 所有已认证操作者（包括公网中继）都可为支持切换的会话开启完全访问，允许免审批执行命令、联网和修改工作区外文件。仅发现、未验证或自定义策略的会话不提供切换。权限未知时请回到电脑核对。[切换规则](docs/decisions/0070-codex-thread-access.md)
+
+### 为新建的 Codex 会话选择访问权限
+
+只要已授权工作目录，Web 和 App 就会自动提供权限选择，不需要额外的启动参数。每次新建默认使用只读沙箱，按需审批。
+
+在 Web 或 App 的「新建会话」中选择 Codex，在「访问权限」中选「完全访问」，创建时再次确认。此模式使用原生 `--yolo`，**所有已启用入口的已认证用户都能选择，包括公网中继用户**。Codex 可以用当前系统账号的权限联网、执行命令、修改工作目录以外的文件，无需逐次批准。新建操作不会改变已有会话，下次新建仍默认按需审批。[访问权限说明](docs/decisions/0069-codex-launch-access.md)
+
+### 更新
+
+先更新工作站，重新执行安装命令。等手头任务结束后重启电脑，让 Bridge 和宿主加载新版，再运行 `deskhelm` 并刷新浏览器。Android 每 12 小时检查正式版，校验后尝试原地安装，按系统提示确认。在「设置 → 关于 DeskHelm」可以手动检查、继续安装已下载的更新、查看本次更新或关闭自动更新。[更新说明](android/README.md#automatic-updates)
+
 ### 找不到二维码或端口已占用
 
 - **找不到窗口**。在任意终端重新运行 `deskhelm`，输入 `2` 或 `3`。收起菜单后服务继续运行。电脑重启后，再运行同一条命令即可启动。
@@ -154,13 +180,7 @@ Agent 工作时发出的消息会排队，等这一轮结束后发送。Codex �
 
 **为什么会话显示「仅发现」？** 先在电脑上运行 `deskhelm`，再在[启用了 Shell 集成的终端](#接入自己的会话)启动 `codex` 或 `claude`，新会话就能在手机和 Web 上交互。已经独立运行的会话不会自动接入。想继续原来的 Claude 对话，可在对应条目展开「如何继续原对话？」。[Claude 手动交接](docs/decisions/0056-claude-native-session-handoff.md)
 
-## 试用 Web 演示
-
-在一个终端运行 `deskhelm simulate`，另一个运行 `deskhelm`。打开总览里的 Web 链接，选中演示会话，发送 `approve`，即可核对模拟命令、批准并看到结果。这个演示无需 Agent 账号。
-
-## 为什么做 DeskHelm
-
-我们试用 Paseo 时，导入的会话很难稳定地回到厂商 CLI 接着用。在我们试过的 herdr 手机终端视图里，一段长 diff 很容易把批准提示挤出屏幕。我们想保留桌上熟悉的终端，同时也希望在手机上读得清改动、点得到批准。[产品定位与试用记录](docs/product/README.md#为什么还需要-deskhelm)
+## 扩展设计
 
 公开插件接口仍在设计中。除了 Pi 这样的 Agent 适配器，我们也为只读批准收件箱、需要明确点名的群聊机器人，以及工作站上的语音和硬件控制保留扩展空间。[扩展设计](docs/product/README.md) · [现有适配器](adapters/README.md) · [协议](protocol/deskhelm-v2.md)
 

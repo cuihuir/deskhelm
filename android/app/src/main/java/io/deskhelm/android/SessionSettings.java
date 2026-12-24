@@ -18,6 +18,7 @@ final class SessionSettings {
     final boolean modelsUnavailable;
     /** The agent applies a choice to the whole session and keeps it for new sessions. */
     final boolean savedByAgent;
+    final String access;
     final String currentModel;
     final String currentEffort;
     final List<Model> models;
@@ -41,10 +42,11 @@ final class SessionSettings {
     }
 
     private SessionSettings(boolean available, boolean modelsUnavailable, boolean savedByAgent, String currentModel,
-                            String currentEffort, List<Model> models) {
+                            String currentEffort, String access, List<Model> models) {
         this.available = available;
         this.modelsUnavailable = modelsUnavailable;
         this.savedByAgent = savedByAgent;
+        this.access = access;
         this.currentModel = currentModel;
         this.currentEffort = currentEffort;
         this.models = Collections.unmodifiableList(models);
@@ -55,10 +57,10 @@ final class SessionSettings {
             throw invalid();
         }
         if (!value.getBoolean("available")) {
-            return new SessionSettings(false, false, false, "", "", Collections.emptyList());
+            return new SessionSettings(false, false, false, "", "", "", Collections.emptyList());
         }
         String currentModel = token(value, "model", 128, true);
-        String currentEffort = token(value, "reasoning_effort", 64, true);
+        String currentEffort = value.has("reasoning_effort") ? token(value, "reasoning_effort", 64, true) : "";
         JSONArray choices = value.getJSONArray("models");
         if (choices.length() > MAX_MODELS) throw invalid();
         List<Model> models = new ArrayList<>();
@@ -81,7 +83,8 @@ final class SessionSettings {
             }
         }
         return new SessionSettings(true, "unavailable".equals(value.opt("models_notice")),
-                "vendor_default".equals(value.opt("settings_scope")), currentModel, currentEffort, models);
+                "vendor_default".equals(value.opt("settings_scope")), currentModel, currentEffort,
+                value.optString("access", ""), models);
     }
 
     private static String token(JSONObject value, String field, int limit, boolean empty) throws JSONException {
@@ -110,6 +113,26 @@ final class SessionSettings {
             if (field.equals(fields.opt(i))) return true;
         }
         return false;
+    }
+
+    static boolean accessEnabled(JSONObject session) {
+        return supports(session, "access") && Boolean.TRUE.equals(
+                MainActivity.action(session, "configure_session").opt("access_enabled"));
+    }
+
+    boolean accessKnown() {
+        return "default".equals(access) || "read-only".equals(access) || "workspace".equals(access) || "full".equals(access);
+    }
+
+    String accessLabel() {
+        switch (access) {
+            case "default": return "默认审批";
+            case "read-only": return "只读";
+            case "workspace": return "工作区";
+            case "full": return "完全访问";
+            case "pending": return "等待确认";
+            default: return "权限未知";
+        }
     }
 
     String choiceLabel() {

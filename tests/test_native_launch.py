@@ -22,6 +22,36 @@ from deskhelm_web.launch import NativeLaunch
 
 
 class NativeLaunchTests(unittest.TestCase):
+    def test_full_access_available_for_codex_and_claude_in_granted_directories(self):
+        with TemporaryDirectory() as directory, patch("deskhelm_web.launch.shutil.which", return_value="/bin/kitty"), \
+                patch("deskhelm_web.launch.subprocess.Popen", return_value=Mock(poll=Mock(return_value=None))) as spawn:
+            path = Path(directory) / "bridge.sock"
+            projects = [f"demo={directory}"]
+            launch = NativeLaunch(path, [], Event())
+            self.assertFalse(launch.catalog()["codex_full_access"])
+            command = {"epoch": launch.catalog()["epoch"], "command_id": "test-launch", "project_id": "demo",
+                       "agent_id": "codex", "access": "full"}
+            self.assertEqual(launch.submit("web", command, connected=True)[0], 403)
+            launch = NativeLaunch(path, projects, Event())
+            self.assertTrue(launch.catalog()["codex_full_access"])
+            command["epoch"] = launch.catalog()["epoch"]
+            self.assertEqual(launch.submit("web", {**command, "project_id": "other"}, connected=True)[0], 403)
+            for change in ({"agent_id": "grok"}, {"access": True}, {"access": "--yolo"}):
+                self.assertEqual(launch.submit("web", {**command, **change}, connected=True)[0], 400)
+            spawn.assert_not_called()
+            for _ in range(2):
+                self.assertEqual(launch.submit("web", command, connected=True)[0], 202)
+            del command["access"]
+            self.assertEqual(launch.submit("web", command, connected=True)[0], 409)
+            spawn.assert_called_once()
+            self.assertEqual(spawn.call_args.args[0][-2:], ["--yolo", "--prepare-empty-thread"])
+            self.assertTrue(launch.catalog()["claude_full_access"])
+            command.update(agent_id="claude", command_id="launch-claude", access="full")
+            self.assertEqual(launch.submit("web", command, connected=True)[0], 202)
+            self.assertEqual(spawn.call_args.args[0][-1], "--claude-full-access")
+            del command["access"]
+            self.assertEqual(launch.submit("web", command, connected=True)[0], 409)
+
     def test_codex_receipt_uses_first_ready_binding_and_survives_a_thread_switch(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

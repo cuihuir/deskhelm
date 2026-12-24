@@ -9,12 +9,14 @@ import uuid
 
 from .app_server_transport import AppServerTransport
 from .controls import ControlUndelivered
+from .tui_permissions import ACCESS_SANDBOX, access_params, reported_access
 
 
 _REQUEST_PARAMS = {
     "model/list": {"limit", "includeHidden"},
     "skills/list": {"cwds", "forceReload"},
     "mcpServerStatus/list": {"threadId", "limit", "detail"},
+    "thread/settings/update": {"threadId", "permissions", "approvalPolicy"},
     "thread/read": {"threadId", "includeTurns"},
     "turn/start": {"threadId", "input", "model", "effort", "clientUserMessageId"},
     "turn/steer": {"threadId", "input", "expectedTurnId", "clientUserMessageId"},
@@ -37,6 +39,7 @@ class NativeTuiCallbacks:
     receive: Callable[[dict[str, Any]], None]
     flush: Callable[[NativeTuiSender], None]
     disconnected: Callable[[], None] | None = None
+    select_without_access: Callable[[dict[str, Any]], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +140,8 @@ class NativeTuiChannel:
         self._cwd = ""
         self._workspace_roots: list[Any] | None = None
         self._disabled = False
+        self.experimental = False
+        self.access = ""
 
     @property
     def epoch(self) -> int:
@@ -173,8 +178,10 @@ class NativeTuiChannel:
             self._call(self._callbacks.select, None)
 
     def confirm(self, epoch: int, result: dict[str, Any], thread: dict[str, Any]) -> None:
-        if epoch != self._epoch or not self._call(self._callbacks.select, result):
+        select = self._callbacks.select if self.experimental else self._callbacks.select_without_access or self._callbacks.select
+        if epoch != self._epoch or not self._call(select, result):
             return
+        self.access = reported_access(result, initial=True)
         self._thread_id = thread["id"]
         cwd = result.get("cwd", thread.get("cwd"))
         self._cwd = cwd if isinstance(cwd, str) else ""
@@ -208,6 +215,9 @@ class NativeTuiChannel:
             "id" not in message and isinstance(method, str) and method in _MIRRORED_NOTIFICATIONS
             and self.matches(message.get("params"))
         ):
+            if method == "thread/settings/updated":
+                settings = message["params"].get("threadSettings")
+                self.access = reported_access(settings) if isinstance(settings, dict) else ""
             self._call(self._callbacks.receive, message)
 
     def flush(self) -> None:
@@ -222,6 +232,8 @@ class NativeTuiChannel:
             or allowed is None or not isinstance(params, dict)
             or not params.keys() <= allowed or type(rpc_id) is not int or not 0 <= rpc_id < 1 << 63
             or ("threadId" in allowed and not self.matches(params))
+            or (method == "thread/settings/update" and (not self.experimental or not self.access
+                or not any(params == access_params(self._thread_id, mode) for mode in ACCESS_SANDBOX)))
             or (method == "thread/read" and params.get("includeTurns") is not False)
             or (
                 method == "skills/list"

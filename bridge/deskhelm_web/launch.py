@@ -37,6 +37,7 @@ class _Receipt:
     launch_id: str
     deadline: float
     epoch: str
+    full_access: bool
     status: str = "pending"
     code: str = "waiting_for_session"
     session: SessionKey | None = None
@@ -125,6 +126,8 @@ class NativeLaunch:
                 for name, grant in projects.items()
             ],
             "vendors": vendors,
+            "claude_full_access": any(vendor["id"] == "claude" for vendor in vendors),
+            "codex_full_access": any(vendor["id"] == "codex" for vendor in vendors),
         }
 
     def browse(self, query: str) -> tuple[int, dict[str, Any]]:
@@ -157,10 +160,12 @@ class NativeLaunch:
         return 200, {**catalog, "directory": name, "page": int(page), "projects": items, "more": more}
 
     def submit(self, device_id: str, value: object, *, connected: bool) -> tuple[int, dict[str, Any]]:
-        if (not isinstance(value, dict) or value.keys() != {"epoch", "command_id", "project_id", "agent_id"}
+        if (not isinstance(value, dict) or value.keys() - {"access"} != {"epoch", "command_id", "project_id", "agent_id"}
+                or ("access" in value and (value["access"] != "full" or value["agent_id"] not in ("codex", "claude")))
                 or any(not isinstance(item, str) for item in value.values())
                 or not COMMAND_ID.fullmatch(value["command_id"])):
             return 400, {"error": "invalid_launch_request"}
+        full_access = "access" in value
         command_id, directory_id, agent_id = value["command_id"], value["project_id"], value["agent_id"]
         with self._lock:
             if value["epoch"] != self._epoch:
@@ -171,7 +176,8 @@ class NativeLaunch:
             key = device_id, command_id
             prior = self._receipts.get(key)
             if prior is not None:
-                if prior.epoch != self._epoch or (prior.directory_id, prior.agent_id) != (directory_id, agent_id):
+                if (prior.epoch != self._epoch or prior.full_access != full_access
+                        or (prior.directory_id, prior.agent_id) != (directory_id, agent_id)):
                     return 409, {"error": "launch_command_conflict"}
                 return prior.reply(command_id)
             directory = self._directories.get(directory_id)
@@ -190,7 +196,7 @@ class NativeLaunch:
             launch_id = f"mobile-{uuid.uuid4().hex}"
             project_id = directory_id if directory.parent is None else directory.path.name
             receipt = self._receipts[key] = _Receipt(
-                directory_id, project_id, agent_id, launch_id, time.monotonic() + _STARTUP_SECONDS, self._epoch,
+                directory_id, project_id, agent_id, launch_id, time.monotonic() + _STARTUP_SECONDS, self._epoch, full_access,
             )
             try:
                 argv = [
@@ -201,7 +207,10 @@ class NativeLaunch:
                 if directory.parent is None:
                     argv.extend(("--project-id", project_id))
                 if agent_id == "codex":
-                    argv.extend(("--codex-sandbox", "read-only", "--prepare-empty-thread"))
+                    argv.extend(("--yolo",) if full_access else ("--codex-sandbox", "read-only"))
+                    argv.append("--prepare-empty-thread")
+                elif agent_id == "claude" and full_access:
+                    argv.append("--claude-full-access")
                 with directory.opened() as fd:
                     # Linux chdir takes place before Popen closes inherited fds.
                     self._terminals[terminal] = subprocess.Popen(

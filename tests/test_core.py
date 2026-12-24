@@ -392,6 +392,24 @@ class ObservedSessionTests(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
+    def test_access_is_exclusive_operator_only_and_requires_an_idle_target(self):
+        h = _Harness()
+        h.host("host", capabilities={**CAPS, "configure": ["model", "access"]})
+        h.fact("host", "ready")
+        h.client("web")
+        h.client("voice", "voice")
+        for bad in (None, True, [], "--yolo", "custom"):
+            h.command("web", "configure_session", {"access": bad})
+            self.assertEqual(h.take("web", "command_result")[0]["code"], "invalid_command")
+        h.command("web", "configure_session", {"access": "full", "model": "x"})
+        self.assertEqual(h.take("web", "command_result")[0]["code"], "invalid_command")
+        h.command("voice", "configure_session", {"access": "full"})
+        self.assertEqual(h.take("voice", "command_result")[0]["code"], "not_permitted")
+        h.fact("host", "turn_started", {"turn_ref": "t1"})
+        h.command("web", "configure_session", {"access": "full"})
+        self.assertEqual(h.take("web", "command_result")[0]["code"], "undelivered")
+        self.assertFalse(h.take("host", "effect"))
+
     def test_attachment_ref_is_scoped_to_operator_and_target(self) -> None:
         harness = _Harness()
         harness.host("host", capabilities={**CAPS, "prompt_attachment": True})

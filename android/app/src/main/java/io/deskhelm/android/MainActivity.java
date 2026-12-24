@@ -161,6 +161,7 @@ public final class MainActivity extends Activity {
     private Button sendNow;
     private ImageButton interrupt;
     private Button modelSettings;
+    private Button accessSettings;
     private LinearLayout modelSettingsBar;
     private ModelPicker settingsPicker;
     private SettingsLookup pickerLookup;
@@ -308,6 +309,7 @@ public final class MainActivity extends Activity {
         String catalogFailure = "";
         String launchProject = "";
         String launchAgent = "";
+        boolean launchFullAccess;
         String pendingLaunch = "";
         String launchNotice = "";
         boolean launchUnknown;
@@ -944,8 +946,15 @@ public final class MainActivity extends Activity {
         ui.endIcon(modelSettings, OperatorUi.Icon.CHEVRON_DOWN, ui.secondary);
         modelSettings.setCompoundDrawablePadding(ui.dp(2));
         modelSettings.setOnClickListener(view -> openModelSettings());
-        modelSettingsBar = ui.column();
-        modelSettingsBar.addView(modelSettings, new LinearLayout.LayoutParams(WRAP, WRAP));
+        accessSettings = ui.button("权限", false);
+        accessSettings.setSingleLine();
+        accessSettings.setTextSize(13);
+        accessSettings.setBackground(ui.touch(0, 0, 8));
+        ui.pad(accessSettings, 6, 0, 6, 0);
+        accessSettings.setOnClickListener(view -> openAccessSettings());
+        modelSettingsBar = ui.row();
+        modelSettingsBar.addView(modelSettings, new LinearLayout.LayoutParams(WRAP, WRAP, 1));
+        modelSettingsBar.addView(accessSettings, new LinearLayout.LayoutParams(WRAP, WRAP));
         ImageButton newSession = ui.iconButton(OperatorUi.Icon.COMPOSE, "新建会话", 0, ui.text);
         newSession.setTooltipText("新建会话");
         newSession.setOnClickListener(view -> openNewSession());
@@ -2030,7 +2039,7 @@ public final class MainActivity extends Activity {
     void refreshUpdates() {
         if (updateStatus != null) {
             setText(updateStatus, updates.status());
-            setText(checkUpdates, updates.fetching() ? "查看进度" : "检查更新");
+            setText(checkUpdates, updates.fetching() ? "查看进度" : updates.canInstall() ? "安装更新" : "检查更新");
             ui.enable(checkUpdates, !updates.busy() || updates.fetching());
         }
         if (!updates.showingProgress()) {
@@ -2125,8 +2134,8 @@ public final class MainActivity extends Activity {
     }
 
     void offerUpdate(ReleaseApk apk, boolean needsPermission, Runnable allow, Runnable defer) {
-        updateDialog = updateSummary("更新 DeskHelm 至 " + apk.version, apk.notes, needsPermission)
-                .setPositiveButton(needsPermission ? "去授权" : "立即更新", (dialog, which) -> allow.run())
+        updateDialog = updateSummary("下载完成 · DeskHelm " + apk.version, apk.notes, needsPermission)
+                .setPositiveButton(needsPermission ? "去授权" : "立即安装", (dialog, which) -> allow.run())
                 .setNegativeButton("稍后", (dialog, which) -> defer.run())
                 .setOnCancelListener(dialog -> defer.run())
                 .show();
@@ -2157,6 +2166,7 @@ public final class MainActivity extends Activity {
         long serial = ++host.catalogRequest;
         host.catalogGeneration = generation;
         host.catalogFailure = "";
+        host.launchFullAccess = false;
         host.launchCatalog = null;
         host.launchFolder = null;
         host.launchProject = "";
@@ -2183,7 +2193,7 @@ public final class MainActivity extends Activity {
         HostState host = model.host();
         JSONObject catalog = host.catalogGeneration == model.view.generation ? host.launchCatalog : null;
         String signature = hostLabel() + status() + model.view.ready
-                + catalog + host.catalogFailure + host.launchProject + host.launchAgent
+                + catalog + host.catalogFailure + host.launchProject + host.launchAgent + host.launchFullAccess
                 + host.pendingLaunch + host.launchNotice + host.expectedSession;
         if (signature.equals(secondarySignature)) return;
         secondarySignature = signature;
@@ -2236,17 +2246,50 @@ public final class MainActivity extends Activity {
         ui.enable(location, !working);
         location.setOnClickListener(view -> {
             host.launchProject = "";
+            host.launchFullAccess = false;
             host.launchNotice = "";
             render();
         });
         ui.add(secondaryBody, location, 8);
         ui.add(secondaryBody, ui.heading("Agent", 16), 16);
         addAgentChoice(agents, host.launchAgent, !working);
+        String agent = host.launchAgent;
+        boolean claude = "claude".equals(agent);
+        if ("codex".equals(agent) || claude) {
+            boolean allowed = Boolean.TRUE.equals(catalog.opt(agent + "_full_access"));
+            ui.add(secondaryBody, ui.heading("访问权限", 16), 16);
+            String[] modes = {claude ? "默认审批" : "默认 · 只读沙箱，按需审批", "完全访问 · 免审批"};
+            Button access = ui.button(modes[host.launchFullAccess ? 1 : 0], false);
+            ui.endIcon(access, OperatorUi.Icon.CHEVRON_DOWN, ui.secondary);
+            access.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            ui.enable(access, allowed && !working);
+            access.setOnClickListener(view -> dialog().setTitle("访问权限").setItems(modes, (dialog, which) -> {
+                if (model.screen != Screen.NEW_SESSION || host != model.host() || host.launchCatalog != catalog
+                        || host.catalogGeneration != model.view.generation || !agent.equals(host.launchAgent)) return;
+                host.launchFullAccess = which == 1;
+                render();
+            }).setNegativeButton("取消", null).show());
+            ui.add(secondaryBody, access, 8);
+            if (!allowed) ui.add(secondaryBody, ui.label("当前工作站未提供完全访问，请更新电脑端。",
+                    14, ui.secondary), 8);
+        }
         ui.add(secondaryBody, ui.label(working ? "如需登录或确认，请查看电脑上的终端。" : "将在这台电脑上打开一个新的 Kitty 终端。",
                 14, ui.secondary), 16);
         Button create = ui.button(working ? "正在等待主机…" : "创建会话", true);
         ui.enable(create, !working && !selected.isEmpty() && !optionLabel(agents, host.launchAgent).isEmpty());
-        create.setOnClickListener(view -> startNewSession(catalog, host));
+        create.setOnClickListener(view -> {
+            if (!host.launchFullAccess) {
+                startNewSession(catalog, host, false);
+                return;
+            }
+            String project = host.launchProject;
+            dialog().setTitle("以完全访问启动 " + (claude ? "Claude" : "Codex") + "？")
+                    .setMessage("工作目录：" + selected + "\n可免审批执行命令、联网并修改工作目录外的文件。断开远程连接不会恢复审批。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("确认完全访问", (dialog, which) -> {
+                        if (project.equals(host.launchProject) && agent.equals(host.launchAgent)) startNewSession(catalog, host, true);
+                    }).show();
+        });
         ui.add(secondaryBody, create, 20);
     }
 
@@ -2328,6 +2371,7 @@ public final class MainActivity extends Activity {
             dialog().setTitle(heading).setItems(labels.toArray(new String[0]), (dialog, which) -> {
                 if (model.screen != Screen.NEW_SESSION || host != model.host()
                         || generation != model.view.generation) return;
+                host.launchFullAccess = false;
                 host.launchAgent = ids.get(which);
                 render();
             }).setNegativeButton("取消", null).show();
@@ -2344,7 +2388,9 @@ public final class MainActivity extends Activity {
         return "";
     }
 
-    private void startNewSession(JSONObject catalog, HostState host) {
+    private void startNewSession(JSONObject catalog, HostState host, boolean fullAccess) {
+        if (fullAccess != host.launchFullAccess || (fullAccess && (!("codex".equals(host.launchAgent)
+                || "claude".equals(host.launchAgent)) || !Boolean.TRUE.equals(catalog.opt(host.launchAgent + "_full_access"))))) return;
         if (model.screen != Screen.NEW_SESSION || !model.view.ready
                 || host != model.host() || host.launchCatalog != catalog || !host.pendingLaunch.isEmpty()
                 || !host.expectedSession.isEmpty() || host.catalogGeneration != model.view.generation) return;
@@ -2359,12 +2405,13 @@ public final class MainActivity extends Activity {
         String hostId = state.hostId();
         String bridgeEpoch = epoch();
         long generation = state.view.generation;
+        host.launchFullAccess = false;
         host.pendingLaunch = id;
         host.followLaunch = true;
         host.launchNotice = "";
         host.launchUnknown = false;
         state.client.launchSession(hostId, generation, launchEpoch, host.launchProject, host.launchAgent,
-                id, host.launchFolder, (body, failure) -> {
+                id, fullAccess, host.launchFolder, (body, failure) -> {
                     if (state.workspaces.get(hostId) != host || !id.equals(host.pendingLaunch)) return;
                     host.pendingLaunch = "";
                     if ("opened".equals(string(body, "status")) && id.equals(string(body, "command_id"))) {
@@ -2597,7 +2644,9 @@ public final class MainActivity extends Activity {
 
     private void updateModelSettings(JSONObject session) {
         HostState host = model.host();
-        boolean supported = session != null && !presenceOnly(session) && SessionSettings.supports(session, "model");
+        boolean hasModel = session != null && SessionSettings.supports(session, "model");
+        boolean supported = session != null && !presenceOnly(session) && (hasModel || SessionSettings.supports(session, "access"));
+        modelSettings.setVisibility(hasModel ? View.VISIBLE : View.GONE);
         boolean ready = supported && canControl(session);
         long revision = SessionSettings.revision(session);
         SettingsLookup lookup = host.settingsLookup;
@@ -2612,6 +2661,14 @@ public final class MainActivity extends Activity {
         String label = "选择模型";
         String description = SessionSettings.supports(session, "effort") ? "选择模型与推理强度" : "选择模型";
         SessionSettings settings = lookup == null ? null : lookup.settings;
+        boolean showAccess = settings != null && !settings.access.isEmpty() && SessionSettings.supports(session, "access");
+        accessSettings.setVisibility(showAccess ? View.VISIBLE : View.GONE);
+        if (showAccess) {
+            setText(accessSettings, settings.accessLabel());
+            accessSettings.setContentDescription("访问权限：" + settings.accessLabel());
+            accessSettings.setTextColor("full".equals(settings.access) ? ui.warning : ui.secondary);
+            ui.enable(accessSettings, ready && !applying && settings.accessKnown() && SessionSettings.accessEnabled(session));
+        }
         boolean modelKnown = settings != null && settings.available && !settings.currentModel.isEmpty();
         if (modelKnown) {
             label = settings.currentModel;
@@ -2655,14 +2712,14 @@ public final class MainActivity extends Activity {
     private void openModelSettings() {
         JSONObject session = findSession(model.snapshot(), displayedKey);
         SettingsLookup lookup = model.host().settingsLookup;
-        if (settingsPicker != null || !settingsCurrent(lookup, session)) return;
+        if (settingsPicker != null || !settingsCurrent(lookup, session) || !SessionSettings.supports(session, "model")) return;
         if (lookup.settings == null) {
             loadSettings(model.host(), lookup.revision);
             render();
             return;
         }
         settingsPicker = ModelPicker.show(modelSettings, ui, lookup.settings, SessionSettings.supports(session, "effort"),
-                (modelId, effort) -> sendSettings(lookup, modelId, effort), closed -> {
+                (modelId, effort) -> sendSettings(lookup, modelId, effort, null), closed -> {
                     if (settingsPicker == closed) {
                         settingsPicker = null;
                         pickerLookup = null;
@@ -2674,23 +2731,51 @@ public final class MainActivity extends Activity {
     private boolean settingsCurrent(SettingsLookup lookup, JSONObject session) {
         return lookup != null && model.host().settingsLookup == lookup && !lookup.loading
                 && displayedHost.equals(model.hostId()) && canControl(session)
-                && SessionSettings.supports(session, "model")
                 && lookup.matches(displayedKey, epoch(), displayedGeneration, SessionSettings.revision(session))
                 && !pending(displayedKey, "configure_session", "");
     }
 
-    private void sendSettings(SettingsLookup lookup, String modelId, String effort) {
+    private void openAccessSettings() {
+        SettingsLookup lookup = model.host().settingsLookup;
+        JSONObject session = findSession(model.snapshot(), displayedKey);
+        if (!settingsCurrent(lookup, session) || !SessionSettings.accessEnabled(session)
+                || lookup.settings == null || !lookup.settings.accessKnown()) return;
+        boolean claude = "claude".equals(string(session, "agent_id"));
+        String[] modes = claude ? new String[]{"default", "full"} : new String[]{"read-only", "workspace", "full"};
+        String[] labels = claude ? new String[]{"默认审批", "完全访问 · 免审批"}
+                : new String[]{"只读 · 按需审批", "工作区写入 · 按需审批", "完全访问 · 免审批"};
+        dialog().setTitle("访问权限 · 当前" + lookup.settings.accessLabel()).setItems(labels, (picker, which) -> {
+            String access = modes[which];
+            if (access.equals(lookup.settings.access)) return;
+            if (!"full".equals(access)) {
+                sendSettings(lookup, null, null, access);
+                return;
+            }
+            dialog().setTitle("为当前会话开启完全访问？")
+                    .setMessage("从下一轮起，" + (claude ? "Claude" : "Codex") + " 可免审批执行命令、联网并修改工作目录外的文件。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("确认完全访问", (confirmation, button) -> sendSettings(lookup, null, null, access))
+                    .show();
+        }).show();
+    }
+
+    private void sendSettings(SettingsLookup lookup, String modelId, String effort, String access) {
         JSONObject session = findSession(model.snapshot(), displayedKey);
         if (!settingsCurrent(lookup, session)) return;
+        if (access != null && !SessionSettings.accessEnabled(session)) return;
         String commandId = UUID.randomUUID().toString();
         JSONObject body = put(new JSONObject(), "kind", "configure_session");
         for (String field : new String[]{"agent_id", "session_id", "project_id"}) {
             put(body, field, string(session, field));
         }
         put(body, "command_id", commandId);
-        put(body, "model", modelId == null ? JSONObject.NULL : modelId);
-        if (SessionSettings.supports(session, "effort")) {
-            put(body, "effort", effort == null || effort.isEmpty() ? JSONObject.NULL : effort);
+        if (access != null) {
+            put(body, "access", access);
+        } else {
+            put(body, "model", modelId == null ? JSONObject.NULL : modelId);
+            if (SessionSettings.supports(session, "effort")) {
+                put(body, "effort", effort == null || effort.isEmpty() ? JSONObject.NULL : effort);
+            }
         }
         model.host().pending.put(commandId, new Pending(lookup.key, "configure_session", "", "",
                 lookup.epoch, lookup.generation, null));

@@ -190,7 +190,7 @@ def run_codex_host(
         native_tui_factory=native_proxy_factory,
         native_cwd=cwd if native_launch else None,
         require_tui_selection=managed_permissions,
-        approvals=ApprovalSupport.NONE if yolo else ApprovalSupport.ANSWERABLE,
+        approvals=ApprovalSupport.ANSWERABLE,
         user_input=InputSupport.ANSWERABLE,
         bind=lambda binding: link.bind(binding),
         suspend=lambda: link.suspend(),

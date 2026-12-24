@@ -1,5 +1,33 @@
 # Self-host a DeskHelm relay
 
+## 一条命令部署并检查（实验功能，仅限新 VPS）
+
+已在隔离环境验证 SSH 转发和 TLS 检查，尚未在真实 VPS 上验证账户创建、systemd 启动和回滚。请先使用可丢弃的测试机。
+
+在**工作站**执行，把 `USER@IP` 换成有 sudo 权限的管理员和公网 IPv4：
+
+```sh
+deskhelm relay setup USER@IP
+```
+
+- 先通过可信渠道核对管理 SSH 主机指纹并完成首次登录。默认管理端口 22，
+  非标准端口加 `--admin-port 2222`。需要 Linux、Bash、systemd、OpenSSH Server、
+  iproute2 和常用系统管理工具，目标环境为 Ubuntu 24.04。工作站需有 OpenSSH 和 OpenSSL。
+- 云安全组和主机防火墙放行 TCP **28767**（工作站 SSH，可限制来源）和
+  **28768**（手机 HTTPS，检查时工作站也需可达）。可用 `--ssh-port` 和 `--port` 改号。
+  命令不改防火墙、管理 SSH 或已有网关，不需要 VPS 下载 GitHub 文件。
+- 管理 SSH 会请求 sudo（root 除外）。新建独立账户、密钥和开机启动服务。
+  从工作站验证真实转发、临时 TLS 1.3 证书和无凭据 401；不读取已有配对或会话。
+  若公网检查失败，已启动的服务和密钥保留；修复后重跑相同命令。不接管手工安装。
+- 成功后临时转发关闭。运行 `deskhelm relay` 扫码，或下次新启 `deskhelm` 后选 `3`。
+  运行中的菜单不会热加载。使用中的转发会占用端口，不要用 setup 检查在线路由。
+- 已有默认网关时，部署**另一台新 VPS** 用 `deskhelm relay setup USER@IP --name east`，
+  用 `deskhelm relay --name east` 单独连接。不同地址须分别配对。不要覆盖原配置。
+
+仅适用于可信工作站。[官方多租户服务提案](../../docs/decisions/0067-relay-trust-boundaries.md)。
+
+## 手工部署与信任模型
+
 The relay uses a dedicated OpenSSH daemon. The workstation opens an outbound
 SSH remote forward to its assigned IPv4 TCP port. Android dials that port
 directly and performs pinned HTTPS with the workstation. Phone credentials,

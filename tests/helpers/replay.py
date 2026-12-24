@@ -349,6 +349,8 @@ class _DriverReplay(_ReplayRun):
         payload: dict[str, Any] = {}
         if kind == "submit_prompt":
             payload = {"text": step["text"]}
+        elif kind == "configure_session":
+            payload = {"access": step["access"]}
         elif kind in {"approve", "reject"}:
             with self._lock:
                 approvals = self.core.session(self.key)["approvals"]
@@ -459,6 +461,8 @@ class _CodexDriverReplay(_DriverReplay):
             self.key,
             socket_path=Path("/tmp/deskhelm-codex-replay.sock"),
             runtime_version="replay",
+            thread_id=self.transcript.header.get("selected_thread", ""),
+            require_tui_selection="selected_thread" in self.transcript.header,
             refresh_catalog=False,
             transport_factory=lambda: self._transport,
             request_timeout_seconds=STEP_TIMEOUT_SECONDS,
@@ -492,7 +496,9 @@ class _CodexDriverReplay(_DriverReplay):
 def _claude_driver(cwd: Path, vendor: _FakeVendor):
     from deskhelm_claude_adapter.driver import ClaudeSession
 
-    return ClaudeSession(cwd, runtime_version="replay", vendor=vendor)
+    from uuid import UUID
+
+    return ClaudeSession(cwd, runtime_version="replay", vendor=vendor, allow_access=True, native_id=UUID(int=1))
 
 
 def _grok_driver(cwd: Path, vendor: _FakeVendor):

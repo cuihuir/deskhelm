@@ -128,7 +128,7 @@ def choose(name):
     time.sleep(0.5)
 
 
-def run(codex, grok, link):
+def run(codex, grok, claude, link):
     find("指令", timeout=20)
     if not any(n["text"] == "GPT-5.5 Codex" for n in nodes()):
         choose("Codex")
@@ -169,6 +169,24 @@ def run(codex, grok, link):
     shell("input keyevent BACK")
     check("关闭查看器不发起新轮次", gone("关闭") and codex.performed.empty())
     shot("1-idle")
+    tap("访问权限：只读")
+    tap("完全访问 · 免审批")
+    tap("取消")
+    check("取消切换不发送命令", shown("访问权限：只读") and codex.performed.empty())
+    tap("访问权限：只读")
+    tap("完全访问 · 免审批")
+    tap("确认完全访问")
+    change = codex.take(E.CONFIGURE)
+    check("权限变更不夹带模型设置", change.get("access") == "full" and not {"model", "effort"}.intersection(change))
+    check("派发回执不表示已生效", not shown("访问权限：完全访问"))
+    codex.emit(F.CATALOG, content={"catalog": {**W.CATALOG, "access": "pending"}})
+    check("等待厂商确认时不能重复切换", find("访问权限：等待确认")["enabled"] == "false")
+    codex.emit(F.CATALOG, content={"catalog": {**W.CATALOG, "access": "full"}})
+    tap("访问权限：完全访问")
+    tap("只读 · 按需审批")
+    check("当前会话可切回只读", codex.take(E.CONFIGURE).get("access") == "read-only")
+    codex.emit(F.CATALOG, content={"catalog": W.CATALOG})
+    find("访问权限：只读")
     tap(find("GPT-5.5 Codex", part=True))
     tap("GPT-5.5 Codex Mini")
     find("应用")
@@ -206,6 +224,7 @@ def run(codex, grok, link):
     codex.emit(F.TURN_STARTED, {"turn_ref": "t1"})
     check("working: queue hint and stop", hint(BUSY) and shown(STOP))
 
+    check("工作中停用权限切换", find("访问权限：只读")["enabled"] == "false")
     typed("later one")
     check("working: send says queue, send-now offered", shown(QUEUE) and shown(NOW))
     tap(QUEUE)
@@ -254,12 +273,25 @@ def run(codex, grok, link):
     find(WITHDRAW)
     check("no steer support: queued row only withdraws", not shown(ROW_NOW))
     check("no configure support: no model control", not any("模型" in n["content-desc"] for n in nodes()))
+    check("不支持权限切换时隐藏入口", not any("访问权限：" in n["content-desc"] for n in nodes()))
     shot("8-limited")
     grok.emit(F.TURN_TERMINAL, {**DONE, "turn_ref": "g1"}, {})
     check("queued prompt starts the next turn", grok.take(E.SUBMIT)["text"] == "wait here")
     choose("Claude")
     check("starting: says it queues, no stop", hint("正在启动，消息会先排队") and not shown(STOP))
     shot("9-starting")
+    claude.emit(F.READY)
+    catalog = {"model": "", "models": [], "access": "default"}
+    claude.emit(F.CATALOG, content={"catalog": catalog})
+    tap("访问权限：默认审批")
+    check("Claude 不展示 Codex 沙箱", not shown("工作区写入 · 按需审批"))
+    tap("完全访问 · 免审批")
+    tap("确认完全访问")
+    check("Claude 可开启完全访问", claude.take(E.CONFIGURE).get("access") == "full")
+    claude.emit(F.CATALOG, content={"catalog": {**catalog, "access": "full"}})
+    tap("访问权限：完全访问")
+    tap("默认审批")
+    check("Claude 可恢复默认审批", claude.take(E.CONFIGURE).get("access") == "default")
 
 
 def main():
@@ -287,19 +319,27 @@ def main():
         bridge.start()
         codex = W.ScriptedDriver(
             W.capabilities(
-                configure=frozenset({"model", "effort"}),
+                configure=frozenset({"model", "effort", "access"}),
                 catalog=frozenset({"models"}),
                 user_input=InputSupport.ANSWERABLE,
                 prompt_attachment=True,
             )
         )
         grok = W.ScriptedDriver(W.capabilities(steer=False, interrupt=False))
+        claude = Starting(W.capabilities(configure=frozenset({"access"}), catalog=frozenset({"models"})))
         links = [
             W.host(path, k, v)
-            for k, v in ((W.CODEX, codex), (W.GROK, grok), (W.CLAUDE, Starting(W.capabilities())))
+            for k, v in ((W.CODEX, codex), (W.GROK, grok), (W.CLAUDE, claude))
         ]
         codex.emit(F.CATALOG, content={"catalog": W.CATALOG})
-        web = W.WebSurface(path, host="127.0.0.1", port=0, access_token=W.TOKEN)
+        terminal = Path(d) / "kitty"
+        terminal.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "${0%/*}/started"\n')
+        terminal.chmod(0o700)
+        (Path(d) / "codex").symlink_to(terminal)
+        (Path(d) / "claude").symlink_to(terminal)
+        with patch.dict(os.environ, {"PATH": d}):
+            web = W.WebSurface(path, host="127.0.0.1", port=0, access_token=W.TOKEN,
+                               launch_projects=[f"demo={d}"])
         web.start()
         try:
             forwarded = False
@@ -319,7 +359,28 @@ def main():
             tap(next(n for n in nodes() if n["class"].endswith("EditText")))
             shell(f"input text 'http://127.0.0.1:{web.port}/?token={W.TOKEN}'")
             tap(find("连接", last=True))
-            run(codex, grok, links[0])
+            run(codex, grok, claude, links[0])
+            tap("新建会话")
+            tap("demo")
+            tap("选择 Agent")
+            tap("Claude Code")
+            tap("默认审批")
+            tap("完全访问 · 免审批")
+            tap("创建会话")
+            tap("取消")
+            check("取消 Claude 完全访问不启动进程", not (Path(d) / "started").exists())
+            tap("Claude Code")
+            tap("Codex")
+            tap("默认 · 只读沙箱，按需审批")
+            tap("完全访问 · 免审批")
+            tap("创建会话")
+            tap("取消")
+            record = Path(d) / "started"
+            check("取消完全访问不启动进程", not record.exists())
+            tap("创建会话")
+            tap("确认完全访问")
+            find("正在等待主机…")
+            check("确认后才以完全访问启动空会话", record.read_text().splitlines()[-2:] == ["--yolo", "--prepare-empty-thread"])
         finally:
             web.close()
             for link in links:
