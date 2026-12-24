@@ -64,6 +64,7 @@ from .controls import (
 from .events import (
     InteractionEvent,
     InteractionKind,
+    MessagePayload,
     MessagePhase as AdapterMessagePhase,
     MessageRole as AdapterMessageRole,
     ToolPhase as AdapterToolPhase,
@@ -191,6 +192,8 @@ class CodexSession:
             client_version=adapter_version,
             tui_proxy_socket_path=tui_proxy_socket_path,
             on_binding=self._on_binding if bind is not None else None,
+            on_history=(self._restore_message if adapter_options.get("start_cwd")
+                        and (adapter_options.get("thread_id") or adapter_options.get("fork_from")) else None),
             on_disconnect=self._on_disconnect if suspend is not None else None,
             on_model_settings_changed=lambda: self._refresh_catalog(retry_if_busy=True),
             **adapter_options,
@@ -222,6 +225,13 @@ class CodexSession:
         self._watcher: Thread | None = None
 
     # DriverSession -----------------------------------------------------
+
+    @property
+    def setup_error(self) -> str:
+        return self._adapter.setup_error
+
+    def attached_thread_id(self) -> str:
+        return self._adapter.attached_thread_id()
 
     def start(self, emit: FactSink) -> None:
         self._emit = emit
@@ -477,6 +487,11 @@ class CodexSession:
                 self._turn = _Turn(_ref(turn_id), None)
             bind(binding)
         self._refresh_catalog()
+
+    def _restore_message(self, ref: str, payload: MessagePayload) -> None:
+        # Display old text without opening a live turn.
+        meta = {"message_ref": _ref(ref), "role": payload.role.value, "phase": "complete"}
+        self._emit(FactKind.MESSAGE, meta, {"text": _clip(payload.text)})
 
     def _on_event(self, event: InteractionEvent) -> None:
         refresh = False

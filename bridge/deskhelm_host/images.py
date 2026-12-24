@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import fcntl
 import os
 from pathlib import Path
 import re
@@ -13,6 +12,9 @@ import tempfile
 import time
 from typing import Any
 from urllib.parse import unquote
+
+if os.name != "nt":
+    import fcntl
 
 from deskhelm_protocol.model import MAX_TEXT_CHARS
 from deskhelm_protocol.paths import runtime_directory
@@ -84,6 +86,8 @@ def store_image(data: bytes, name: str) -> dict[str, Any] | None:
 
 
 def _read(root: Path, relative: Path, *, private: bool = False) -> bytes | None:
+    if os.name == "nt":
+        return None
     if relative.is_absolute() or not relative.parts or ".." in relative.parts or len(relative.parts) > 64:
         return None
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK

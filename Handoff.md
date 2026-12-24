@@ -1,5 +1,21 @@
 # Handoff
 
+## Windows tray and Android LAN
+
+Local port on bcf178e. DeskHelm.cmd starts windows.py in the user tray.
+windows_sessions.py provides stdio and local thread selection. windows_tray.py
+handles native Android pairing, device revocation and optional HKCU startup.
+Windows TLS profiles use per-user ACLs. See WINDOWS.md for operation and tests.
+Web login, demo approval, native TLS pairing and revocation, 38 adapter tests,
+isolated thread resume with history, tray activation and duplicate launch passed.
+The Windows picker runs list and attach operations off the UI thread.
+The picker and confirmation explain exclusive desktop access and handback.
+A busy thread reports its active writer and offers an explicit fork with
+goal continuation deferred. Test with isolated threads before live use.
+Windows login after reboot and a live model turn remain unverified.
+
+## Upstream handoff
+
 Date: 2026-12-15
 
 Project: DeskHelm

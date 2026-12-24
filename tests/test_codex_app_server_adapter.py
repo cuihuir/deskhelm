@@ -112,6 +112,8 @@ class _FakeAppServerTransport:
             self._catalog_reply(request_id, method, self._mcp_result())
         elif method == "skills/list":
             self._catalog_reply(request_id, method, self._skills_result())
+        elif method == "thread/fork":
+            self.incoming.put({"id": request_id, "result": {"thread": {"id": "fork-1"}}})
         elif method == "thread/resume":
             thread_id = message["params"]["threadId"]
             if self.resume_missing_rollout:
@@ -347,7 +349,7 @@ class CodexAppServerAdapterTests(unittest.TestCase):
         self.transport = _FakeAppServerTransport()
         self.events: Queue[InteractionEvent] = Queue()
         self.adapter = CodexAppServerAdapter(
-            socket_path=Path("/tmp/deskhelm-codex-test.sock"),
+            socket_path=TESTS / "deskhelm-codex-test.sock",
             session=self.session,
             source_version="codex-cli 0.149.0",
             transport_factory=lambda: self.transport,
@@ -361,6 +363,36 @@ class CodexAppServerAdapterTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.adapter.close()
+
+    def test_busy_windows_thread_reports_error_without_retry_or_fork(self) -> None:
+        transport = _FakeAppServerTransport()
+        transport.resume_error_message = "thread busy already has an active writer"
+        adapter = CodexAppServerAdapter(
+            socket_path=TESTS / "stdio", session=self.session, source_version="test",
+            transport_factory=lambda: transport, start_cwd=TESTS, thread_id="busy",
+        )
+        self.addCleanup(adapter.close)
+        adapter.start(self._publish, FakeControlHost())
+        self._wait_for(lambda: bool(adapter.setup_error))
+        self.assertEqual(adapter.setup_error, transport.resume_error_message)
+        self.assertEqual(transport.connect_count, 1)
+        self.assertFalse(adapter.attached_thread_id())
+        self.assertNotIn("thread/fork", [msg.get("method") for msg in transport.sent])
+
+    def test_explicit_windows_fork_resumes_only_the_new_thread(self) -> None:
+        transport = _FakeAppServerTransport()
+        adapter = CodexAppServerAdapter(
+            socket_path=TESTS / "stdio", session=self.session, source_version="test",
+            transport_factory=lambda: transport, start_cwd=TESTS, fork_from="busy",
+        )
+        self.addCleanup(adapter.close)
+        adapter.start(self._publish, FakeControlHost())
+        self._wait_for(lambda: adapter.attached_thread_id() == "fork-1")
+        calls = [m for m in transport.sent if m.get("method", "").startswith("thread/")]
+        self.assertEqual([m["method"] for m in calls], ["thread/fork", "thread/resume"])
+        self.assertEqual([m["params"]["threadId"] for m in calls], ["busy", "fork-1"])
+        self.assertTrue(calls[0]["params"]["deferGoalContinuation"])
+        self.assertNotIn("turn/start", [msg.get("method") for msg in transport.sent])
 
     def test_prompt_continues_attached_thread_and_correlates_completion(self) -> None:
         command = self._prompt("continue with the tests", "prompt-1")
@@ -1746,7 +1778,7 @@ class CodexAppServerAdapterTests(unittest.TestCase):
         self.transport = transport or _FakeAppServerTransport()
         self.events = Queue()
         self.adapter = CodexAppServerAdapter(
-            socket_path=Path("/tmp/deskhelm-codex-test.sock"),
+            socket_path=TESTS / "deskhelm-codex-test.sock",
             session=self.session,
             source_version="codex-cli 0.150.1",
             thread_id=thread_id,

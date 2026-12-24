@@ -5,6 +5,7 @@ Agent 跑在你的 Linux 工作站。拿起手机或打开浏览器，就能接�
 
 <p align="center">
   <a href="#安装与试用"><strong>安装 Linux 版</strong></a> &nbsp;·&nbsp;
+  <a href="WINDOWS.md"><strong>Windows 试用版</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk"><strong>下载 Android 版</strong></a> &nbsp;·&nbsp;
   <a href="#连接手机或浏览器"><strong>连接与扫码</strong></a> &nbsp;·&nbsp;
   <a href="#试用-web-演示">试用演示</a> &nbsp;·&nbsp;

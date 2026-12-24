@@ -22,6 +22,7 @@ from types import MappingProxyType
 from typing import Any
 import uuid
 
+from deskhelm_protocol.local import LocalEndpoint
 from deskhelm_protocol import PROTOCOL_VERSION, FrameDecoder, SessionKey, Tier, WireError, encode_frame
 
 COMMAND_TTL_MS = 30_000
@@ -92,7 +93,7 @@ class _Call:
 class BridgeClient:
     def __init__(
         self,
-        socket_path: Path,
+        socket_path: Path | LocalEndpoint,
         *,
         client_id: str,
         tier: Tier = Tier.OPERATOR,
@@ -235,12 +236,14 @@ class BridgeClient:
         while not self._stop.is_set():
             stable = False
             try:
-                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                sock = (self.socket_path.connect() if isinstance(self.socket_path, LocalEndpoint)
+                        else socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
                 # Stored first, so a failed connect is closed with the rest.
                 with self._lock:
                     self._sock = sock
                 sock.settimeout(self.io_timeout)
-                sock.connect(str(self.socket_path))
+                if isinstance(self.socket_path, Path):
+                    sock.connect(str(self.socket_path))
                 decoder = FrameDecoder()
                 self._open(sock, decoder)
                 stable = True

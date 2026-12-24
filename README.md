@@ -5,6 +5,7 @@ Your agent runs in its native Linux terminal. Android and Web give you a second 
 
 <p align="center">
   <a href="#install-on-linux"><strong>Install on Linux</strong></a> &nbsp;·&nbsp;
+  <a href="WINDOWS.md"><strong>Windows preview</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk"><strong>Download Android</strong></a> &nbsp;·&nbsp;
   <a href="#connect-your-phone-or-browser"><strong>Connect</strong></a> &nbsp;·&nbsp;
   <a href="#try-the-web-demo">Try the demo</a> &nbsp;·&nbsp;

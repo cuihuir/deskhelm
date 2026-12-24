@@ -1,0 +1,9 @@
+{"type":"header","format":"deskhelm-replay-v1","runtime":"codex","scenario":"windows_fork","source_type":"synthetic","notes":"Synthetic fork and paginated resume based on codex-cli 0.180.0-alpha.5. No turn is started.","fork_from":"source"}
+{"type":"outbound","frame":{"method":"initialize","id":"$init","params":{"clientInfo":{"name":"deskhelm"},"capabilities":{"experimentalApi":true}}}}
+{"type":"inbound","frame":{"id":"$init","result":{}}}
+{"type":"outbound","frame":{"method":"initialized"}}
+{"type":"outbound","frame":{"method":"thread/fork","id":"$fork","params":{"threadId":"source","deferGoalContinuation":true,"attachToSource":false,"sandbox":"read-only"}}}
+{"type":"inbound","frame":{"id":"$fork","result":{"thread":{"id":"branch"}}}}
+{"type":"outbound","frame":{"method":"thread/resume","id":"$resume","params":{"threadId":"branch","initialTurnsPage":{"limit":8}}}}
+{"type":"inbound","frame":{"id":"$resume","result":{"thread":{"id":"branch"},"initialTurnsPage":{"data":[{"items":[{"type":"agentMessage","id":"history-1","text":"Previous answer"}],"status":"completed"}]}}}}
+{"type":"events","kinds":["message"]}

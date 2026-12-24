@@ -13,6 +13,7 @@ import sys
 from threading import Event, Lock, Thread
 from typing import Any, Callable
 
+from deskhelm_protocol.local import LocalEndpoint
 from deskhelm_protocol import (
     PROTOCOL_VERSION,
     EffectKind,
@@ -42,7 +43,7 @@ class BridgeLink:
 
     def __init__(
         self,
-        socket_path: Path,
+        socket_path: Path | LocalEndpoint,
         session: SessionKey | None,
         driver: DriverSession,
         *,
@@ -174,15 +175,17 @@ class BridgeLink:
                 # Only the first open may start a Bridge. A Bridge that later
                 # disappears was stopped on purpose or by a crash; restarting
                 # it is not a reconnecting host's decision.
-                if self.ensure_bridge is not None and not checked_bridge:
+                if self.ensure_bridge is not None and not checked_bridge and isinstance(self.socket_path, Path):
                     self.ensure_bridge(self.socket_path)
                     checked_bridge = True
                 if session is None:
                     self._changed.wait(_POLL_SECONDS)
                     continue
-                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                sock = (self.socket_path.connect() if isinstance(self.socket_path, LocalEndpoint)
+                        else socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
                 sock.settimeout(self.io_timeout)
-                sock.connect(str(self.socket_path))
+                if isinstance(self.socket_path, Path):
+                    sock.connect(str(self.socket_path))
                 decoder = FrameDecoder()
                 frames: deque[dict[str, Any]] = deque()
                 self._open(sock, decoder, session, frames)
