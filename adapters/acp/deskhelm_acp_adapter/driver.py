@@ -165,7 +165,7 @@ class AcpSession:
         cwd: Path,
         *,
         runtime_version: str,
-        adapter_version: str = "0.11.1",
+        adapter_version: str = "0.11.2",
         vendor: VendorProcess | None = None,
         clock: Callable[[], int] = lambda: int(time.time() * 1000),
     ) -> None:
