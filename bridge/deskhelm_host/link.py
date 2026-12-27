@@ -261,6 +261,8 @@ class BridgeLink:
                 raise OSError("too many facts arrived while the session opened")
             if state.session_info is not None:
                 self._send_fact_locked(FactKind.SESSION_INFO, {}, state.session_info)
+            if state.status_line is not None:
+                self._send_fact_locked(FactKind.STATUS_LINE, {}, {"text": state.status_line})
             instance = hello.get("instance_id")
             if self._restore_display and instance and instance != self._display_instance:
                 self._display_instance = instance

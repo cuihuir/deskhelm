@@ -267,6 +267,29 @@ class ObservedSessionTests(unittest.TestCase):
             h.fact("presence", "session_info", {} if change else {"title": "private"}, {**info, **change})
             self.assertEqual(h.closed["presence"], "protocol_violation")
 
+    def test_status_line_is_operator_only_and_replays_only_the_latest(self):
+        h = _Harness()
+        for tier in ("voice", "device", "observer"):
+            h.client(tier, tier)
+        h.client("web", streams=("console", "interaction"))
+        h.host("claude")
+        h.take("web")
+        for text in ("", "Weekly 11%", "Weekly 11%", "Weekly 12%\n第二行"):
+            h.fact("claude", "status_line", content={"text": text})
+        frames = h.take("web")
+        self.assertEqual([f["event"]["payload"]["text"] for f in frames], ["Weekly 11%", "Weekly 12%\n第二行"])
+        for tier in ("voice", "device", "observer"):
+            self.assertNotIn("Weekly", str(h.take(tier)))
+        h.client("phone", streams=("interaction",))
+        self.assertEqual([f["event"]["payload"] for f in h.take("phone", "interaction")],
+                         [{"text": "Weekly 12%\n第二行"}])
+        for meta, content in (({"text": "x"}, {"text": "x"}), ({}, {"text": "x" * 513}), ({}, {"text": "\x1b[31m"}),
+                              ({}, {}), ({}, {"text": "x", "cwd": "/project"})):
+            bad = _Harness()
+            bad.host("claude")
+            bad.fact("claude", "status_line", meta, content)
+            self.assertEqual(bad.closed["claude"], "protocol_violation")
+
     def test_observed_presence_reaches_console_and_disappears_on_disconnect(self) -> None:
         harness = _Harness()
         harness.client("web", streams=("console", "interaction"))

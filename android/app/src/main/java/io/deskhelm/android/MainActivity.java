@@ -151,6 +151,7 @@ public final class MainActivity extends Activity {
     private String noticeIdentity = "";
     private OnBackInvokedCallback overlayBack;
     private LinearLayout composerPanel;
+    private TextView statusLine;
     private ImageButton attach;
     private LinearLayout attachmentRow;
     private TextView attachmentName;
@@ -1088,6 +1089,11 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams editorMargins = new LinearLayout.LayoutParams(MATCH, WRAP);
         editorMargins.setMargins(ui.dp(landscape ? 6 : 12), 0, ui.dp(landscape ? 6 : 12), ui.dp(landscape ? 2 : 8));
         composerPanel.addView(editorSurface, editorMargins);
+        statusLine = ui.label("", 11, ui.secondary);
+        statusLine.setMaxLines(landscape ? 1 : 3);
+        statusLine.setEllipsize(TextUtils.TruncateAt.END);
+        ui.pad(statusLine, 16, 0, 16, landscape ? 2 : 6);
+        ui.add(composerPanel, statusLine, 0);
         ui.add(dock, composerPanel, 0);
         ScrollView dockScroll = new ScrollView(this);
         dockScroll.setVerticalScrollBarEnabled(false);
@@ -1333,6 +1339,9 @@ public final class MainActivity extends Activity {
         setText(subtitle, session == null ? "" : sessionAgent(session));
         subtitle.setVisibility(session == null ? View.GONE : View.VISIBLE);
         updateActivityStatus(session);
+        String line = string(session, "status_line");
+        setText(statusLine, line);
+        statusLine.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
         String status = status();
         String message = "connected".equals(status) ? "" : connectionText(status, model.view.paired);
         if (message.isEmpty() && "bridge_restarted".equals(string(snapshot, "notice"))) {

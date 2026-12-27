@@ -376,6 +376,10 @@ Hardware transport decisions remain open.
   Claude 后台独立核对内核进程身份、工作区和唯一活跃 UUID，不能复用前台的凭据或租约
   （ADR 0066）。
 
+- `status_line` 由 Claude 宿主在本机执行用户或托管的 `statusLine` 命令得到，仅供 operator
+  原样显示，不解析、不触发轮次，不执行项目级命令（ADR 0073）。测试
+  `tests.test_claude_status_line`。
+
 - Bare `deskhelm agent claude` in a foreground Linux terminal starts or
   reuses the Bridge and opens the native TUI there. Noninteractive Claude,
   explicit UUID handoffs and operator-launched stream-json hosts use the

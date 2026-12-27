@@ -973,6 +973,30 @@ def check_attachments(page: Page, codex: ScriptedDriver, check: Check, shots: Pa
         page.remove_listener("request", record)
 
 
+def check_status_line(page: Page, mobile: Page, codex: ScriptedDriver, check: Check, shots: Path | None) -> None:
+    line = page.locator(".status-line")
+    check("a session without a status line shows none", line.is_hidden())
+    text = "5H N/A | Weekly 11% (1d19h)\n<b>第二行</b>"
+    codex.emit(FactKind.STATUS_LINE, {}, {"text": text})
+    line.wait_for(timeout=5000)
+    check("the status line shows its text as it is", line.text_content() == text and line.locator("b").count() == 0)
+    select_session(mobile, "Codex")
+    small = mobile.locator(".status-line")
+    small.wait_for(timeout=5000)
+    check("the status line fits a phone",
+          small.text_content() == text and mobile.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+    if shots:
+        page.screenshot(path=str(shots / "status-line.png"))
+        mobile.screenshot(path=str(shots / "status-line-mobile.png"))
+    select_session(page, "Grok")
+    check("a status line stays with its session", line.is_hidden())
+    select_session(page, "Codex")
+    line.wait_for(timeout=5000)
+    codex.emit(FactKind.STATUS_LINE, {}, {"text": ""})
+    line.wait_for(state="hidden", timeout=5000)
+    check("an empty status line clears it without a prompt", codex.performed.empty())
+
+
 def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Check, shots: Path | None, restart_bridge) -> None:
     codex, claude = drivers["codex"], drivers["claude"]
     page.locator("#session-list .session", has_text="Codex").click()
@@ -1004,6 +1028,7 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     access.select_option("read-only")
     check("权限可切回只读", codex.take(EffectKind.CONFIGURE).get("access") == "read-only")
     codex.emit(FactKind.CATALOG, content={"catalog": CATALOG})
+    check_status_line(page, mobile, codex, check, shots)
 
     # Markdown and tools from the replay window.
     check("a reply renders Markdown code, lists, and tables",

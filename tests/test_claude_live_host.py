@@ -131,6 +131,22 @@ class ClaudeLiveHostTests(unittest.TestCase):
 
         self._until(idle_after_completion)
 
+    def test_status_line_follows_the_selection_and_the_figures_the_mod_reports(self):
+        (self.project / "settings.json").write_text(json.dumps({"statusLine": {"type": "command", "command": "cat"}}))
+        self.enterContext(patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.project)))
+        self.enterContext(patch("deskhelm_claude_adapter.status_line._MIN_INTERVAL_SECONDS", 0.01))
+        self.host._status_line.start(self.host._publish_status_line)
+
+        def line(text):
+            return any(text in event["payload"]["text"] for event in self.interactions if event["kind"] == "status_line")
+
+        self._select()
+        self._until(lambda: line(self.session_id))
+        self._event("usage", model="claude-opus-5-5", context={"window": 200000},
+                    limits=[{"kind": "seven_day", "percentUsed": 11}])
+        self._until(lambda: line('"seven_day": {"used_percentage": 11}'))
+        self.assertEqual(self._post("/event", type="usage", limits=[{"kind": "seven_day"}]), (400, {}))
+
     def test_background_selection_cannot_change_uuid_or_submit_without_fresh_proof(self):
         self.host._background = UUID(self.session_id)
         self.host._executable = "/fixture/claude"

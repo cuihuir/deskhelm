@@ -160,6 +160,18 @@ async function publishCatalog($, scope) {
   }
 }
 
+// The status line's figures, for the command the host runs (ADR 0073).
+async function publishUsage($, scope) {
+  try {
+    const [usage, model] = await Promise.all([$.session.usage(), $.session.model()]);
+    if (current === scope && scope.ready) {
+      show($, scope, "usage", { model, context: usage.context, limits: usage.rateLimits.slice(0, 8) });
+    }
+  } catch {
+    // The host still runs the command without them.
+  }
+}
+
 async function select($, id) {
   const [cwd, surfaces] = await Promise.all([$.session.cwd(), $.session.surfaces()]);
   if (surfaces[0] !== "terminal" || await $.session.id() !== id) return;
@@ -178,8 +190,10 @@ async function select($, id) {
   if (current !== scope) return;
   scope.selecting = false;
   scope.ready = response !== null && response !== staleScope;
-  if (scope.ready) await publishCatalog($, scope);
-  else retryLater();
+  if (scope.ready) {
+    void publishUsage($, scope);
+    await publishCatalog($, scope);
+  } else retryLater();
 }
 
 async function poll($) {
@@ -576,6 +590,12 @@ export function register(on) {
       scope.effort = level;
       void publishCatalog($, scope);
     }
+    return next(e);
+  }).catch(($, e, next) => next(e));
+
+  // After each main turn, and when a rate-limit window moves a whole point.
+  on("session.measure", ($, e, next) => {
+    if (current?.ready) void publishUsage($, current);
     return next(e);
   }).catch(($, e, next) => next(e));
 

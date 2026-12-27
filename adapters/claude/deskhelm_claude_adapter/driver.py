@@ -42,6 +42,7 @@ from deskhelm_protocol import (
 from .command import claude_argv
 from .discovery import WriterConflict
 from .questions import QUESTION_TOOL, answer_map, questions
+from .status_line import StatusLine
 
 MAX_TEXT_CHARS = 8192
 # Leave room for base64 expansion and the escaped prompt in one vendor line.
@@ -117,6 +118,7 @@ class ClaudeSession:
         executable: str = "claude",
         on_native_confirmed: Callable[[uuid.UUID], None] | None = None,
         vendor: VendorProcess | None = None,
+        status_line: StatusLine | None = None,
         clock: Callable[[], int] = lambda: int(time.time() * 1000),
     ) -> None:
         self.runtime = RuntimeIdentity("deskhelm-claude", adapter_version, "claude-code", runtime_version)
@@ -129,6 +131,7 @@ class ClaudeSession:
             full_access=full_access,
         ), cwd)
         self._native_id = native_id
+        self._status_line = status_line
         self._writer_conflict = WriterConflict(executable)
         self._resume = resume
         self._on_native_confirmed = on_native_confirmed
@@ -165,6 +168,9 @@ class ClaudeSession:
     def start(self, emit: FactSink) -> None:
         self._emit = emit
         self._vendor.start()
+        if self._status_line is not None:
+            status = self._status_line
+            status.start(lambda: self._emit(FactKind.STATUS_LINE, content={"text": status.text}))
         self._reader = Thread(target=self._read, name="deskhelm-claude-read", daemon=True)
         self._reader.start()
         # Claude Code 2.1.312 can answer SDK initialize before it sends
@@ -226,6 +232,7 @@ class ClaudeSession:
                 turn_ref=self._turn_ref,
                 open_requests=tuple(self._pending.values()),
                 catalog=self._catalog,
+                status_line=self._status_line.text if self._status_line else None,
             )
 
     def wait(self) -> int:
@@ -235,6 +242,8 @@ class ClaudeSession:
         return code
 
     def close(self) -> None:
+        if self._status_line is not None:
+            self._status_line.close()
         self._vendor.terminate()
 
     # Effects -----------------------------------------------------------
@@ -493,6 +502,8 @@ class ClaudeSession:
         if not self._ready:
             self._ready = True
             self._emit(FactKind.READY)
+            if self._status_line is not None:
+                self._status_line.select(str(self._native_id or ""))
             self._publish_access()
             self._startup_done.set()
 
@@ -525,6 +536,8 @@ class ClaudeSession:
             "skills": skills[:64],
         }
         self._emit(FactKind.CATALOG, content={"catalog": self._catalog})
+        if self._status_line is not None and model:
+            self._status_line.refresh(model={"id": model[:128], "display_name": model[:128]})
         session = value.get("session_id")
         if not self._resume and isinstance(session, str) and self._on_native_confirmed is not None:
             try:
@@ -719,6 +732,8 @@ class ClaudeSession:
         if self._turn_ref is not None:
             meta = {**meta, "turn_ref": self._turn_ref}
         self._emit(FactKind.TURN_TERMINAL, meta)
+        if self._status_line is not None:
+            self._status_line.refresh()
         self._turn_ref, self._interrupting = None, False
         self._api_error = ""
         self._assistant_ref, self._assistant_seen = "", False

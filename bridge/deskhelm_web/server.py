@@ -99,6 +99,7 @@ class WebSurface(WebHttp):
         self._transcripts: dict[SessionKey, Transcript] = {}
         self._previews: dict[SessionKey, str] = {}
         self._info: dict[SessionKey, dict[str, str]] = {}
+        self._status_lines: dict[SessionKey, str] = {}
         self._updated: dict[SessionKey, int] = {}
         self.client = BridgeClient(
             socket_path,
@@ -132,6 +133,7 @@ class WebSurface(WebHttp):
                 self._epoch = uuid.uuid4().hex
                 self._transcripts, self._previews, self._updated = {}, {}, {}
                 self._info.clear()
+                self._status_lines.clear()
                 self._notice = "bridge_restarted"
             for key, view in change.state.sessions.items():
                 # A session's time is when it opened or last did something in its
@@ -142,6 +144,7 @@ class WebSurface(WebHttp):
                 self._transcripts.pop(key, None)
                 self._previews.pop(key, None)
                 self._info.pop(key, None)
+                self._status_lines.pop(key, None)
             settled = []
             for key, view in change.state.sessions.items():
                 before = change.previous.sessions.get(key)
@@ -165,6 +168,11 @@ class WebSurface(WebHttp):
             if event.get("kind") == "session_info":
                 if view is not None and self._info.get(key) != event["payload"]:
                     self._info[key] = event["payload"]
+                    self._emit_locked("sessions", self._sessions_locked())
+                return
+            if event.get("kind") == "status_line":
+                if view is not None and self._status_lines.get(key, "") != event["payload"]["text"]:
+                    self._status_lines[key] = event["payload"]["text"]
                     self._emit_locked("sessions", self._sessions_locked())
                 return
             transcript = self._transcripts.get(key)
@@ -222,7 +230,7 @@ class WebSurface(WebHttp):
             "focus": None if state.focus is None else _joined(state.focus),
             "sessions": [
                 _session_view(key, view, self._updated.get(key, 0), self._previews.get(key, ""), now,
-                              self._info.get(key))
+                              self._info.get(key), self._status_lines.get(key, ""))
                 for key, view in state.sessions.items()
             ],
         }
@@ -503,7 +511,7 @@ def _actions(view: dict[str, Any], capabilities: dict[str, Any]) -> dict[str, di
 
 
 def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, preview: str, now: int,
-                  info: dict[str, str] | None = None) -> dict[str, Any]:
+                  info: dict[str, str] | None = None, status_line: str = "") -> dict[str, Any]:
     runtime = view.get("runtime") if isinstance(view.get("runtime"), dict) else {}
     capabilities = view.get("capabilities") if isinstance(view.get("capabilities"), dict) else {}
     outcome = view.get("last_outcome") if isinstance(view.get("last_outcome"), dict) else None
@@ -531,6 +539,7 @@ def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, previe
         "catalog_rev": int(view.get("catalog_rev") or 0),
         "queued": int(view.get("queued") or 0),
         "preview": preview,
+        "status_line": status_line,
     }
     if info:
         payload["session_info"] = info

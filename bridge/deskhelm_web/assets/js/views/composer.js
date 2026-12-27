@@ -38,6 +38,7 @@ export function mountComposer(store, root, actions) {
     h("span", { text: "操作结果未知，请查看 Agent" }),
     h("button", { class: "icon-button", type: "button", "aria-label": "关闭操作提示",
       on: { click: () => store.setUnknown(store.state.selected, false) } }, icon("close")));
+  const statusLine = h("p", { class: "status-line", dir: "auto", hidden: true });
   const hint = h("p", { class: "composer-hint" });
   root.replaceChildren(
     unknown,
@@ -52,6 +53,7 @@ export function mountComposer(store, root, actions) {
         h("div", { class: "access-control" }, icon("shield"), access, icon("chevron"))), h("div", { class: "composer-right" }, sendNow, stop, send)),
       menu,
     ),
+    statusLine,
     hint,
   );
 
@@ -290,6 +292,10 @@ export function mountComposer(store, root, actions) {
       resize();
     }
     unknown.hidden = !store.state.unknown.has(key);
+    // The output of the terminal's own status line command, as the host ran it.
+    const status = session?.status_line || "";
+    statusLine.hidden = !status;
+    if (statusLine.textContent !== status) statusLine.textContent = status;
     prompt.disabled = !ready;
     if (!session) prompt.placeholder = "先选择一个会话";
     else if (session.lifecycle !== "active") prompt.placeholder = "正在重连，暂时无法发送";

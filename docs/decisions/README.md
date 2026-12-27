@@ -221,3 +221,6 @@ keeps bounded image snapshots outside the Bridge and authorizes each preview aga
 
 [0072 · Codex 本机图片帧独立限额](0072-codex-image-frames.md)
 本机 Codex 连接可传整张图片，Bridge 帧限额不变。
+
+[0073 · Claude 状态栏同步到操作端](0073-claude-status-line.md)
+在本机执行用户的状态栏命令，只把输出交给 operator 显示。

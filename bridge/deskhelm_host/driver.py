@@ -34,6 +34,7 @@ class SessionState:
     open_requests: tuple[OpenRequest, ...] = ()
     catalog: dict[str, Any] | None = None
     session_info: dict[str, str] | None = None
+    status_line: str | None = None
 
 
 class DriverSession(Protocol):

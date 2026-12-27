@@ -186,6 +186,16 @@ class WebSurfaceTests(unittest.TestCase):
         link.close()
         _wait(lambda: not row(web))
 
+    def test_status_line_is_on_the_session_row_and_not_in_the_transcript(self):
+        web = self._web()
+        self.driver.emit(FactKind.STATUS_LINE, {}, {"text": "Weekly 11%"})
+        _wait(lambda: self._get(web, "/api/snapshot")[1]["sessions"][0]["status_line"] == "Weekly 11%")
+        self.assertNotIn("Weekly", str(web.snapshot()["transcripts"]))
+        late = self._web()
+        _wait(lambda: late.snapshot()["sessions"][0]["status_line"] == "Weekly 11%")
+        self.driver.emit(FactKind.STATUS_LINE, {}, {"text": ""})
+        _wait(lambda: web.snapshot()["sessions"][0]["status_line"] == "")
+
     def test_requests_need_the_token_and_a_loopback_host(self) -> None:
         web = self._web()
         missing, headers, _ = self._raw(web, "GET", "/api/snapshot")

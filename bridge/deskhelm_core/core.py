@@ -148,6 +148,9 @@ class QueuedPrompt:
     effect_id: str | None = None
 
 
+_DESCRIPTIONS = frozenset({FactKind.SESSION_INFO, FactKind.STATUS_LINE})
+
+
 @dataclass(slots=True)
 class SessionRecord:
     key: SessionKey
@@ -173,7 +176,8 @@ class SessionRecord:
     catalog_rev: int = 0
     window: deque[dict[str, Any]] = field(default_factory=deque)
     window_bytes: int = 0
-    info_event: dict[str, Any] | None = None
+    # The latest event of each kind that describes the session, outside the window.
+    described: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The view the console last carried, so an unchanged session sends no delta.
     sent_view: dict[str, Any] | None = None
     queue: list[QueuedPrompt] = field(default_factory=list)
@@ -457,9 +461,11 @@ class Core:
             raise ProtocolViolation("fact sequence has a gap")
         record.host_seq = fact.seq
         meta, content = fact.meta, fact.content
-        if fact.kind is FactKind.SESSION_INFO:
-            if not record.info_event or record.info_event["payload"] != content:
-                record.info_event = self._interaction(record, "session_info", content, "", now)
+        if fact.kind in _DESCRIPTIONS:
+            before = record.described.get(fact.kind.value)
+            # An empty status line only matters when it clears an earlier one.
+            if content != (before["payload"] if before else {"text": ""}):
+                record.described[fact.kind.value] = self._interaction(record, fact.kind.value, content, "", now)
             return
         if fact.kind is FactKind.READY:
             record.ready = True
@@ -668,8 +674,8 @@ class Core:
         events: dict[str, dict[str, Any]] = {}
         for record in self._sessions.values():
             if _wanted(state, record.key):
-                if record.info_event:
-                    events[record.info_event["event_id"]] = record.info_event
+                for event in record.described.values():
+                    events[event["event_id"]] = event
                 # A waiting prompt's event is replayed even after the window lets it go.
                 for event in (*record.window, *(item.event for item in record.queue)):
                     events[event["event_id"]] = event
@@ -1103,7 +1109,7 @@ class Core:
             # A complete message carries its whole text, so its deltas leave the
             # window instead of crowding out earlier activity.
             self._drop_deltas(record, correlation, payload.get("role"))
-        if kind != "session_info":
+        if kind not in _DESCRIPTIONS:
             record.window.append(event)
             record.window_bytes += len(json.dumps(event, ensure_ascii=False))
         while record.window and (

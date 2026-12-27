@@ -38,6 +38,7 @@ from .background import Registry
 from .driver import MAX_TEXT_CHARS as MAX_OUTPUT_CHARS, MAX_TITLE_CHARS, _clip, _label
 from .live_transport import LiveTransport, live_marker_address, process_start_time
 from .questions import QUESTION_TOOL, answer_map, questions
+from .status_line import StatusLine, usage_fields
 
 _HEARTBEAT_SECONDS = 12
 _RECOVERY_SECONDS = 120
@@ -184,6 +185,7 @@ class LiveClaude:
         self._executable = executable
         self._background = background
         self._info = None
+        self._status_line = StatusLine(self._project, version)
         self._writer_conflict = WriterConflict(executable)
         self._changed = Condition()
         self._key: SessionKey | None = None
@@ -262,6 +264,7 @@ class LiveClaude:
             self.capabilities = replace(_capabilities(), prompt_attachment=False)
         self._first_facts = []
         self.link.bind(self._key)
+        self._status_line.select(str(native_id))
         if turn is not None:
             self._event({"type": "turn_start", "turn_id": turn})
         return True
@@ -304,6 +307,7 @@ class LiveClaude:
         self._first_facts = self._gap_messages = None
         self._poll_waiter = None
         self.link.bind(None)
+        self._status_line.select(None)
         self._cancel_pending()
         self._permissions.clear()
         self._seen_permissions.clear()
@@ -364,7 +368,17 @@ class LiveClaude:
                     return
                 self._marker = marker
 
+    def start(self) -> None:
+        self.link.start()
+        self._status_line.start(self._publish_status_line)
+
+    def _publish_status_line(self) -> None:
+        with self._changed:
+            if self._key is not None:
+                self._emit(FactKind.STATUS_LINE, {}, {"text": self._status_line.text})
+
     def close(self) -> None:
+        self._status_line.close()
         with self._changed:
             self._retire()
         self.link.close()
@@ -374,10 +388,11 @@ class LiveClaude:
             if on_capture is not None:
                 on_capture()
             if self._first_facts is not None:
-                return SessionState(ready=self._key is not None, session_info=self._info)
+                return SessionState(ready=self._key is not None, session_info=self._info,
+                                    status_line=self._status_line.text)
             return SessionState(ready=self._key is not None, turn_ref=self._turn, open_requests=tuple(
                 permit.request for permit in self._permissions.values() if not permit.offered
-            ), catalog=self._catalog, session_info=self._info)
+            ), catalog=self._catalog, session_info=self._info, status_line=self._status_line.text)
 
     def _flush_gap_messages(self) -> None:
         for meta, content in self._gap_messages or ():
@@ -624,6 +639,8 @@ class LiveClaude:
             self._tool_end(message)
         elif event == "catalog":
             self._set_catalog(message)
+        elif event == "usage":
+            self._status_line.refresh(**usage_fields(message))
         elif event == "steered":
             steer = self._steer
             if steer is not None and steer.command_id == message.get("id"):
@@ -959,7 +976,7 @@ def main() -> int:
                           args.claude_executable, args.background)
         registry = None if args.background else Registry(path.parent, args)
         with LiveTransport(listener, host, token, args.native_pid, args.native_start_time) as server:
-            host.link.start()
+            host.start()
             try:
                 while not stop.is_set() and process_start_time(args.native_pid) == args.native_start_time:
                     server.handle_request()

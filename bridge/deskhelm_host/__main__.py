@@ -218,6 +218,7 @@ def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
 def _run_claude(cwd: Path, socket_path: Path, project_id: str, args: argparse.Namespace) -> int:
     from deskhelm_claude_adapter.command import NativeSessionUnavailable, native_flags, native_session_lease, runtime_version
     from deskhelm_claude_adapter.driver import ClaudeSession
+    from deskhelm_claude_adapter.status_line import StatusLine
 
     def announce(native_id: UUID) -> None:
         if selected_id is None:
@@ -255,10 +256,11 @@ def _run_claude(cwd: Path, socket_path: Path, project_id: str, args: argparse.Na
 
     stopped: list[int] = []
     reserve: Callable[[UUID], None]
+    version = runtime_version(executable)
     driver = ClaudeSession(
-        cwd, runtime_version=runtime_version(executable), native_id=selected_id,
+        cwd, runtime_version=version, native_id=selected_id,
         resume=resume, executable=executable, on_native_confirmed=announce,
-        allow_access=allow_access, full_access=full_access,
+        allow_access=allow_access, full_access=full_access, status_line=StatusLine(cwd, version),
     )
 
     def stop(signum, frame) -> None:

@@ -15,6 +15,7 @@ from typing import Any
 
 MAX_IDENTITY_CHARS = 256
 MAX_LABEL_CHARS = 128
+MAX_STATUS_LINE_CHARS = 512
 MAX_SUMMARY_CHARS = 512
 MAX_TEXT_CHARS = 64 * 1024
 MAX_DETAIL_CHARS = 8 * 1024
@@ -345,6 +346,7 @@ def answers_field(value: Any) -> dict[str, list[str]]:
 
 class FactKind(StrEnum):
     SESSION_INFO = "session_info"
+    STATUS_LINE = "status_line"
     READY = "ready"
     TURN_STARTED = "turn_started"
     MESSAGE = "message"
@@ -442,6 +444,15 @@ def _validate_session_info(meta: dict[str, Any], content: dict[str, Any]) -> Non
     if (not all(c.isprintable() for c in title) or content["mode"] not in ("foreground", "background")
             or content["status"] not in ("busy", "idle", "waiting", "unknown")):
         raise ProtocolViolation("invalid session info")
+
+
+def _validate_status_line(meta: dict[str, Any], content: dict[str, Any]) -> None:
+    if meta or set(content) != {"text"}:
+        raise ProtocolViolation("invalid status line")
+    text = text_field(content["text"], "status line", MAX_STATUS_LINE_CHARS, allow_empty=True)
+    if not all(c.isprintable() or c == "\n" for c in text):
+        raise ProtocolViolation("invalid status line")
+
 
 def _validate_ready(meta: dict[str, Any], content: dict[str, Any]) -> None:
     _no_content(content)
@@ -553,6 +564,7 @@ def _validate_session_ended(meta: dict[str, Any], content: dict[str, Any]) -> No
 
 _FACT_VALIDATORS = {
     FactKind.SESSION_INFO: _validate_session_info,
+    FactKind.STATUS_LINE: _validate_status_line,
     FactKind.READY: _validate_ready,
     FactKind.TURN_STARTED: _validate_turn_started,
     FactKind.MESSAGE: _validate_message,

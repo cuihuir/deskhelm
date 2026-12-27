@@ -134,6 +134,12 @@ def run(codex, grok, claude, link):
         choose("Codex")
     find("GPT-5.5 Codex", part=True)
     check("idle: plain hint and no stop", hint(IDLE) and not shown(STOP))
+    line = "5H N/A | Weekly 11% (1d19h)"
+    codex.emit(F.STATUS_LINE, {}, {"text": line})
+    find(line)
+    shot("status-line")
+    codex.emit(F.STATUS_LINE, {}, {"text": ""})
+    check("状态栏原样显示并可清空", gone(line) and codex.performed.empty())
     from PIL import Image
     pattern = Image.new("RGB", (800, 600), "navy")
     pattern.paste("orange", (460, 0, 800, 600))

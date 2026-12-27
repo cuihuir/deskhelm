@@ -90,6 +90,7 @@ interaction stream.
 | Kind | `meta` | `content` |
 |---|---|---|
 | `session_info` | — | `mode` (foreground/background), `title` (0–128 printable characters), `status` (busy/idle/waiting/unknown) |
+| `status_line` | — | `text` (at most 512 printable characters and line feeds; empty clears it) |
 | `ready` | — | — |
 | `turn_started` | `turn_ref`, optional `command_id` | — |
 | `message` | `message_ref`, `role` (`user`, `assistant`, `system`), `phase` (`delta`, `complete`), optional `command_id` | `text`, optional `images` on completion |
@@ -105,6 +106,8 @@ interaction stream.
 `session_info` is an operator-only interaction, not a transcript item. Keep only the latest
 per lease outside the rolling window. HTTP projects it on the session row. It never
 changes identity, authority, activity, ordering, focus or turn state (ADR 0066).
+`status_line` follows the same rules and carries the output of the user's Claude Code status
+line command (ADR 0073). An observed lease cannot send it.
 
 An `output` fact's text extends the tool's output; with `replace: true` it
 replaces it, for a vendor that reports the whole output each time. A `start`

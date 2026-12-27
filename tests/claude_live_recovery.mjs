@@ -17,7 +17,9 @@ const api = {
   config: { list: () => [] }, command: { list: () => [] },
   env: { get: name => name.endsWith("_SOCKET") ? "/fixture" : "fixture" },
   clock: { every: (_, callback) => { tick = callback; return { cancel() {} }; } },
-  session: { id: () => "fixture", cwd: () => "/workspace", surfaces: () => ["terminal"] },
+  session: { id: () => "fixture", cwd: () => "/workspace", surfaces: () => ["terminal"],
+    model: () => "claude-opus-5-5",
+    usage: () => ({ context: { percent: 25 }, rateLimits: [{ kind: "seven_day", percentUsed: 11 }] }) },
   http: { fetch: async (url, options) => {
     const body = JSON.parse(options.body);
     requests.push({ path: new URL(url).pathname, ...body });
@@ -59,6 +61,12 @@ assert.equal(requests.at(-1).busy, true);
 hook("turn.complete", { turnId: "active", reason: "answer", answer: "Done" });
 await setImmediate();
 assert.equal(requests.at(-1).type, "turn_complete");
+hook("session.measure", {});
+await setImmediate();
+const usage = requests.at(-1);
+assert.equal(usage.type, "usage");
+assert.deepEqual(usage.limits, [{ kind: "seven_day", percentUsed: 11 }]);
+assert.equal(usage.model, "claude-opus-5-5");
 hook("session.end", { sessionId: "fixture" });
 await setImmediate();
 await advance();
