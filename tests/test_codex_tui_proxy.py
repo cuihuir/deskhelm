@@ -167,6 +167,32 @@ class CodexTuiProxyTests(unittest.TestCase):
         self.upstream.close()
         self.temporary_directory.cleanup()
 
+    def test_large_inline_terminal_images_and_echo_preserve_the_connection(self):
+        # 合成 Codex 0.180.0 数据帧，仅模拟载荷大小，不读取用户图片。
+        data = base64.b64encode(bytes(4_627_994)).decode("ascii")
+        images = [{"type": "image", "url": "data:image/jpeg;base64," + data}] * 2
+        request = {"method": "turn/start", "id": 1, "params": {"threadId": "t", "input": images}}
+        self.tui.send_message(request)
+        self.assertTrue(self.upstream.receive(4) == request)
+        echo = {"method": "item/completed", "params": {"threadId": "t", "turnId": "a",
+                "item": {"type": "userMessage", "id": "u", "content": images}}}
+        sender = Thread(target=self.upstream.send, args=(echo,), daemon=True)
+        sender.start()
+        self.assertTrue(self.tui.receive_message(5) == echo)
+        sender.join(2)
+        self.assertFalse(sender.is_alive())
+        following = {"method": "thread/read", "id": 2, "params": {"threadId": "t"}}
+        self.tui.send_message(following)
+        self.assertEqual(self.upstream.receive(), following)
+
+    def test_oversized_terminal_frame_is_rejected_before_reading_payload(self):
+        connection = self.tui._require_socket()
+        connection.settimeout(2)
+        connection.sendall(bytes((0x81, 0xff)) + struct.pack("!Q", (16 << 20) + 1))
+        self.assertEqual(connection.recv(1), b"")
+        with self.assertRaises(ConnectionError):
+            self.upstream.receive(2)
+
     def test_forwards_bidirectionally_and_routes_voice_decision_upstream(self) -> None:
         initialize = {"method": "initialize", "id": 1, "params": {}}
         self.tui.send_message(initialize)

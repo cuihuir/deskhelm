@@ -218,3 +218,6 @@ their own terms.
 keeps bounded image snapshots outside the Bridge and authorizes each preview against its session.
 
 [0066 · Claude 后台会话和操作端标题](0066-claude-background-sessions.md)
+
+[0072 · Codex 本机图片帧独立限额](0072-codex-image-frames.md)
+本机 Codex 连接可传整张图片，Bridge 帧限额不变。

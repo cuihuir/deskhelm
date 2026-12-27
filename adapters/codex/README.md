@@ -149,6 +149,10 @@ The app-server WebSocket transport is experimental, so this integration is
 Alpha-only. DeskHelm does not inject terminal keystrokes and cannot attach to
 an unrelated plain `codex` process.
 
+本机 TUI 请求和 app-server 回显各限 16 MiB，包含 Base64 和 JSON 开销，
+多图按整帧计算。超限不会自动重发。Bridge 帧仍限 1 MiB，图片快照单张
+仍限 8 MiB。[ADR 0072](../../docs/decisions/0072-codex-image-frames.md)
+
 Schema-derived synthetic JSON-RPC fixtures for locally inspected Codex CLI
 0.149.0 live under `tests/fixtures/adapters/codex-app-server-v2/`, and
 synthetic replay transcripts under `tests/fixtures/replay/codex/`. The

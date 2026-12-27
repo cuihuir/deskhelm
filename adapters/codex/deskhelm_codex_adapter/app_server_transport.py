@@ -13,7 +13,17 @@ from typing import Any, Protocol
 
 WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_HTTP_HEADER_BYTES = 64 * 1024
-DEFAULT_MAX_MESSAGE_BYTES = 1 << 20
+DEFAULT_MAX_MESSAGE_BYTES = 16 << 20
+
+def mask_payload(payload: bytes, mask: bytes) -> bytes:
+    # 按掩码的四个字节分组，避免逐字节解释执行多 MiB 图片的异或。
+    if len(payload) < 4096:
+        return bytes(value ^ mask[index % 4] for index, value in enumerate(payload))
+    result = bytearray(len(payload))
+    for offset, key in enumerate(mask):
+        table = bytes(value ^ key for value in range(256))
+        result[offset::4] = payload[offset::4].translate(table)
+    return bytes(result)
 
 
 class AppServerTransport(Protocol):
@@ -193,7 +203,7 @@ class UnixWebSocketTransport:
             header = bytes((0x80 | opcode, 0x80 | 126)) + struct.pack("!H", length)
         else:
             header = bytes((0x80 | opcode, 0x80 | 127)) + struct.pack("!Q", length)
-        masked = bytes(value ^ mask[index % 4] for index, value in enumerate(payload))
+        masked = mask_payload(payload, mask)
         client.sendall(header + mask + masked)
 
     def _read_exact(self, count: int) -> bytes:

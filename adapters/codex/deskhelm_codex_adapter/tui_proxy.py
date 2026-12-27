@@ -28,6 +28,7 @@ from .app_server_transport import (
     MAX_HTTP_HEADER_BYTES,
     UnixWebSocketTransport,
     WEBSOCKET_GUID,
+    mask_payload,
 )
 from .tui_channel import NativeTuiCallbacks, NativeTuiChannel, NativeTuiWorkspace, NativeWorkspaceRead
 from .tui_permissions import ACCESS_SANDBOX, CodexLaunchPermissions
@@ -451,7 +452,9 @@ class CodexTuiProxy:
             NativeTuiWorkspace(self.native_workspace, self.connect_timeout_seconds)
             if self.native_workspace is not None else None
         )
-        events: Queue[object] = Queue(maxsize=self.max_queued_events)
+        # 大图回显也要背压，不让普通事件队列随帧上限一起膨胀。
+        frame_slots = max(1, (64 << 20) // self.max_message_bytes)
+        events: Queue[object] = Queue(maxsize=min(self.max_queued_events, frame_slots))
         decisions: Queue[object] = Queue(maxsize=self.max_pending_approvals)
         connection_stop = Event()
         resume_requests: dict[tuple[str, str], _ThreadSelection] = {}
@@ -1281,10 +1284,7 @@ class _ServerWebSocketConnection:
                 raise AppServerTransportError("TUI WebSocket frame exceeds limit")
             mask = self._read_exact(4)
             payload = self._read_exact(length)
-            decoded = bytes(
-                value ^ mask[index % 4]
-                for index, value in enumerate(payload)
-            )
+            decoded = mask_payload(payload, mask)
             if opcode == 0x8:
                 raise ConnectionError("TUI closed the WebSocket connection")
             if opcode == 0x9:

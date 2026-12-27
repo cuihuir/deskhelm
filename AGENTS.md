@@ -308,6 +308,8 @@ Hardware transport decisions remain open.
   saturation as backpressure: pause upstream reads instead of dropping,
   reordering, or disconnecting a healthy turn. Keep DeskHelm approval
   decisions on a distinct bounded priority queue.
+- Codex 本机 WebSocket 图片请求及回显限 16 MiB，普通事件按帧上限限制排队，
+  不提高 Bridge 帧或上传限制。运行 `tests.test_codex_tui_proxy`（ADR 0072）。
 - Proxy command, file, and permission approvals on their original JSON-RPC
   response channel. A keyboard answer clears DeskHelm's record; a DeskHelm
   answer suppresses the late TUI response through `serverRequest/resolved`
