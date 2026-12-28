@@ -15,6 +15,54 @@ final class OperatorProjection {
     private static final long MAX_REVISION = 9_007_199_254_740_991L;
     private static final String[] SESSION_FIELDS = {"epoch", "rev", "connected", "notice", "focus", "sessions"};
 
+    /** The items of one subagent, from a stream with revisions of its own. */
+    static final class Items {
+        private JSONArray items;
+        private long revision;
+
+        JSONArray items() {
+            return items;
+        }
+
+        boolean apply(OperatorWire.Event event) throws JSONException {
+            JSONObject payload = event.payload;
+            long next = revision(payload);
+            if (items == null) {
+                require(event.name.equals("snapshot"));
+                JSONArray incoming = payload.getJSONArray("items");
+                require(incoming.length() <= MAX_ITEMS && weight(incoming) <= OperatorWire.MAX_EVENT_BYTES);
+                Set<String> ids = new HashSet<>();
+                for (int index = 0; index < incoming.length(); index++) {
+                    require(ids.add(itemId(incoming.getJSONObject(index))));
+                }
+                items = incoming;
+                revision = next;
+                return true;
+            }
+            if (next <= revision) return false;
+            require(event.name.equals("patch") && next == revision + 1);
+            String operation = text(payload, "op");
+            JSONObject item = operation.equals("upsert") ? payload.getJSONObject("item") : null;
+            int at = indexOf(items, "id", item == null ? itemId(payload) : itemId(item));
+            if (operation.equals("append")) {
+                item = append(at < 0 ? null : items.getJSONObject(at), payload);
+                require(item != null);
+            } else {
+                require(operation.equals("upsert") || operation.equals("remove"));
+            }
+            JSONArray after = new JSONArray();
+            for (int index = 0; index < items.length(); index++) {
+                if (index != at) after.put(items.get(index));
+                else if (item != null) after.put(item);
+            }
+            if (at == -1 && item != null) after.put(item);
+            require(after.length() <= MAX_ITEMS + 1);
+            items = after;
+            revision = next;
+            return true;
+        }
+    }
+
     private JSONObject view;
     private long transcriptWeight;
     private boolean opened;

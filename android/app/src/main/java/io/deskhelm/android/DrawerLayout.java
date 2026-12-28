@@ -23,6 +23,9 @@ final class DrawerLayout extends FrameLayout {
         void prepareOpen();
         void setOpen(boolean open);
         void goBack();
+        /** Opens the page to the right of the conversation, if there is one. */
+        boolean canGoForward();
+        void goForward();
     }
 
     private final Actions actions;
@@ -44,6 +47,7 @@ final class DrawerLayout extends FrameLayout {
     private boolean available;
     private boolean tracking;
     private boolean dragging;
+    private boolean forward;
     private boolean backGesture;
     private float startX;
     private float startY;
@@ -238,6 +242,12 @@ final class DrawerLayout extends FrameLayout {
                 int direction = secondary == null && drawerOpen ? -1 : 1;
                 float horizontal = (event.getX() - startX) * direction;
                 float vertical = Math.abs(event.getY() - startY);
+                if (secondary == null && !drawerOpen && -horizontal > touchSlop && -horizontal > 1.6f * vertical
+                        && actions.canGoForward()) {
+                    // The page slides in once the swipe is let go.
+                    forward = true;
+                    return true;
+                }
                 if ((vertical > touchSlop && vertical >= horizontal) || horizontal < -touchSlop) {
                     resetTouch();
                 } else if (horizontal > touchSlop && horizontal > 1.6f * vertical) {
@@ -280,6 +290,14 @@ final class DrawerLayout extends FrameLayout {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (forward) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_MOVE) return true;
+            boolean open = action == MotionEvent.ACTION_UP && startX - event.getX() >= minimumBackFling;
+            resetTouch();
+            if (open) actions.goForward();
+            return true;
+        }
         if (!tracking && !dragging) {
             return secondary != null || (!drawerOpen && progress > 0) || super.onTouchEvent(event);
         }
@@ -329,6 +347,7 @@ final class DrawerLayout extends FrameLayout {
     private void resetTouch() {
         tracking = false;
         dragging = false;
+        forward = false;
         if (velocity != null) {
             velocity.recycle();
             velocity = null;

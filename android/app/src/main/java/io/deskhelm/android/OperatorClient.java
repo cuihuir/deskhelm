@@ -379,6 +379,14 @@ public final class OperatorClient {
         }
     }
 
+    /** Reads one subagent's transcript from the computer shown now, or returns null. */
+    AgentFeed openAgent(String host, long generation, String key, String ref, AgentFeed.Listener listener) {
+        if (!inScope(host, generation) || visibleAttempt == null) return null;
+        AgentFeed feed = new AgentFeed(visibleAttempt.source.endpoint, new Request(), generation, key, ref, listener);
+        feed.start();
+        return feed;
+    }
+
     SessionImages sessionImages(String host, long generation, String key, String epoch) {
         return new SessionImages(inScope(host, generation) ? visibleAttempt : null, generation, key, epoch);
     }

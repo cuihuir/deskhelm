@@ -39,6 +39,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -152,6 +153,15 @@ public final class MainActivity extends Activity {
     private OnBackInvokedCallback overlayBack;
     private LinearLayout composerPanel;
     private TextView statusLine;
+    private Button agentCount;
+    private LinearLayout agentTabs;
+    private HorizontalScrollView agentTabScroll;
+    private TextView agentAbout;
+    private TextView agentNotice;
+    private TranscriptView agentTranscript;
+    private AgentFeed agentFeed;
+    private JSONArray agentItems;
+    private String agentMessage = "";
     private ImageButton attach;
     private LinearLayout attachmentRow;
     private TextView attachmentName;
@@ -265,7 +275,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private enum Screen { CONVERSATION, HOSTS, PAIR, SETTINGS, NEW_SESSION }
+    private enum Screen { CONVERSATION, HOSTS, PAIR, SETTINGS, NEW_SESSION, AGENTS }
 
     private static final class SettingsLookup {
         final String key;
@@ -454,6 +464,7 @@ public final class MainActivity extends Activity {
         boolean drawerOpen;
         boolean observedExpanded;
         Screen screen = Screen.CONVERSATION;
+        String agent = "";
 
         State(Context context) {
             client = new OperatorClient(context, this);
@@ -607,6 +618,7 @@ public final class MainActivity extends Activity {
         AttachmentWork reading = model.attachmentRead;
         if (reading != null && reading.sendGeneration >= 0) reading.invalid = true;
         dismissSettings();
+        closeAgentFeed();
         rememberPosition();
         handler.removeCallbacks(expire);
         if (!isChangingConfigurations()) model.client.suspend();
@@ -618,6 +630,7 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(expire);
         if (updateDialog != null) updateDialog.dismiss();
         if (progressDialog != null) progressDialog.dismiss();
+        closeAgentFeed();
         if (model.activity == this) model.activity = null;
         clearOverlayBack();
         if (!isChangingConfigurations()) {
@@ -713,6 +726,7 @@ public final class MainActivity extends Activity {
 
     private void resetRoot() {
         dismissSettings();
+        closeAgentFeed();
         root = ui.column();
         root.setBackgroundColor(ui.background);
         root.setFocusableInTouchMode(true);
@@ -909,6 +923,16 @@ public final class MainActivity extends Activity {
             public void goBack() {
                 onBackPressed();
             }
+
+            @Override
+            public boolean canGoForward() {
+                return agents(findSession(model.snapshot(), displayedKey)).length() > 0;
+            }
+
+            @Override
+            public void goForward() {
+                openAgents();
+            }
         });
         root.addView(workspace, new LinearLayout.LayoutParams(MATCH, MATCH));
         conversation = ui.column();
@@ -1021,6 +1045,16 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams activityWidth = new LinearLayout.LayoutParams(0, WRAP, 1);
         activityWidth.setMarginStart(ui.dp(5));
         activityLine.addView(activityStatus, activityWidth);
+        agentCount = ui.button("", false);
+        agentCount.setTextSize(13);
+        agentCount.setTextColor(ui.accent);
+        agentCount.setBackground(ui.touch(0, 0, 8));
+        agentCount.setMinHeight(0);
+        agentCount.setMinimumHeight(ui.dp(landscape ? 28 : 40));
+        ui.pad(agentCount, 8, 0, 2, 0);
+        ui.endIcon(agentCount, OperatorUi.Icon.CHEVRON, ui.accent);
+        agentCount.setOnClickListener(view -> openAgents());
+        activityLine.addView(agentCount, new LinearLayout.LayoutParams(WRAP, WRAP));
         ui.add(composerPanel, activityLine, 0);
         attachmentRow = ui.row();
         ui.pad(attachmentRow, 16, 0, 12, 0);
@@ -1342,6 +1376,9 @@ public final class MainActivity extends Activity {
         String line = string(session, "status_line");
         setText(statusLine, line);
         statusLine.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
+        String count = agentCount(agents(session));
+        setText(agentCount, count);
+        agentCount.setVisibility(count.isEmpty() ? View.GONE : View.VISIBLE);
         String status = status();
         String message = "connected".equals(status) ? "" : connectionText(status, model.view.paired);
         if (message.isEmpty() && "bridge_restarted".equals(string(snapshot, "notice"))) {
@@ -1725,6 +1762,7 @@ public final class MainActivity extends Activity {
                 workspace.removeView(secondary);
             }
             secondarySignature = null;
+            closeAgentFeed();
             if (screen == Screen.HOSTS && coveredHostChooser != null) {
                 secondary = coveredHostChooser;
                 secondaryBody = coveredHostBody;
@@ -1766,6 +1804,9 @@ public final class MainActivity extends Activity {
                 maybeLoadLaunchCatalog();
                 renderNewSession();
                 break;
+            case AGENTS:
+                renderAgents();
+                break;
             default:
                 break;
         }
@@ -1806,6 +1847,7 @@ public final class MainActivity extends Activity {
             case PAIR: title = "配对另一台电脑"; break;
             case SETTINGS: title = "设置"; break;
             case NEW_SESSION: title = "新建会话"; break;
+            case AGENTS: title = "子代理"; break;
             default: throw new IllegalStateException("Conversation is the primary screen");
         }
         TextView heading = ui.heading(title, 18);
@@ -1814,6 +1856,11 @@ public final class MainActivity extends Activity {
         header.addView(heading, titleParams);
         ui.add(secondary, header, 0);
         secondary.addView(ui.divider());
+        if (Build.VERSION.SDK_INT >= 28) secondary.setAccessibilityPaneTitle(title);
+        if (screen == Screen.AGENTS) {
+            buildAgents();
+            return;
+        }
         LinearLayout content = ui.column();
         content.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         secondaryBody = ui.column();
@@ -1822,7 +1869,165 @@ public final class MainActivity extends Activity {
         secondary.addView(ui.scroll(content), new LinearLayout.LayoutParams(MATCH, 0, 1));
         if (screen == Screen.PAIR) buildPairingForm(secondaryBody, false);
         if (screen == Screen.SETTINGS) buildSettings();
-        if (android.os.Build.VERSION.SDK_INT >= 28) secondary.setAccessibilityPaneTitle(title);
+    }
+
+    private static JSONArray agents(JSONObject session) {
+        return session == null || presenceOnly(session) ? new JSONArray() : array(session, "agents");
+    }
+
+    private static String agentName(JSONObject agent) {
+        return first(string(agent, "name"), first(string(agent, "role"), "子代理"));
+    }
+
+    private static String agentState(JSONObject agent) {
+        switch (string(agent, "status")) {
+            case "running": return "运行中";
+            case "failed": return "失败";
+            case "interrupted": return "已中断";
+            default: return "已完成";
+        }
+    }
+
+    private static String agentCount(JSONArray agents) {
+        int running = 0;
+        for (int index = 0; index < agents.length(); index++) {
+            if ("running".equals(string(agents.optJSONObject(index), "status"))) running++;
+        }
+        return running > 0 ? running + " 个子代理运行中" : agents.length() > 0 ? "子代理 " + agents.length() : "";
+    }
+
+    private void openAgents() {
+        if (agents(findSession(model.snapshot(), displayedKey)).length() > 0) openScreen(Screen.AGENTS);
+    }
+
+    private void closeAgentFeed() {
+        if (agentFeed != null) agentFeed.stop();
+        agentFeed = null;
+        agentItems = null;
+        agentMessage = "";
+    }
+
+    private void buildAgents() {
+        agentTabs = ui.row();
+        ui.pad(agentTabs, 8, 0, 8, 0);
+        agentTabScroll = new HorizontalScrollView(this);
+        agentTabScroll.setHorizontalScrollBarEnabled(false);
+        agentTabScroll.addView(agentTabs);
+        ui.add(secondary, agentTabScroll, 0);
+        secondary.addView(ui.divider());
+        agentAbout = ui.label("", 13, ui.secondary);
+        agentAbout.setMaxLines(2);
+        agentAbout.setEllipsize(TextUtils.TruncateAt.END);
+        ui.pad(agentAbout, 18, 8, 18, 8);
+        // A long task opens in place.
+        agentAbout.setOnClickListener(view -> agentAbout.setMaxLines(agentAbout.getMaxLines() == 2 ? 12 : 2));
+        ui.add(secondary, agentAbout, 0);
+        agentNotice = ui.label("", 14, ui.secondary);
+        agentNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.pad(agentNotice, 18, 8, 18, 8);
+        ui.add(secondary, agentNotice, 0);
+        String host = model.hostId();
+        agentTranscript = new TranscriptView(ui, new TranscriptView.ReadOnly() {
+            @Override
+            public OperatorClient.SessionImages images(String key, String epoch) {
+                return model.client.sessionImages(host, model.view.generation, key, epoch());
+            }
+        });
+        secondary.addView(agentTranscript, new LinearLayout.LayoutParams(MATCH, 0, 1));
+    }
+
+    private void renderAgents() {
+        JSONObject session = findSession(model.snapshot(), displayedKey);
+        JSONArray known = agents(session);
+        List<JSONObject> agents = new ArrayList<>();
+        // Those still running first; each group keeps the order they started in.
+        for (boolean running : new boolean[] {true, false}) {
+            for (int index = 0; index < known.length(); index++) {
+                JSONObject agent = known.optJSONObject(index);
+                if (running == "running".equals(string(agent, "status"))) agents.add(agent);
+            }
+        }
+        if (agents.isEmpty()) {
+            closeAgentFeed();
+            agentTabScroll.setVisibility(View.GONE);
+            agentAbout.setVisibility(View.GONE);
+            agentTranscript.setVisibility(View.GONE);
+            agentNotice.setVisibility(View.VISIBLE);
+            setText(agentNotice, model.view.ready ? "这个会话现在没有子代理。" : "正在重新连接…");
+            return;
+        }
+        JSONObject chosen = agents.get(0);
+        for (JSONObject agent : agents) if (string(agent, "ref").equals(model.agent)) chosen = agent;
+        String ref = string(chosen, "ref");
+        model.agent = ref;
+        String signature = ref + agents;
+        if (!signature.equals(secondarySignature)) {
+            secondarySignature = signature;
+            renderAgentTabs(agents, ref);
+        }
+        String about = first(string(chosen, "task"), string(chosen, "role"));
+        for (JSONObject agent : agents) {
+            if (!ref.equals(string(agent, "ref")) && string(agent, "ref").equals(string(chosen, "parent"))) {
+                about = "由「" + agentName(agent) + "」派出" + (about.isEmpty() ? "" : "\n" + about);
+            }
+        }
+        setText(agentAbout, about);
+        agentAbout.setVisibility(about.isEmpty() ? View.GONE : View.VISIBLE);
+        agentTabScroll.setVisibility(View.VISIBLE);
+        agentTranscript.setVisibility(View.VISIBLE);
+
+        if (agentFeed != null && (!agentFeed.key.equals(displayedKey) || !agentFeed.ref.equals(ref)
+                || agentFeed.generation != model.view.generation)) closeAgentFeed();
+        if (agentFeed == null && model.view.ready && started) {
+            agentFeed = model.client.openAgent(model.hostId(), model.view.generation, displayedKey, ref,
+                    (feed, items, message) -> {
+                        if (feed != agentFeed || model.screen != Screen.AGENTS) return;
+                        agentItems = items;
+                        agentMessage = message;
+                        renderAgents();
+                    });
+        }
+        String message = agentFeed == null ? "正在重新连接…" : !agentMessage.isEmpty() ? agentMessage
+                : agentItems == null ? "正在读取…" : "";
+        setText(agentNotice, message);
+        agentNotice.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+        if (agentItems == null) return;
+        JSONObject view = new JSONObject();
+        put(view, "key", displayedKey);
+        put(view, "agent_id", string(session, "agent_id"));
+        put(view, "label", agentName(chosen));
+        // Its own scope keeps opened tools and the reading place apart from other subagents.
+        agentTranscript.render(displayedKey, epoch() + '\n' + ref, view, agentItems, model.snapshot(), null, true, true);
+    }
+
+    private void renderAgentTabs(List<JSONObject> agents, String chosen) {
+        agentTabs.removeAllViews();
+        for (JSONObject agent : agents) {
+            String ref = string(agent, "ref");
+            boolean selected = ref.equals(chosen);
+            String status = string(agent, "status");
+            Button tab = ui.button(agentName(agent), false);
+            tab.setSingleLine();
+            tab.setMaxWidth(ui.dp(200));
+            tab.setEllipsize(TextUtils.TruncateAt.END);
+            tab.setTextSize(14);
+            tab.setTextColor(selected ? ui.text : ui.secondary);
+            tab.setBackground(ui.touch(selected ? ui.tinted : 0, 0, 10));
+            ui.startIcon(tab, "running".equals(status) ? OperatorUi.Icon.TERMINAL : "failed".equals(status)
+                    ? OperatorUi.Icon.CLOSE : OperatorUi.Icon.CHECK, "running".equals(status) ? ui.accent
+                    : "failed".equals(status) ? ui.warning : ui.secondary);
+            tab.setContentDescription(agentName(agent) + "，" + agentState(agent));
+            tab.setSelected(selected);
+            tab.setOnClickListener(view -> {
+                model.agent = ref;
+                renderAgents();
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(WRAP, ui.dp(48));
+            params.setMarginEnd(ui.dp(4));
+            agentTabs.addView(tab, params);
+            if (selected) agentTabScroll.post(() -> tab.requestRectangleOnScreen(
+                    new android.graphics.Rect(0, 0, tab.getWidth(), tab.getHeight()), true));
+        }
     }
 
     private void renderHostChooser() {

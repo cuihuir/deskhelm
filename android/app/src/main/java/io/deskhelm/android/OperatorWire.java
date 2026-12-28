@@ -23,6 +23,8 @@ final class OperatorWire {
     static final Pattern IMAGE_REF = Pattern.compile("[a-f0-9]{64}");
     private static final Pattern IMAGE_PATH = Pattern.compile(
             "/api/image\\?key=[a-zA-Z0-9_!~*'().%+-]{1,9222}&ref=" + IMAGE_REF + "&size=(?:thumb|original)");
+    private static final Pattern AGENT_PATH = Pattern.compile(
+            "/api/agent/events\\?key=[a-zA-Z0-9_!~*'().%+-]{1,9222}&agent=[a-zA-Z0-9_!~*'().%+-]{1,3074}");
     static final int MAX_CONTROL_BYTES = 256 * 1024;
     static final int MAX_ATTACHMENT_CONTROL_BYTES = 12 * 1024 * 1024;
     static final int MAX_EVENT_BYTES = 16 * 1024 * 1024;
@@ -57,6 +59,7 @@ final class OperatorWire {
         HttpURLConnection open(String path, int readTimeoutMs) throws IOException {
             if (!path.equals("/api/events") && !path.equals("/api/control")
                     && !IMAGE_PATH.matcher(path).matches()
+                    && !AGENT_PATH.matcher(path).matches()
                     && !SESSION_CATALOG_PATH.matcher(path).matches()
                     && !path.equals("/api/launch/catalog") && !path.equals("/api/launch")
                     && !LAUNCH_DIRECTORY_PATH.matcher(path).matches()

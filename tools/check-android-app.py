@@ -128,6 +128,53 @@ def choose(name):
     time.sleep(0.5)
 
 
+def check_subagents(codex):
+    def agent(ref, status, **content):
+        codex.emit(F.AGENT, {"agent_ref": ref, "status": status}, content)
+
+    def say(ref, text):
+        codex.emit(F.MESSAGE, {"message_ref": text, "role": "assistant", "phase": "complete", "agent_ref": ref}, {"text": text})
+
+    check("没有子代理时不显示数量", not any("子代理" in n["text"] for n in nodes()))
+    agent("s1", "running", name="检查测试", role="Explore", task="找出失败的测试")
+    agent("s2", "running", name="整理文档")
+    say("s1", "Sub first reply")
+    codex.emit(F.TOOL, {"tool_ref": "st", "label": "command", "phase": "start", "agent_ref": "s1"}, {"text": "ls tests"})
+    find("2 个子代理运行中")
+    check("子代理内容不进主会话", not any("Sub first reply" in n["text"] for n in nodes()))
+    tap("2 个子代理运行中")
+    find("Sub first reply", part=True)
+    check("子代理页显示标签、任务和只读记录", shown("检查测试，运行中") and shown("找出失败的测试"))
+    say("s1", "Live reply")
+    find("Live reply", part=True)
+    shot("subagents")
+    rotation = shell("settings get system accelerometer_rotation").strip()
+    try:
+        shell("settings put system accelerometer_rotation 0; settings put system user_rotation 1")
+        time.sleep(2)
+        find("Live reply", part=True)
+        check("旋转后仍停在同一个子代理", shown("检查测试，运行中"))
+        shot("subagents-landscape")
+    finally:
+        shell(f"settings put system user_rotation 0; settings put system accelerometer_rotation {rotation}")
+        time.sleep(2)
+    tap("整理文档，运行中")
+    check("切换标签换到另一个子代理", gone("Sub first reply") and not shown("找出失败的测试"))
+    agent("s1", "completed")
+    agent("s2", "failed")
+    find("整理文档，失败")
+    shell("input keyevent BACK")
+    find("子代理 2")
+    screen = shell("wm size").split()[-1].split("x")
+    width, height = int(screen[0]), int(screen[1])
+    shell(f"input swipe {width * 3 // 4} {height // 2} {width // 4} {height // 2} 200")
+    find("检查测试，已完成")
+    check("左滑打开子代理页", True)
+    time.sleep(0.6)
+    shell(f"input swipe {width // 4} {height // 2} {width * 9 // 10} {height // 2} 200")
+    check("右滑返回主会话，且不发送任何命令", bool(find("子代理 2")) and gone("检查测试，已完成") and codex.performed.empty())
+
+
 def run(codex, grok, claude, link):
     find("指令", timeout=20)
     if not any(n["text"] == "GPT-5.5 Codex" for n in nodes()):
@@ -174,6 +221,7 @@ def run(codex, grok, claude, link):
     check("放大后拖动平移", after.getpixel((x, y)) != before.getpixel((x, y)))
     shell("input keyevent BACK")
     check("关闭查看器不发起新轮次", gone("关闭") and codex.performed.empty())
+    check_subagents(codex)
     shot("1-idle")
     tap("访问权限：只读")
     tap("完全访问 · 免审批")

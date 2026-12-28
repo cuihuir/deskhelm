@@ -70,6 +70,39 @@ final class TranscriptView extends FrameLayout {
         void clearUnsent(String key, String epoch, String itemId, String putBack);
     }
 
+    /** For a transcript that is only looked at, such as a subagent's. */
+    abstract static class ReadOnly implements Actions {
+        @Override public final boolean canRespond(String key, String epoch, String approvalId, boolean question) {
+            return false;
+        }
+
+        @Override public final boolean canDismiss(String key, String epoch, String approvalId) {
+            return false;
+        }
+
+        @Override public final String responseState(String key, String epoch, String approvalId) {
+            return "";
+        }
+
+        @Override public final void respond(String kind, String key, String epoch, String approvalId, JSONObject answers) {}
+
+        @Override public final AnswerDraft draft(String sessionKey, String questionKey, int defaultChoice) {
+            return new AnswerDraft(defaultChoice);
+        }
+
+        @Override public final boolean canChangeQueued(String key, String epoch, String promptId) {
+            return false;
+        }
+
+        @Override public final void changeQueued(String kind, String key, String epoch, String promptId, String text) {}
+
+        @Override public final boolean cleared(String key, String itemId) {
+            return false;
+        }
+
+        @Override public final void clearUnsent(String key, String epoch, String itemId, String putBack) {}
+    }
+
     static final class AnswerDraft {
         int choice;
         final Set<Integer> checked = new HashSet<>();

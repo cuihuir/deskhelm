@@ -376,6 +376,11 @@ Hardware transport decisions remain open.
   Claude 后台独立核对内核进程身份、工作区和唯一活跃 UUID，不能复用前台的凭据或租约
   （ADR 0066）。
 
+- 子代理只读显示（ADR 0074）：`agent` 事实描述名册，`message`/`tool` 以 `agent_ref` 归属。各子代理有独立的
+  有界窗口，不改变主会话的忙闲、轮次、排队或结果，内容只发给 operator。子代理会晚于主轮次结束，适配器不能以
+  主轮次运行为前提。名册用 `deskhelm_host.agents`。HTTP 只在打开时经 `/api/agent/events` 传内容。
+  测试 `tests.test_core`、`tests.test_drivers`、`tests.test_codex_host`、回放和两端界面检查。
+
 - `status_line` 由 Claude 宿主在本机执行用户或托管的 `statusLine` 命令得到，仅供 operator
   原样显示，不解析、不触发轮次，不执行项目级命令（ADR 0073）。测试
   `tests.test_claude_status_line`。
@@ -394,7 +399,7 @@ Hardware transport decisions remain open.
   once with `$.prompt.submit({ text, asUser: true })` and correlate its vendor
   echo by origin. Publish each stored main-loop text block, the visible text
   of a thinking block, tool use and tool result while the turn runs. Skip
-  empty or redacted thinking, signatures, subagent rows and engine
+  empty or redacted thinking, signatures, engine
   stand-ins. Capture the main turn's `classic.StopFailure` separately and
   emit its notice only on a matching `turn.complete` with reason `error`.
   Mark a tool declined only after a DeskHelm refusal. Offer
