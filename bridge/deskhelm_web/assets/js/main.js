@@ -4,6 +4,7 @@ import { catalog, control, openStream, sessionFields } from "./api.js";
 import { newId } from "./dom.js";
 import { createStore, storageGet, storageSet } from "./store.js";
 import { UNKNOWN_OUTCOMES, actionOf, countdown, relativeTime, resultText } from "./text.js";
+import { mountAgents } from "./views/agents.js";
 import { mountComposer } from "./views/composer.js";
 import { mountDetails } from "./views/details.js";
 import { mountHeader } from "./views/header.js";
@@ -137,8 +138,9 @@ function applyTheme(theme, remember) {
 function syncLayout() {
   const { ui } = store.state;
   app.classList.toggle("show-details", ui.details && Boolean(store.selected()));
+  app.classList.toggle("show-agents", ui.agents && Boolean(store.selected()));
   app.classList.toggle("show-drawer", ui.drawer);
-  document.getElementById("scrim").hidden = !(ui.drawer || ui.details);
+  document.getElementById("scrim").hidden = !(ui.drawer || ui.details || ui.agents);
 }
 
 const stored = storageGet(THEME_KEY);
@@ -154,6 +156,7 @@ mountTranscript(store, {
 }, actions);
 composer = mountComposer(store, document.getElementById("composer"), actions);
 mountDetails(store, document.getElementById("details"), actions);
+mountAgents(store, document.getElementById("agents"), actions);
 
 for (const topic of ["ui", "selection", "snapshot"]) store.on(topic, syncLayout);
 
@@ -169,10 +172,11 @@ for (const topic of ["snapshot", "sessions"]) store.on(topic, syncTitle);
 document.getElementById("scrim").addEventListener("click", () => {
   store.setUi("drawer", false);
   store.setUi("details", false);
+  store.setUi("agents", false);
 });
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
-  for (const name of ["menu", "drawer", "details"]) {
+  for (const name of ["menu", "drawer", "details", "agents"]) {
     if (store.state.ui[name]) {
       store.setUi(name, false);
       return;

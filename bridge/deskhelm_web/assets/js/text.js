@@ -164,6 +164,25 @@ export function countdown(expiresAt, now = Date.now()) {
   return `${Math.ceil(seconds / 60)} 分钟内有效`;
 }
 
+// A subagent's tone and word by status.
+export const AGENT_STATUS = {
+  running: ["busy", "运行中"],
+  completed: ["ok", "已完成"],
+  failed: ["danger", "失败"],
+  interrupted: ["muted", "已中断"],
+};
+
+export function agentName(agent) {
+  return agent.name || agent.role || "子代理";
+}
+
+export function agentCount(session) {
+  const agents = session && session.agents || [];
+  const running = agents.filter((agent) => agent.status === "running").length;
+  if (running) return `${running} 个子代理运行中`;
+  return agents.length ? `子代理 ${agents.length}` : "";
+}
+
 export function historyHint(session) {
   if (session && session.agent_id === "codex") return "这里显示这个会话最近的活动。更早的对话仍在 Codex 里。";
   return "这里显示这个会话最近的活动，更早的内容不会保留。";

@@ -4,7 +4,7 @@
 
 import { control, sessionFields } from "../api.js";
 import { h, icon, newId } from "../dom.js";
-import { EFFORT_TEXT, UNKNOWN_OUTCOMES, actionOf, presenceOnly, resultText } from "../text.js";
+import { agentCount, EFFORT_TEXT, UNKNOWN_OUTCOMES, actionOf, presenceOnly, resultText } from "../text.js";
 
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_DRAFTS = 4;
@@ -38,9 +38,13 @@ export function mountComposer(store, root, actions) {
     h("span", { text: "操作结果未知，请查看 Agent" }),
     h("button", { class: "icon-button", type: "button", "aria-label": "关闭操作提示",
       on: { click: () => store.setUnknown(store.state.selected, false) } }, icon("close")));
+  const agentsLabel = h("span");
+  const agents = h("button", { class: "agents-chip", type: "button", "aria-controls": "agents", "aria-expanded": "false", hidden: true,
+    on: { click: () => store.setUi("agents") } }, h("span", { class: "dot" }), agentsLabel);
   const statusLine = h("p", { class: "status-line", dir: "auto", hidden: true });
   const hint = h("p", { class: "composer-hint" });
   root.replaceChildren(
+    agents,
     unknown,
     h(
       "div",
@@ -293,6 +297,11 @@ export function mountComposer(store, root, actions) {
     }
     unknown.hidden = !store.state.unknown.has(key);
     // The output of the terminal's own status line command, as the host ran it.
+    const count = agentCount(session);
+    agents.hidden = !count;
+    agentsLabel.textContent = count;
+    agents.classList.toggle("is-running", (session?.agents || []).some((agent) => agent.status === "running"));
+    agents.setAttribute("aria-expanded", store.state.ui.agents ? "true" : "false");
     const status = session?.status_line || "";
     statusLine.hidden = !status;
     if (statusLine.textContent !== status) statusLine.textContent = status;

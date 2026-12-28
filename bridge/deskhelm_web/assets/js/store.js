@@ -34,7 +34,7 @@ export function createStore() {
     acting: new Set(), // queued prompt ids being withdrawn or sent now from this page
     catalogs: new Map(), // session key -> {status: "loading" | "ready" | "failed", data}
     seen: new Map(), // session key -> the updated_at the user last saw
-    ui: { details: false, drawer: false, menu: false },
+    ui: { details: false, agents: false, drawer: false, menu: false },
   };
 
   function on(topic, listener) {
@@ -100,19 +100,7 @@ export function createStore() {
       items = new Map();
       state.transcripts.set(payload.key, items);
     }
-    let id = payload.id;
-    if (payload.op === "upsert") {
-      id = payload.item.id;
-      items.set(id, payload.item);
-    } else if (payload.op === "append") {
-      const item = items.get(id);
-      if (item && typeof item[payload.field] === "string") {
-        const kept = payload.trim ? item[payload.field].slice(payload.trim) : item[payload.field];
-        item[payload.field] = kept + payload.text;
-      }
-    } else if (payload.op === "remove") {
-      items.delete(id);
-    }
+    const id = patchItems(items, payload);
     const session = state.sessions.get(payload.key);
     if (session) {
       if (typeof payload.preview === "string") session.preview = payload.preview;
@@ -193,7 +181,7 @@ export function createStore() {
     if (next !== state.selected) {
       if (next) state.seen.set(next, state.sessions.get(next).updated_at);
       state.selected = next;
-      state.ui.details = false;
+      state.ui.details = state.ui.agents = false;
       emit("selection");
     }
   }
@@ -205,6 +193,7 @@ export function createStore() {
     if (key === state.selected) return;
     state.seen.set(key, state.sessions.get(key).updated_at);
     state.selected = key;
+    state.ui.agents = false;
     emit("selection");
   }
 
@@ -308,6 +297,9 @@ export function createStore() {
     const next = value === undefined ? !state.ui[name] : Boolean(value);
     if (state.ui[name] === next) return;
     state.ui[name] = next;
+    // Both panels stand beside the conversation, one at a time.
+    if (next && name === "details") state.ui.agents = false;
+    if (next && name === "agents") state.ui.details = false;
     emit("ui");
   }
 
@@ -315,6 +307,21 @@ export function createStore() {
     state, on, emit, applySnapshot, applySessions, applyPatch, setStream, select, selected, canControl, items, unseen, retainsSession,
     addPending, removePending, updatePending, setDeciding, setActing, setUnknown, setCatalog, setSearch, setUi,
   };
+}
+
+// Applies one patch to a transcript's items and returns the id it changed.
+export function patchItems(items, payload) {
+  if (payload.op === "upsert") {
+    items.set(payload.item.id, payload.item);
+    return payload.item.id;
+  }
+  const item = items.get(payload.id);
+  if (payload.op === "remove") items.delete(payload.id);
+  else if (payload.op === "append" && item && typeof item[payload.field] === "string") {
+    const kept = payload.trim ? item[payload.field].slice(payload.trim) : item[payload.field];
+    item[payload.field] = kept + payload.text;
+  }
+  return payload.id;
 }
 
 function storageGet(key) {

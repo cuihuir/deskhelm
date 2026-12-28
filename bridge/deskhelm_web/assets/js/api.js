@@ -75,6 +75,54 @@ export function openStream(store) {
   start();
 }
 
+// One subagent's transcript: a snapshot, then patches with revisions of their
+// own. A skipped revision or a dropped stream starts again from a snapshot.
+export function openAgentStream(key, agent, handlers) {
+  const url = "/api/agent/events?" + new URLSearchParams({ key, agent });
+  let source = null;
+  let timer = 0;
+  let rev = -1;
+  const again = () => {
+    source.close();
+    handlers.lost();
+    clearTimeout(timer);
+    timer = setTimeout(start, 2000);
+  };
+  function start() {
+    const opened = new EventSource(url);
+    source = opened;
+    rev = -1;
+    opened.addEventListener("snapshot", (event) => {
+      if (opened !== source) return;
+      const payload = JSON.parse(event.data);
+      rev = payload.rev;
+      handlers.snapshot(payload.items);
+    });
+    opened.addEventListener("patch", (event) => {
+      if (opened !== source || rev < 0) return;
+      const payload = JSON.parse(event.data);
+      if (payload.rev <= rev) return;
+      if (payload.rev !== rev + 1) {
+        again();
+        return;
+      }
+      rev = payload.rev;
+      handlers.patch(payload);
+    });
+    opened.addEventListener("error", () => {
+      if (opened === source) again();
+    });
+  }
+  start();
+  return {
+    close() {
+      clearTimeout(timer);
+      source.close();
+      source = null;
+    },
+  };
+}
+
 export function sessionFields(session) {
   return { agent_id: session.agent_id, session_id: session.session_id, project_id: session.project_id };
 }

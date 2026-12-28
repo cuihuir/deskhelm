@@ -93,6 +93,8 @@ WATCH_STREAM = """
   window.EventSource = class extends EventSource {
     constructor(url) {
       super(url);
+      // A subagent's stream is not the page's own.
+      if (url !== '/api/events') return;
       window.checkStream = this;
       for (const type of ['snapshot', 'sessions', 'patch']) {
         this.addEventListener(type, event => {
@@ -997,6 +999,78 @@ def check_status_line(page: Page, mobile: Page, codex: ScriptedDriver, check: Ch
     check("an empty status line clears it without a prompt", codex.performed.empty())
 
 
+def check_subagents(page: Page, mobile: Page, codex: ScriptedDriver, check: Check, shots: Path | None) -> None:
+    chip = page.locator(".agents-chip")
+    check("a session without subagents shows no count", chip.is_hidden())
+
+    def agent(ref: str, status: str, **content) -> None:
+        codex.emit(FactKind.AGENT, {"agent_ref": ref, "status": status}, content)
+
+    def say(ref: str, text: str, phase: str = "complete", message: str = "") -> None:
+        meta = {"message_ref": message or text, "role": "assistant", "phase": phase, "agent_ref": ref}
+        codex.emit(FactKind.MESSAGE, meta, {"text": text})
+
+    agent("s1", "running", name="<b>检查测试</b>", role="Explore", task="找出失败的测试")
+    agent("s2", "running", name="整理文档")
+    say("s1", "Sub **first** reply")
+    codex.emit(FactKind.TOOL, {"tool_ref": "sub-tool", "label": "command", "phase": "start", "agent_ref": "s1"}, {"text": "ls tests"})
+    page.locator(".agents-chip", has_text="2 个子代理运行中").wait_for(timeout=5000)
+    check("a subagent's activity stays out of the conversation", page.locator("#transcript", has_text="Sub first reply").count() == 0)
+    chip.click()
+    panel = page.locator("#agents")
+    panel.locator(".msg.assistant", has_text="Sub first reply").wait_for(timeout=5000)
+    tabs = panel.locator("[role=tab]")
+    check("the panel shows each subagent as a tab, its name as text",
+          tabs.count() == 2 and tabs.first.locator("b").count() == 0 and "<b>检查测试</b>" in tabs.first.text_content())
+    check("a subagent's tool and reply render as in a conversation",
+          panel.locator(".md strong", has_text="first").count() == 1 and panel.locator(".tool-title").text_content() == "ls tests")
+    say("s1", "Live ", "delta", "live")
+    say("s1", "text", "delta", "live")
+    panel.locator(".msg.assistant.is-streaming", has_text="Live text").wait_for(timeout=5000)
+    check("a running subagent streams into the open panel", True)
+    if shots:
+        page.screenshot(path=str(shots / "subagents.png"))
+    main, side = (page.locator(name).bounding_box()["width"] for name in (".main", "#agents"))
+    check("the panel takes half of the conversation", abs(main - side) < 4)
+    grip = panel.locator(".agents-grip")
+    grip.focus()
+    page.keyboard.press("ArrowLeft")
+    wider = panel.bounding_box()["width"]
+    box = grip.bounding_box()
+    page.mouse.move(box["x"] + 4, 300)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 900, 300)
+    page.mouse.up()
+    narrow = panel.bounding_box()["width"]
+    grip.dblclick(position={"x": 4, "y": 300})
+    check("the divider moves by keyboard and pointer, within its bounds, and resets",
+          (wider > side, narrow, abs(panel.bounding_box()["width"] - side) < 4) == (True, 360, True))
+    tabs.first.focus()
+    page.keyboard.press("ArrowRight")
+    panel.locator('[aria-selected="true"]', has_text="整理文档").wait_for(timeout=5000)
+    check("arrow keys change the tab and its transcript", panel.locator(".msg", has_text="Sub first reply").count() == 0)
+    agent("s1", "completed")
+    agent("s2", "failed")
+    page.locator(".agents-chip", has_text="子代理 2").wait_for(timeout=5000)
+    check("a finished subagent keeps its tab", tabs.count() == 2)
+    page.click('[aria-label="会话详情"]')
+    check("the panel and the details take turns", panel.is_hidden() and page.locator("#details").is_visible())
+    page.click('[aria-label="关闭详情"]')
+    chip.click()
+    panel.wait_for(timeout=5000)
+    page.keyboard.press("Escape")
+    check("Escape closes the panel and returns the focus",
+          panel.is_hidden() and page.evaluate("document.activeElement.className").startswith("agents-chip"))
+    select_session(mobile, "Codex")
+    mobile.locator(".agents-chip").click()
+    mobile.locator("#agents .msg.assistant", has_text="Sub first reply").wait_for(timeout=5000)
+    check("the panel fits a phone", mobile.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+    if shots:
+        mobile.screenshot(path=str(shots / "subagents-mobile.png"))
+    mobile.click('[aria-label="关闭子代理"]')
+    check("looking at subagents asks the agent for nothing", codex.performed.empty())
+
+
 def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Check, shots: Path | None, restart_bridge) -> None:
     codex, claude = drivers["codex"], drivers["claude"]
     page.locator("#session-list .session", has_text="Codex").click()
@@ -1029,6 +1103,7 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     check("权限可切回只读", codex.take(EffectKind.CONFIGURE).get("access") == "read-only")
     codex.emit(FactKind.CATALOG, content={"catalog": CATALOG})
     check_status_line(page, mobile, codex, check, shots)
+    check_subagents(page, mobile, codex, check, shots)
 
     # Markdown and tools from the replay window.
     check("a reply renders Markdown code, lists, and tables",
