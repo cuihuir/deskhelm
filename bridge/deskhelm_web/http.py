@@ -8,6 +8,7 @@ Origin.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -28,6 +29,8 @@ from deskhelm_protocol.paths import runtime_directory
 MAX_CONTROL_BODY_BYTES = 256 * 1024
 MAX_UPLOAD_BODY_BYTES = 12 * 1024 * 1024
 MAX_SSE_CLIENTS = 8
+# Streams of one subagent each, apart from the pages' own.
+MAX_TOPIC_CLIENTS = 8
 # Streaming replies send one small patch per delta; a browser that falls this
 # far behind reconnects and starts again from a snapshot.
 MAX_SSE_QUEUE_EVENTS = 512
@@ -156,6 +159,7 @@ class WebHttp:
         self._assets = self._browser_assets(access_token)
         self._clients_lock = Lock()
         self._clients: list[queue.Queue[tuple[str, str] | None]] = []
+        self._topics: dict[object, list[queue.Queue[tuple[str, str] | None]]] = {}
         self._serving = Event()
         self._httpd: ThreadingHTTPServer | None = None
         self._http_thread: Thread | None = None
@@ -230,10 +234,12 @@ class WebHttp:
 
     # Fan-out -----------------------------------------------------------
 
-    def broadcast(self, name: str, payload: dict[str, Any]) -> None:
-        data = sse_json(payload)
+    def broadcast(self, name: str, payload: dict[str, Any], topic: object = None) -> None:
         with self._clients_lock:
-            clients = list(self._clients)
+            clients = list(self._clients if topic is None else self._topics.get(topic, ()))
+        if not clients:
+            return
+        data = sse_json(payload)
         for subscriber in clients:
             try:
                 subscriber.put_nowait((name, data))
@@ -242,6 +248,12 @@ class WebHttp:
                 # so nothing after the gap may reach it.
                 self._unsubscribe(subscriber)
                 _end_stream(subscriber)
+
+    def end_topic(self, topic: object) -> None:
+        with self._clients_lock:
+            clients = self._topics.pop(topic, [])
+        for subscriber in clients:
+            _end_stream(subscriber)
 
     # Requests ----------------------------------------------------------
 
@@ -449,25 +461,35 @@ class WebHttp:
         request.send_header("Referrer-Policy", "no-referrer")
         request.send_header("Content-Security-Policy", _PAGE_CSP if page else _CSP)
 
-    def _stream_events(self, request: BaseHTTPRequestHandler, cancelled: Event | None = None) -> None:
+    def _stream_events(
+        self, request: BaseHTTPRequestHandler, cancelled: Event | None = None,
+        *, topic: object = None, snapshot: Callable[[], dict[str, Any] | None] | None = None,
+    ) -> None:
+        """Send a snapshot, then the events that follow it, of the page or of one topic."""
         subscriber: queue.Queue[tuple[str, str] | None] = queue.Queue(maxsize=MAX_SSE_QUEUE_EVENTS)
         with self._clients_lock:
-            if len(self._clients) >= MAX_SSE_CLIENTS:
-                admitted = False
+            if topic is None:
+                admitted = len(self._clients) < MAX_SSE_CLIENTS
             else:
-                self._clients.append(subscriber)
-                admitted = True
+                admitted = sum(map(len, self._topics.values())) < MAX_TOPIC_CLIENTS
+            if admitted:
+                (self._clients if topic is None else self._topics.setdefault(topic, [])).append(subscriber)
         if not admitted:
             self.send_json(request, 503, {"error": "too_many_clients"})
             return
         try:
+            # Subscribed first, so nothing falls between the snapshot and the events.
+            first = (snapshot or self.snapshot)()
+            if first is None:
+                self.send_json(request, 404, {"error": "not_found"})
+                return
             request.send_response(200)
             request.send_header("Content-Type", "text/event-stream; charset=utf-8")
             request.send_header("Connection", "close")
             self._common_headers(request)
             request.end_headers()
             request.connection.settimeout(SSE_STALL_SECONDS)
-            self._write_sse(request, "snapshot", sse_json(self.snapshot()))
+            self._write_sse(request, "snapshot", sse_json(first))
             idle = 0
             while not self.stop_event.is_set() and (cancelled is None or not cancelled.is_set()):
                 try:
@@ -501,3 +523,8 @@ class WebHttp:
         with self._clients_lock:
             if subscriber in self._clients:
                 self._clients.remove(subscriber)
+            for topic, clients in list(self._topics.items()):
+                if subscriber in clients:
+                    clients.remove(subscriber)
+                    if not clients:
+                        del self._topics[topic]

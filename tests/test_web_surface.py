@@ -105,7 +105,7 @@ class WebSurfaceTests(unittest.TestCase):
         return web
 
     def _raw(self, web: WebSurface, method: str, path: str, headers=None, body: bytes | None = None):
-        connection = http.client.HTTPConnection("127.0.0.1", web.port, timeout=5)
+        connection = http.client.http.client.HTTPConnection("127.0.0.1", web.port, timeout=5)
         try:
             connection.request(method, path, body=body, headers=headers or {})
             response = connection.getresponse()
@@ -195,6 +195,46 @@ class WebSurfaceTests(unittest.TestCase):
         _wait(lambda: late.snapshot()["sessions"][0]["status_line"] == "Weekly 11%")
         self.driver.emit(FactKind.STATUS_LINE, {}, {"text": ""})
         _wait(lambda: web.snapshot()["sessions"][0]["status_line"] == "")
+
+    def test_a_subagent_is_on_the_session_row_and_has_a_stream_of_its_own(self):
+        web = self._web()
+        key = self._get(web, "/api/snapshot")[1]["sessions"][0]["key"]
+        path = "/api/agent/events?" + urlencode({"key": key, "agent": "a"})
+        self.assertEqual(self._get(web, path)[0], 404)
+        self.assertEqual(self._get(web, "/api/agent/events?key=x&agent=a")[0], 400)
+
+        def say(text, ref="a", phase="complete"):
+            self.driver.emit(FactKind.MESSAGE, {"message_ref": "m", "role": "assistant", "phase": phase, "agent_ref": ref}, {"text": text})
+
+        def agents():
+            return web.snapshot()["sessions"][0]["agents"]
+
+        self.driver.emit(FactKind.AGENT, {"agent_ref": "a", "status": "running"}, {"name": "Probe"})
+        say("Look", phase="delta")
+        _wait(lambda: agents() and web._agent_snapshot(KEY, "a")["items"])
+        self.assertEqual((agents()[0]["name"], agents()[0]["status"]), ("Probe", "running"))
+        connection = http.client.HTTPConnection("127.0.0.1", web.port, timeout=5)
+        self.addCleanup(connection.close)
+        connection.request("GET", path, headers={"Authorization": f"Bearer {web.access_token}"})
+        stream = connection.getresponse()
+
+        def frame():
+            name = stream.fp.readline().decode().strip()
+            data = json.loads(stream.fp.readline().decode().removeprefix("data: "))
+            stream.fp.readline()
+            return name, data
+
+        name, first = frame()
+        self.assertEqual((name, first["items"][0]["text"]), ("event: snapshot", "Look"))
+        before = web.snapshot()["rev"]
+        say("ing", phase="delta")
+        name, patch = frame()
+        self.assertEqual((name, patch["rev"], patch["text"]), ("event: patch", first["rev"] + 1, "ing"))
+        self.assertEqual(web.snapshot()["rev"], before)
+        self.assertNotIn("Look", str(web.snapshot()["transcripts"]))
+        self.driver.emit(FactKind.AGENT, {"agent_ref": "a", "status": "completed"}, {})
+        _wait(lambda: agents()[0]["status"] == "completed")
+        self.assertFalse(frame()[1]["item"]["streaming"])
 
     def test_requests_need_the_token_and_a_loopback_host(self) -> None:
         web = self._web()

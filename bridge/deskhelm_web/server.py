@@ -13,6 +13,7 @@ recent activity and a reconnecting page still sees pending approvals.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler
 import re
 from pathlib import Path
@@ -76,6 +77,15 @@ _CATALOG_FIELDS = (
 )
 
 
+@dataclass(slots=True)
+class _Agent:
+    """One subagent as a page sees it. Its stream has revisions of its own (ADR 0074)."""
+
+    state: dict[str, Any]
+    transcript: Transcript = field(default_factory=Transcript)
+    rev: int = 0
+
+
 class WebSurface(WebHttp):
     def __init__(
         self,
@@ -101,6 +111,7 @@ class WebSurface(WebHttp):
         self._info: dict[SessionKey, dict[str, str]] = {}
         self._status_lines: dict[SessionKey, str] = {}
         self._updated: dict[SessionKey, int] = {}
+        self._agents: dict[SessionKey, dict[str, _Agent]] = {}
         self.client = BridgeClient(
             socket_path,
             client_id=client_id,
@@ -134,6 +145,8 @@ class WebSurface(WebHttp):
                 self._transcripts, self._previews, self._updated = {}, {}, {}
                 self._info.clear()
                 self._status_lines.clear()
+                for key in list(self._agents):
+                    self._drop_agents_locked(key)
                 self._notice = "bridge_restarted"
             for key, view in change.state.sessions.items():
                 # A session's time is when it opened or last did something in its
@@ -145,6 +158,7 @@ class WebSurface(WebHttp):
                 self._previews.pop(key, None)
                 self._info.pop(key, None)
                 self._status_lines.pop(key, None)
+                self._drop_agents_locked(key)
             settled = []
             for key, view in change.state.sessions.items():
                 before = change.previous.sessions.get(key)
@@ -175,6 +189,10 @@ class WebSurface(WebHttp):
                     self._status_lines[key] = event["payload"]["text"]
                     self._emit_locked("sessions", self._sessions_locked())
                 return
+            if event.get("kind") in ("agent", "agent_removed") or "agent_ref" in event:
+                if view is not None:
+                    self._agent_event_locked(key, event, view.get("lifecycle") == "disconnected")
+                return
             transcript = self._transcripts.get(key)
             if transcript is None:
                 if len(self._transcripts) >= MAX_TRANSCRIPTS:
@@ -203,6 +221,61 @@ class WebSurface(WebHttp):
                         payload["preview"] = preview
                 self._emit_locked("patch", payload)
 
+    def _agent_event_locked(self, key: SessionKey, event: dict[str, Any], disconnected: bool) -> None:
+        agents = self._agents.setdefault(key, {})
+        payload = event["payload"]
+        kind = event.get("kind")
+        if kind == "agent_removed":
+            if agents.pop(payload["agent_ref"], None) is not None:
+                self.end_topic((key, payload["agent_ref"]))
+                self._emit_locked("sessions", self._sessions_locked())
+            return
+        if kind == "agent":
+            ref = payload["agent_ref"]
+            agent = agents.get(ref)
+            if agent is None:
+                agent = agents[ref] = _Agent(payload)
+            elif agent.state == payload:
+                return
+            agent.state = payload
+            patches = [] if payload["status"] == "running" else agent.transcript.settle()
+            self._emit_locked("sessions", self._sessions_locked())
+        else:
+            ref = event["agent_ref"]
+            agent = agents.get(ref)
+            if agent is None:
+                return
+            patches = agent.transcript.apply(event)
+            if disconnected:
+                patches += agent.transcript.settle()
+        for patch in patches:
+            agent.rev += 1
+            self.broadcast("patch", {**patch, "rev": agent.rev}, (key, ref))
+
+    def _drop_agents_locked(self, key: SessionKey) -> None:
+        for ref in self._agents.pop(key, {}):
+            self.end_topic((key, ref))
+
+    def _agent_snapshot(self, key: SessionKey, ref: str) -> dict[str, Any] | None:
+        with self._lock:
+            agent = self._agents.get(key, {}).get(ref)
+            return None if agent is None else {"rev": agent.rev, "items": agent.transcript.items()}
+
+    def _agent_stream(self, request: BaseHTTPRequestHandler, cancelled: Event | None) -> None:
+        try:
+            query = parse_qs(urlsplit(request.path).query, keep_blank_values=True, max_num_fields=2)
+            parts = _single(query, "key").split(_SEPARATOR)
+            if len(parts) != 3:
+                raise ValueError
+            key, ref = _session(*parts), _identity(_single(query, "agent"))
+        except ValueError:
+            self.send_json(request, 400, {"error": "invalid_agent_request"})
+            return
+        if self._agent_snapshot(key, ref) is None:
+            self.send_json(request, 404, {"error": "not_found"})
+            return
+        self._stream_events(request, cancelled, topic=(key, ref), snapshot=lambda: self._agent_snapshot(key, ref))
+
     def _on_connection(self, connected: bool) -> None:
         with self._lock:
             if not connected:
@@ -230,7 +303,8 @@ class WebSurface(WebHttp):
             "focus": None if state.focus is None else _joined(state.focus),
             "sessions": [
                 _session_view(key, view, self._updated.get(key, 0), self._previews.get(key, ""), now,
-                              self._info.get(key), self._status_lines.get(key, ""))
+                              self._info.get(key), self._status_lines.get(key, ""),
+                              [agent.state for agent in self._agents.get(key, {}).values()])
                 for key, view in state.sessions.items()
             ],
         }
@@ -298,7 +372,10 @@ class WebSurface(WebHttp):
         return self._launch.read(operator, query)
 
     def _get(self, request: BaseHTTPRequestHandler, cancelled: Event | None = None) -> None:
-        if urlsplit(request.path).path != "/api/image":
+        path = urlsplit(request.path).path
+        if path == "/api/agent/events":
+            return self._agent_stream(request, cancelled)
+        if path != "/api/image":
             return super()._get(request, cancelled)
         if not self._image_slots.acquire(timeout=2):
             self.send_json(request, 503, {"error": "image_busy"})
@@ -310,11 +387,11 @@ class WebSurface(WebHttp):
 
     def _visible_image(self, key: SessionKey, ref: str) -> dict[str, Any] | None:
         with self._lock:
-            transcript = self._transcripts.get(key)
+            transcripts = [self._transcripts.get(key), *(agent.transcript for agent in self._agents.get(key, {}).values())]
             view = self.client.console().sessions.get(key)
-            if not transcript or not self.client.connected or not view or view.get("lifecycle") != "active":
+            if not self.client.connected or not view or view.get("lifecycle") != "active":
                 return None
-            return next((image for item in transcript.items() for image in item.get("images", [])
+            return next((image for transcript in transcripts if transcript for item in transcript.items() for image in item.get("images", [])
                          if image["ref"] == ref), None)
 
     def _image(self, request: BaseHTTPRequestHandler, cancelled: Event | None) -> None:
@@ -511,7 +588,8 @@ def _actions(view: dict[str, Any], capabilities: dict[str, Any]) -> dict[str, di
 
 
 def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, preview: str, now: int,
-                  info: dict[str, str] | None = None, status_line: str = "") -> dict[str, Any]:
+                  info: dict[str, str] | None = None, status_line: str = "",
+                  agents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     runtime = view.get("runtime") if isinstance(view.get("runtime"), dict) else {}
     capabilities = view.get("capabilities") if isinstance(view.get("capabilities"), dict) else {}
     outcome = view.get("last_outcome") if isinstance(view.get("last_outcome"), dict) else None
@@ -540,6 +618,9 @@ def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, previe
         "queued": int(view.get("queued") or 0),
         "preview": preview,
         "status_line": status_line,
+        "agents": [{"ref": agent["agent_ref"], "parent": agent["parent_ref"],
+                    **{name: agent[name] for name in ("name", "role", "task", "status", "started_at", "ended_at")}}
+                   for agent in agents or []],
     }
     if info:
         payload["session_info"] = info
