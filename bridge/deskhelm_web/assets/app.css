@@ -692,6 +692,9 @@ pre.output.stderr { color: var(--danger); }
   .msg.user .bubble { max-width: 88%; }
 }
 
+/* With a keyboard open the draft and its buttons come first. */
+@media (max-height: 480px) { .agents-chip { display: none; } }
+
 @media (pointer: coarse) {
   #prompt, .answer-input, .search input { font-size: 16px; }
   .send, .stop, .topbar .icon-button, .topbar .actions .button { width: 44px; height: 44px; }
