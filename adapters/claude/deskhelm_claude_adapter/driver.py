@@ -18,14 +18,16 @@ import time
 from typing import Any, Callable
 import uuid
 
+from deskhelm_host.agents import Agents
 from deskhelm_host.attachments import resolve_attachment
 from deskhelm_host.images import file_image, inline_image, with_images
 from deskhelm_host.driver import FactSink, SessionState
 from deskhelm_host.errors import emit_turn_error
 from deskhelm_host.vendor import MAX_LINE_BYTES, VendorClosed, VendorProcess
-from deskhelm_protocol.model import MAX_DETAIL_CHARS, identity_field
+from deskhelm_protocol.model import MAX_DETAIL_CHARS, MAX_IDENTITY_CHARS, identity_field
 from deskhelm_protocol.model import MAX_TEXT_CHARS as MAX_REPLY_CHARS
 from deskhelm_protocol import (
+    AgentStatus,
     ApprovalOverflow,
     ApprovalSupport,
     CapabilityMatrix,
@@ -43,6 +45,12 @@ from .command import claude_argv
 from .discovery import WriterConflict
 from .questions import QUESTION_TOOL, answer_map, questions
 from .status_line import StatusLine
+
+# How Claude Code names the end of a subagent's task.
+_AGENT_STATUS = {
+    "running": AgentStatus.RUNNING, "completed": AgentStatus.COMPLETED, "failed": AgentStatus.FAILED,
+    "killed": AgentStatus.INTERRUPTED, "stopped": AgentStatus.INTERRUPTED,
+}
 
 MAX_TEXT_CHARS = 8192
 # Leave room for base64 expansion and the escaped prompt in one vendor line.
@@ -132,6 +140,7 @@ class ClaudeSession:
         ), cwd)
         self._native_id = native_id
         self._status_line = status_line
+        self._agents = Agents()
         self._writer_conflict = WriterConflict(executable)
         self._resume = resume
         self._on_native_confirmed = on_native_confirmed
@@ -233,6 +242,7 @@ class ClaudeSession:
                 open_requests=tuple(self._pending.values()),
                 catalog=self._catalog,
                 status_line=self._status_line.text if self._status_line else None,
+                agents=self._agents.facts(),
             )
 
     def wait(self) -> int:
@@ -411,6 +421,12 @@ class ClaudeSession:
     def _feed(self, value: dict[str, Any]) -> None:
         kind = value.get("type")
         if value.get("parent_tool_use_id") is not None and kind in ("stream_event", "assistant", "user", "result"):
+            ref = value.get("agent_id")
+            if isinstance(ref, str) and ref in self._agents:
+                if kind == "assistant":
+                    self._assistant(value, ref)
+                elif kind == "user":
+                    self._user(value, ref)
             return
         if kind == "control_response":
             # The SDK initialize response carries the account and settings.
@@ -434,6 +450,8 @@ class ClaudeSession:
                     and value.get("session_id") == str(self._native_id) and "permissionMode" in value):
                 self._access = _access_mode(value["permissionMode"]) or "unknown"
                 self._publish_access()
+        elif kind == "system" and value.get("subtype") in ("task_started", "task_updated", "task_notification"):
+            self._agent_task(value)
         elif kind == "system" and value.get("subtype") == "hook_response":
             self._check_session_start(value)
         elif kind == "system" and value.get("subtype") == "init":
@@ -548,7 +566,27 @@ class ClaudeSession:
                 self._native_confirmed = True
         self._become_ready()
 
-    def _assistant(self, value: dict[str, Any]) -> None:
+    def _agent_task(self, value: dict[str, Any]) -> None:
+        ref = value.get("task_id")
+        if not isinstance(ref, str) or not ref or len(ref) > MAX_IDENTITY_CHARS:
+            return
+        if value["subtype"] == "task_started":
+            # Background shells are tasks too.
+            if value.get("task_type") == "local_agent":
+                parent = value.get("parent_task_id")
+                self._agents.update(
+                    self._emit, ref, AgentStatus.RUNNING, parent=parent if parent in self._agents else "",
+                    name=value.get("description"), role=value.get("subagent_type"), task=value.get("prompt"),
+                )
+            return
+        patch = value.get("patch") if value["subtype"] == "task_updated" else value
+        status = _AGENT_STATUS.get(patch.get("status")) if isinstance(patch, dict) else None
+        if status is not None and ref in self._agents:
+            self._agents.update(self._emit, ref, status)
+
+    def _assistant(self, value: dict[str, Any], agent: str = "") -> None:
+        """A row of the main conversation, or of the subagent ``agent``."""
+        mark = {"agent_ref": agent} if agent else {}
         message = value.get("message")
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, list):
@@ -564,22 +602,31 @@ class ClaudeSession:
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"]:
-                self._complete_assistant(block["text"])
+                if agent:
+                    self._emit(FactKind.MESSAGE, {"message_ref": uuid.uuid4().hex, "role": "assistant", "phase": "complete", **mark},
+                               {"text": block["text"][:MAX_REPLY_CHARS]})
+                else:
+                    self._complete_assistant(block["text"])
             elif block.get("type") == "tool_use":
-                self._flush_delta()
+                if not agent:
+                    self._flush_delta()
                 tool_ref = block.get("id") if isinstance(block.get("id"), str) and block["id"] else uuid.uuid4().hex
                 label = _label(block.get("name"))
                 self._tools[tool_ref] = label
                 # The command or path is content, which only the operator sees.
                 title = _tool_title(block.get("input"))
                 self._emit(
-                    FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "start"}, {"text": title} if title else None
+                    FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "start", **mark}, {"text": title} if title else None
                 )
 
-    def _user(self, value: dict[str, Any]) -> None:
+    def _user(self, value: dict[str, Any], agent: str = "") -> None:
+        mark = {"agent_ref": agent} if agent else {}
         message = value.get("message")
         content = message.get("content") if isinstance(message, dict) else None
         if isinstance(content, str) and content:
+            if agent:
+                # Its task is already on the roster.
+                return
             if content in self._echoes:
                 self._echoes.remove(content)
                 return
@@ -600,7 +647,7 @@ class ClaudeSession:
             if text:
                 self._emit(
                     FactKind.TOOL,
-                    {"tool_ref": tool_ref, "label": label, "phase": "output", "stream": "stderr" if failed else "stdout"},
+                    {"tool_ref": tool_ref, "label": label, "phase": "output", "stream": "stderr" if failed else "stdout", **mark},
                     {"text": text},
                 )
             refused = tool_ref in self._declined
@@ -617,7 +664,7 @@ class ClaudeSession:
                         images.append(inline_image(source.get("data")))
                         if len(images) == 8:
                             break
-            self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "complete", "status": status},
+            self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "complete", "status": status, **mark},
                        with_images("", *images) if any(images) else None)
 
     def _result(self, value: dict[str, Any]) -> None:
@@ -686,6 +733,8 @@ class ClaudeSession:
             expires_at=self._clock() + APPROVAL_WINDOW_MS,
             answerable=True,
             detail=detail,
+            # A background subagent waits for its own answer after the main turn has ended.
+            blocking=not request.get("agent_id"),
         )
         self._pending[provider_ref] = open_request
         self._pending_input[provider_ref] = tool_input
@@ -698,6 +747,7 @@ class ClaudeSession:
                 "summary": open_request.summary,
                 "expires_at": open_request.expires_at,
                 "answerable": True,
+                **({} if open_request.blocking else {"blocking": False}),
             },
             {"questions": list(items)} if asking else ({"detail": detail} if detail else None),
         )
@@ -727,8 +777,9 @@ class ClaudeSession:
             self._assistant_ref, self._streamed = "", ""
 
     def _finish_turn(self, meta: dict[str, Any]) -> None:
-        for provider_ref in list(self._pending):
-            self._settle(provider_ref, "cancelled")
+        for provider_ref, request in list(self._pending.items()):
+            if request.blocking:
+                self._settle(provider_ref, "cancelled")
         if self._turn_ref is not None:
             meta = {**meta, "turn_ref": self._turn_ref}
         self._emit(FactKind.TURN_TERMINAL, meta)

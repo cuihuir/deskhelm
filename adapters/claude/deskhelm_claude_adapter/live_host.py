@@ -20,12 +20,14 @@ import time
 from typing import Any, Callable
 from uuid import UUID, uuid4
 
+from deskhelm_host.agents import Agents
 from deskhelm_host.attachments import MAX_FILES, Attachment, resolve_attachment
 from deskhelm_host.driver import SessionState
 from deskhelm_host.errors import emit_turn_error
 from deskhelm_host.images import file_image, inline_image, with_images
 from deskhelm_host.link import BridgeLink
 from deskhelm_protocol import (
+    AgentStatus,
     ApprovalOverflow, ApprovalSupport, CapabilityMatrix, EffectKind, EffectOutcome, FactKind,
     Failure, InputSupport, OpenRequest, RequestKind, RuntimeIdentity, SessionKey,
 )
@@ -215,6 +217,9 @@ class LiveClaude:
         self._reply: str | None = None
         self._tools: dict[str, str] = {}
         self._declined: set[str] = set()
+        # Subagents outlive the turn that started them, and so do their tools.
+        self._agents = Agents()
+        self._agent_tools: dict[str, str] = {}
         self._gap_messages: list[tuple[dict[str, Any], dict[str, Any]]] | None = None
         self._first_facts: list[tuple[FactKind, dict[str, Any], dict[str, Any]]] | None = None
         self.link = BridgeLink(
@@ -316,6 +321,8 @@ class LiveClaude:
         self._reply = None
         self._tools.clear()
         self._declined.clear()
+        self._agents.clear()
+        self._agent_tools.clear()
         self._changed.notify_all()
         self._close_marker()
         if self._reservation is not None:
@@ -392,7 +399,8 @@ class LiveClaude:
                                     status_line=self._status_line.text)
             return SessionState(ready=self._key is not None, turn_ref=self._turn, open_requests=tuple(
                 permit.request for permit in self._permissions.values() if not permit.offered
-            ), catalog=self._catalog, session_info=self._info, status_line=self._status_line.text)
+            ), catalog=self._catalog, session_info=self._info, status_line=self._status_line.text,
+                agents=self._agents.facts())
 
     def _flush_gap_messages(self) -> None:
         for meta, content in self._gap_messages or ():
@@ -602,6 +610,19 @@ class LiveClaude:
 
     def _event(self, message: dict[str, Any]) -> None:
         event = message["type"]
+        agent = message.get("agent")
+        if agent is not None:
+            agent = identity_field(agent, "agent")
+            if event == "agent":
+                status = AgentStatus(message["status"]) if "status" in message else None
+                parent = message.get("parent")
+                self._agents.update(self._emit, agent, status, parent=parent if parent in self._agents else "",
+                                    name=message.get("name"), role=message.get("role"), task=message.get("task"))
+                return
+            if event not in ("reply", "tool_start", "tool_end"):
+                raise ValueError("unknown subagent event")
+            if agent not in self._agents:
+                return
         if event == "end":
             self._retire()
         elif event == "user":
@@ -630,13 +651,15 @@ class LiveClaude:
             self._turn_complete(message)
         elif event == "reply":
             text = _text(message["text"])
-            if self._turn is not None and text.strip():
+            if agent and text.strip():
+                self._message("assistant", text, agent=agent)
+            elif self._turn is not None and text.strip():
                 self._reply = text
                 self._message("assistant", text)
         elif event == "tool_start":
-            self._tool_start(message)
+            self._tool_start(message, agent)
         elif event == "tool_end":
-            self._tool_end(message)
+            self._tool_end(message, agent)
         elif event == "catalog":
             self._set_catalog(message)
         elif event == "usage":
@@ -688,11 +711,14 @@ class LiveClaude:
                 self._message("assistant", answer)
         self._emit(FactKind.TURN_TERMINAL, meta)
 
-    def _message(self, role: str, text: str, command_id: str | None = None, *images: dict[str, Any] | None) -> None:
+    def _message(self, role: str, text: str, command_id: str | None = None, *images: dict[str, Any] | None,
+                 agent: str | None = None) -> None:
         if text or any(images):
             meta = {"role": role, "phase": "complete", "message_ref": uuid4().hex}
             if command_id is not None:
                 meta["command_id"] = command_id
+            if agent is not None:
+                meta["agent_ref"] = agent
             self._emit(FactKind.MESSAGE, meta, with_images(self._upload_prefix.sub("📎 ", text), *images))
 
     def _set_catalog(self, message: dict[str, Any]) -> None:
@@ -756,35 +782,38 @@ class LiveClaude:
         control.deadline = now + _ACK_SECONDS
         return 200, {"command": control.native()}
 
-    def _tool_start(self, message: dict[str, Any]) -> None:
+    def _tool_start(self, message: dict[str, Any], agent: str | None = None) -> None:
         tool_ref = identity_field(message.get("id"), "tool id")
         label = _label(message.get("tool"))
         title = _text(message.get("title", ""), MAX_TITLE_CHARS).strip()
-        if self._turn is None or tool_ref in self._tools:
+        tools = self._agent_tools if agent else self._tools
+        if (not agent and self._turn is None) or tool_ref in tools:
             return
-        if len(self._tools) >= _MAX_RUNNING_TOOLS:
-            self._tools.pop(next(iter(self._tools)))
-        self._tools[tool_ref] = label
+        if len(tools) >= _MAX_RUNNING_TOOLS:
+            tools.pop(next(iter(tools)))
+        tools[tool_ref] = label
+        mark = {"agent_ref": agent} if agent else {}
         # The command or path is content, which only the operator sees.
-        self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "start"},
+        self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "start", **mark},
                    {"text": self._upload_prefix.sub("📎 ", title)} if title else None)
 
-    def _tool_end(self, message: dict[str, Any]) -> None:
+    def _tool_end(self, message: dict[str, Any], agent: str | None = None) -> None:
         tool_ref = identity_field(message.get("id"), "tool id")
         output = _text(message.get("output", ""), MAX_OUTPUT_CHARS)
         failed = message.get("failed") is True
-        if self._turn is None:
+        if not agent and self._turn is None:
             return
+        mark = {"agent_ref": agent} if agent else {}
         images = self._take_images(message) if not failed else []
-        label = self._tools.pop(tool_ref, "tool")
+        label = (self._agent_tools if agent else self._tools).pop(tool_ref, "tool")
         if output:
             self._emit(FactKind.TOOL, {
-                "tool_ref": tool_ref, "label": label, "phase": "output", "stream": "stderr" if failed else "stdout",
+                "tool_ref": tool_ref, "label": label, "phase": "output", "stream": "stderr" if failed else "stdout", **mark,
             }, {"text": self._upload_prefix.sub("📎 ", output)})
         # Claude reports a refused tool as an error result. Only a refusal
         # DeskHelm delivered is known to be one.
         status = "declined" if failed and tool_ref in self._declined else "failed" if failed else "completed"
-        self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "complete", "status": status},
+        self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": label, "phase": "complete", "status": status, **mark},
                    {"images": images} if images else None)
 
     def _poll(self, busy: bool, wait: bool, connection: socket.socket) -> tuple[int, dict[str, Any]]:

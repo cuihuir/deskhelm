@@ -25,6 +25,9 @@ _REQUEST_PARAMS = {
 _MIRRORED_NOTIFICATIONS = {
     "item/started", "item/completed", "thread/settings/updated", "thread/status/changed", "turn/started", "turn/completed",
 }
+# What a subagent's thread does; the items of its parent name it first.
+_SUBAGENT_NOTIFICATIONS = {"item/started", "item/completed", "turn/started", "turn/completed"}
+_MAX_SUBAGENTS = 64
 _CallbackArgument = TypeVar("_CallbackArgument")
 _CallbackResult = TypeVar("_CallbackResult")
 
@@ -140,6 +143,7 @@ class NativeTuiChannel:
         self._cwd = ""
         self._workspace_roots: list[Any] | None = None
         self._disabled = False
+        self._subagents: dict[str, None] = {}
         self.experimental = False
         self.access = ""
 
@@ -171,6 +175,7 @@ class NativeTuiChannel:
         self._thread_id = ""
         self._cwd = ""
         self._workspace_roots = None
+        self._subagents.clear()
         if was_selected and disconnected and self._callbacks.disconnected is not None:
             disconnected_callback = self._callbacks.disconnected
             self._call(lambda _: disconnected_callback(), None)
@@ -210,15 +215,33 @@ class NativeTuiChannel:
         return None
 
     def notify(self, message: dict[str, Any]) -> None:
-        method = message.get("method")
-        if (
-            "id" not in message and isinstance(method, str) and method in _MIRRORED_NOTIFICATIONS
-            and self.matches(message.get("params"))
-        ):
+        method, params = message.get("method"), message.get("params")
+        if "id" in message or not isinstance(method, str) or not isinstance(params, dict) or not self._thread_id:
+            return
+        mine = self.matches(params)
+        if mine or params.get("threadId") in self._subagents:
+            self._note_subagents(params.get("item"))
+        if not mine and params.get("threadId") in self._subagents and method in _SUBAGENT_NOTIFICATIONS:
+            self._call(self._callbacks.receive, message)
+        elif mine and method in _MIRRORED_NOTIFICATIONS:
             if method == "thread/settings/updated":
                 settings = message["params"].get("threadSettings")
                 self.access = reported_access(settings) if isinstance(settings, dict) else ""
             self._call(self._callbacks.receive, message)
+
+    def _note_subagents(self, item: object) -> None:
+        if not isinstance(item, dict):
+            return
+        named: object = ()
+        if item.get("type") == "subAgentActivity":
+            named = (item.get("agentThreadId"),)
+        elif item.get("type") == "collabAgentToolCall" and item.get("tool") == "spawnAgent":
+            named = item.get("receiverThreadIds")
+        for thread_id in named if isinstance(named, (list, tuple)) else ():
+            if isinstance(thread_id, str) and thread_id and thread_id != self._thread_id:
+                self._subagents[thread_id] = None
+                if len(self._subagents) > _MAX_SUBAGENTS:
+                    del self._subagents[next(iter(self._subagents))]
 
     def flush(self) -> None:
         if self._thread_id:

@@ -101,7 +101,7 @@ class ClaudeLiveHostTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def _event(self, name, **fields):
+    def _event(self, name, /, **fields):
         self.assertEqual(self._post("/event", type=name, **fields), (200, {}))
 
     def _select(self, approvals=False, controls=None):
@@ -146,6 +146,31 @@ class ClaudeLiveHostTests(unittest.TestCase):
                     limits=[{"kind": "seven_day", "percentUsed": 11}])
         self._until(lambda: line('"seven_day": {"used_percentage": 11}'))
         self.assertEqual(self._post("/event", type="usage", limits=[{"kind": "seven_day"}]), (400, {}))
+
+    def test_a_subagent_reaches_the_operator_apart_from_the_session(self):
+        self._select()
+        self._event("agent", agent="a1", status="running")
+        self._event("agent", agent="a1", name="Probe", role="Explore", task="look")
+        self._event("agent", agent="a2", parent="a1", name="Inner")
+        # No main turn runs any more.
+        self._event("tool_start", agent="a1", id="t1", tool="Bash", title="ls")
+        self._event("tool_end", agent="a1", id="t1", failed=False, output="files")
+        self._event("reply", agent="a1", text="Done")
+        self._event("reply", agent="unknown", text="stray")
+        self._event("agent", agent="a1", status="completed")
+
+        def ended():
+            agents = [e["payload"] for e in self.interactions if e["kind"] == "agent"]
+            return agents if agents and agents[-1]["status"] == "completed" else None
+
+        agents = self._until(ended)
+        self.assertEqual((agents[-1]["name"], agents[-1]["role"]), ("Probe", "Explore"))
+        self.assertEqual(next(a["parent_ref"] for a in agents if a["agent_ref"] == "a2"), "a1")
+        marked = [(e["kind"], e["payload"]["phase"]) for e in self.interactions if e.get("agent_ref") == "a1"]
+        self.assertEqual(marked, [("tool", "start"), ("tool", "output"), ("tool", "complete"), ("message", "complete")])
+        self.assertNotIn("stray", str(self.interactions))
+        self.assertEqual(self._post("/event", type="user", agent="a1", text="x"), (400, {}))
+        self.assertEqual(len(self.host.state().agents), 2)
 
     def test_background_selection_cannot_change_uuid_or_submit_without_fresh_proof(self):
         self.host._background = UUID(self.session_id)

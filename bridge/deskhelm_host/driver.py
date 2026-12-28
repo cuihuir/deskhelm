@@ -35,7 +35,7 @@ class SessionState:
     catalog: dict[str, Any] | None = None
     session_info: dict[str, str] | None = None
     status_line: str | None = None
-    # The ``agent`` facts, as (meta, content), of the subagents that still run.
+    # The ``agent`` facts, as (meta, content), of the subagents it knows.
     agents: tuple[tuple[dict[str, Any], dict[str, Any]], ...] = ()
 
 

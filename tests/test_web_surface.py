@@ -235,6 +235,10 @@ class WebSurfaceTests(unittest.TestCase):
         self.driver.emit(FactKind.AGENT, {"agent_ref": "a", "status": "completed"}, {})
         _wait(lambda: agents()[0]["status"] == "completed")
         self.assertFalse(frame()[1]["item"]["streaming"])
+        # Replayed to a later page, its activity comes before its latest state.
+        late = self._web()
+        _wait(lambda: late.snapshot()["sessions"][0]["agents"])
+        self.assertEqual(late._agent_snapshot(KEY, "a")["items"][0]["text"], "Looking")
 
     def test_requests_need_the_token_and_a_loopback_host(self) -> None:
         web = self._web()

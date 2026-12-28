@@ -123,6 +123,68 @@ class ClaudeReadinessTests(_DriverCase):
         self.assertEqual(self.driver.state().catalog["model"], "example-model")
 
 
+class ClaudeSubagentTests(_DriverCase):
+    """Shapes seen from Claude Code 2.1.312 with a scripted model; the text is synthetic."""
+
+    def setUp(self) -> None:
+        self.start(lambda cwd, vendor, clock: ClaudeSession(cwd, vendor=vendor, clock=clock))
+        self.driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "hello"})
+
+    def task(self, subtype: str, ref: str = "a1", **fields) -> dict:
+        return {"type": "system", "subtype": subtype, "task_id": ref, **fields}
+
+    def started(self, ref: str = "a1", **fields) -> dict:
+        return self.task("task_started", ref, task_type="local_agent", description="Probe\nthe task",
+                         subagent_type="Explore", prompt="look around", **fields)
+
+    def row(self, kind: str, *content: dict, ref: str = "a1") -> dict:
+        return {"type": kind, "parent_tool_use_id": "tool-1", "agent_id": ref, "message": {"content": list(content)}}
+
+    def test_a_background_subagent_goes_on_after_the_main_turn(self) -> None:
+        self.feed(
+            self.started(), self.started("a2", parent_task_id="a1"),
+            {"type": "result", "subtype": "success", "result": "started"},
+            self.row("user", {"type": "text", "text": "look around"}),
+            self.row("assistant", {"type": "text", "text": "Looking"}, {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}),
+            self.row("user", {"type": "tool_result", "tool_use_id": "t1", "content": "files"}),
+            self.task("task_updated", patch={"status": "completed"}),
+            self.task("task_notification", status="completed", summary="Done"),
+            self.task("task_notification", "a2", status="stopped"),
+        )
+        self.facts.wait_for(FactKind.AGENT, 4)
+        agents = self.facts.of(FactKind.AGENT)
+        self.assertEqual([(meta["agent_ref"], meta["status"]) for meta, _ in agents],
+                         [("a1", "running"), ("a2", "running"), ("a1", "completed"), ("a2", "interrupted")])
+        self.assertEqual(agents[0][1], {"name": "Probe the task", "role": "Explore", "task": "look around"})
+        self.assertEqual(agents[1][0]["parent_ref"], "a1")
+        marked = [(kind.value, meta.get("phase"), content.get("text", "")) for kind, meta, content in self.facts.facts if meta.get("agent_ref") == "a1"
+                  and kind is not FactKind.AGENT]
+        self.assertEqual(marked, [("message", "complete", "Looking"), ("tool", "start", "ls"),
+                                  ("tool", "output", "files"), ("tool", "complete", "")])
+        self.assertEqual(len(self.facts.of(FactKind.TURN_TERMINAL)), 1)
+        self.assertEqual([meta["status"] for meta, _ in self.driver.state().agents], ["completed", "interrupted"])
+
+    def test_other_tasks_and_unknown_subagents_stay_out(self) -> None:
+        self.feed(self.task("task_started", task_type="local_bash", description="sleep"),
+                  self.row("assistant", {"type": "text", "text": "stray"}),
+                  self.task("task_updated", patch={"status": "completed"}),
+                  {"type": "result", "subtype": "success", "result": "done"})
+        self.facts.wait_for(FactKind.TURN_TERMINAL)
+        self.assertFalse(self.facts.of(FactKind.AGENT))
+        self.assertNotIn("stray", repr(self.facts.facts))
+
+    def test_a_background_subagents_approval_outlives_the_main_turn(self) -> None:
+        def ask(ref: str, **fields) -> dict:
+            return {"type": "control_request", "request_id": ref, "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}, **fields}}
+
+        self.feed(self.started(), ask("main"), ask("sub", agent_id="a1"), {"type": "result", "subtype": "success", "result": "x"})
+        self.facts.wait_for(FactKind.TURN_TERMINAL)
+        self.assertEqual([meta["provider_ref"] for meta, _ in self.facts.of(FactKind.REQUEST_RESOLVED)], ["main"])
+        self.assertEqual([(r.provider_ref, r.blocking) for r in self.driver.state().open_requests], [("sub", False)])
+        self.assertIs(self.driver.perform(EffectKind.RESPOND, {"provider_ref": "sub", "decision": "approve"}), EffectOutcome.ACCEPTED)
+
+
 class ClaudeAccessTests(_DriverCase):
     def setUp(self):
         self.start(lambda cwd, vendor, clock: ClaudeSession(

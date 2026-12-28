@@ -81,7 +81,8 @@ _CATALOG_FIELDS = (
 class _Agent:
     """One subagent as a page sees it. Its stream has revisions of its own (ADR 0074)."""
 
-    state: dict[str, Any]
+    # None until its state arrives: a replay may bring its activity first.
+    state: dict[str, Any] | None = None
     transcript: Transcript = field(default_factory=Transcript)
     rev: int = 0
 
@@ -234,7 +235,7 @@ class WebSurface(WebHttp):
             ref = payload["agent_ref"]
             agent = agents.get(ref)
             if agent is None:
-                agent = agents[ref] = _Agent(payload)
+                agent = agents[ref] = _Agent()
             elif agent.state == payload:
                 return
             agent.state = payload
@@ -242,9 +243,7 @@ class WebSurface(WebHttp):
             self._emit_locked("sessions", self._sessions_locked())
         else:
             ref = event["agent_ref"]
-            agent = agents.get(ref)
-            if agent is None:
-                return
+            agent = agents.setdefault(ref, _Agent())
             patches = agent.transcript.apply(event)
             if disconnected:
                 patches += agent.transcript.settle()
@@ -304,7 +303,8 @@ class WebSurface(WebHttp):
             "sessions": [
                 _session_view(key, view, self._updated.get(key, 0), self._previews.get(key, ""), now,
                               self._info.get(key), self._status_lines.get(key, ""),
-                              [agent.state for agent in self._agents.get(key, {}).values()])
+                              sorted((agent.state for agent in self._agents.get(key, {}).values() if agent.state),
+                                     key=lambda state: state["started_at"]))
                 for key, view in state.sessions.items()
             ],
         }

@@ -1,0 +1,25 @@
+{"type":"header","format":"deskhelm-replay-v1","runtime":"codex","scenario":"subagents","source_type":"synthetic","notes":"合成内容，事件形态来自 Codex CLI 0.180.0 隔离实测：子线程先由父线程条目登记，主轮次结束后继续产出，并有孙级子线程。"}
+{"type":"outbound","frame":{"method":"initialize","id":"$init","params":{"clientInfo":{"name":"deskhelm"},"capabilities":{"experimentalApi":true}}}}
+{"type":"inbound","frame":{"id":"$init","result":{}}}
+{"type":"outbound","frame":{"method":"initialized"}}
+{"type":"outbound","frame":{"method":"thread/loaded/list","id":"$list"}}
+{"type":"inbound","frame":{"id":"$list","result":{"data":["thread-1"],"nextCursor":null}}}
+{"type":"control","kind":"submit_prompt","text":"Reply with the single word pong"}
+{"type":"outbound","frame":{"method":"turn/start","id":"$turn","params":{"threadId":"thread-1","input":[{"type":"text","text":"Reply with the single word pong"}]}}}
+{"type":"inbound","frame":{"id":"$turn","result":{"turn":{"id":"turn-1","items":[],"status":"inProgress"}}}}
+{"type":"inbound","frame":{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}}
+{"type":"inbound","frame":{"method":"item/completed","params":{"threadId":"thread-unknown","turnId":"t","item":{"type":"agentMessage","id":"x","text":"not ours"}}}}
+{"type":"inbound","frame":{"method":"item/completed","params":{"threadId":"thread-1","turnId":"t","item":{"type":"subAgentActivity","id":"sub-1-started","kind":"started","agentThreadId":"sub-1","agentPath":"/root/probe_task"}}}}
+{"type":"inbound","frame":{"method":"turn/started","params":{"threadId":"sub-1","turn":{"id":"turn-sub-1","items":[],"status":"inProgress"}}}}
+{"type":"inbound","frame":{"method":"item/completed","params":{"threadId":"thread-1","item":{"type":"agentMessage","id":"item-1","text":"pong"}}}}
+{"type":"inbound","frame":{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"completed"}}}}
+{"type":"events","kinds":["message","agent","message","task_completed"]}
+{"type":"inbound","frame":{"method":"item/completed","params":{"threadId":"sub-1","turnId":"t","item":{"type":"agentMessage","id":"m1","text":"looking"}}}}
+{"type":"inbound","frame":{"method":"item/completed","params":{"threadId":"sub-1","turnId":"t","item":{"type":"subAgentActivity","id":"sub-2-started","kind":"started","agentThreadId":"sub-2","agentPath":"/root/probe_task/inner"}}}}
+{"type":"inbound","frame":{"method":"turn/started","params":{"threadId":"sub-2","turn":{"id":"turn-sub-2","items":[],"status":"inProgress"}}}}
+{"type":"inbound","frame":{"method":"item/started","params":{"threadId":"sub-2","turnId":"t","item":{"type":"commandExecution","id":"c1","command":"ls","status":"inProgress"}}}}
+{"type":"inbound","frame":{"method":"item/completed","params":{"threadId":"sub-2","turnId":"t","item":{"type":"commandExecution","id":"c1","command":"ls","status":"completed","exitCode":0,"aggregatedOutput":"files"}}}}
+{"type":"inbound","frame":{"method":"turn/completed","params":{"threadId":"sub-2","turn":{"id":"turn-sub-2","items":[],"status":"failed"}}}}
+{"type":"inbound","frame":{"method":"item/completed","params":{"threadId":"thread-1","turnId":"t","item":{"type":"subAgentActivity","id":"sub-1-completed","kind":"completed","agentThreadId":"sub-1","agentPath":"/root/probe_task"}}}}
+{"type":"inbound","frame":{"method":"turn/completed","params":{"threadId":"sub-1","turn":{"id":"turn-sub-1","items":[],"status":"completed"}}}}
+{"type":"events","kinds":["message","agent","tool","tool","tool","agent","agent"]}

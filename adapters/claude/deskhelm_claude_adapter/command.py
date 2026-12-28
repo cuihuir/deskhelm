@@ -30,6 +30,9 @@ def claude_argv(
         "stream-json",
         "--verbose",
         "--include-partial-messages",
+        # Without this a foreground subagent's text and everything a nested one
+        # does are left out (Claude Code 2.1.312).
+        "--forward-subagent-text",
         "--permission-mode",
         "bypassPermissions" if full_access else "default",
         "--permission-prompts",

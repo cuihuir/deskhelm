@@ -504,6 +504,21 @@ export function register(on) {
     return next(e);
   }).catch(($, e, next) => next(e));
 
+  // A subagent runs in the background unless told otherwise, so its rows also
+  // come while no main turn runs. They go to the operator marked with its id.
+  on("agent.spawn", async ($, e, next) => {
+    const started = await next(e);
+    const scope = current;
+    if (scope?.ready && typeof started?.agentId === "string") {
+      // A woken subagent is started with a notice, not with its task.
+      void event($, scope, "agent", e.resume ? { agent: started.agentId, status: "running" } : {
+        agent: started.agentId, parent: e.parentAgentId, name: e.name || e.description,
+        role: e.subagentType, task: String(e.prompt ?? "").slice(0, maxDetail),
+      });
+    }
+    return started;
+  }).catch(($, e, next) => next(e));
+
   // Claude Code keeps each block of a response as its own row, once the block
   // is complete. Rows are read as stored, after any rewrite by another hook.
   on("session.append", { door: "response" }, async ($, e, next) => {
@@ -511,18 +526,19 @@ export function register(on) {
     const scope = current;
     const message = stored?.message;
     // A stand-in such as an API error is the engine's and has no request role.
-    if (scope?.ready && scope.turn && !e.agentId && e.origin?.kind === "model"
+    const agent = e.agentId;
+    if (scope?.ready && (agent || scope.turn) && e.origin?.kind === "model"
         && message?.role === "assistant" && Array.isArray(message.content)) {
       for (const block of message.content) {
         if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
-          show($, scope, "reply", { text: block.text.slice(0, maxText) });
+          show($, scope, "reply", { agent, text: block.text.slice(0, maxText) });
         } else if (block?.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) {
           // Visible thinking text, such as the notes a gateway like Magpie
           // relays between tool calls, goes with the replies. Hidden thinking
           // and signatures stay with Claude (ADR 0060).
-          show($, scope, "reply", { text: block.thinking.slice(0, maxText) });
+          show($, scope, "reply", { agent, text: block.thinking.slice(0, maxText) });
         } else if (block?.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
-          show($, scope, "tool_start", { id: block.id, tool: block.name, title: toolTitle(block.input) });
+          show($, scope, "tool_start", { agent, id: block.id, tool: block.name, title: toolTitle(block.input) });
         }
       }
     }
@@ -533,12 +549,13 @@ export function register(on) {
     const stored = await next(e);
     const scope = current;
     const content = stored?.message?.content;
-    if (scope?.ready && scope.turn && !e.agentId && Array.isArray(content)) {
+    const agent = e.agentId;
+    if (scope?.ready && (agent || scope.turn) && Array.isArray(content)) {
       for (const block of content) {
         if (block?.type === "tool_result" && typeof block.tool_use_id === "string") {
           // A refused tool is an error result like any failure.
           show($, scope, "tool_end", {
-            id: block.tool_use_id, failed: block.is_error === true, output: resultText(block.content),
+            agent, id: block.tool_use_id, failed: block.is_error === true, output: resultText(block.content),
           }, block.is_error ? undefined : block.content);
         }
       }
@@ -600,6 +617,7 @@ export function register(on) {
   }).catch(($, e, next) => next(e));
 
   on("turn.start", ($, e, next) => {
+    if (current?.ready && e.agentId) void event($, current, "agent", { agent: e.agentId, status: "running" });
     if (current && !e.agentId) {
       current.turn = e.turnId;
       current.failure = "";
@@ -625,6 +643,10 @@ export function register(on) {
 
   on("turn.complete", ($, e, next) => {
     const scope = current;
+    if (scope?.ready && e.agentId) {
+      const status = e.reason === "aborted" ? "interrupted" : e.reason === "error" ? "failed" : "completed";
+      void event($, scope, "agent", { agent: e.agentId, status });
+    }
     if (scope?.turn === e.turnId && !e.agentId) {
       for (const tool of scope.tools.values()) permissionEnded($, scope, tool, "cancelled");
       scope.tools.clear();

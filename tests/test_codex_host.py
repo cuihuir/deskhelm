@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 from uuid import UUID
 
+from deskhelm_codex_adapter.tui_channel import NativeTuiCallbacks, NativeTuiChannel  # noqa: E402
 from deskhelm_codex_adapter import ProxiedApprovalRequest
 from deskhelm_codex_adapter.controls import ControlUndelivered
 from deskhelm_codex_adapter.driver import CodexSession
@@ -377,6 +378,44 @@ class CodexNativeChannelBindingTests(unittest.TestCase):
         self.assertEqual(self.driver._access, "unknown")
         self.assertIs(change(key2), EffectOutcome.UNDELIVERED)
         self.assertEqual(len(self.sent), 3)
+
+    def test_subagents_are_kept_apart_and_dropped_with_their_selection(self):
+        self._select("a")
+        def tell(method, thread, **params):
+            self.callbacks.receive({"method": method, "params": {"threadId": thread, **params}})
+        tell("item/completed", "a", item={"type": "collabAgentToolCall", "id": "i", "tool": "spawnAgent", "status": "completed",
+             "senderThreadId": "a", "receiverThreadIds": ["s"], "prompt": "look", "agentsStates": {"s": {"status": "running"}}})
+        tell("turn/started", "s", turn={"id": "t", "status": "inProgress"})
+        tell("item/completed", "s", item={"type": "userMessage", "id": "u", "content": [{"type": "text", "text": "look"}]})
+        tell("item/completed", "s", item={"type": "agentMessage", "id": "m", "text": "Done"})
+        tell("turn/completed", "s", turn={"id": "t", "status": "interrupted"})
+        self.assertEqual([(kind, meta, body) for kind, meta, body in self.facts if meta and "agent_ref" in meta], [
+            (FactKind.AGENT, {"agent_ref": "s", "status": "running"}, {"task": "look"}),
+            (FactKind.MESSAGE, {"message_ref": "m", "role": "assistant", "phase": "complete", "agent_ref": "s"}, {"text": "Done"}),
+            (FactKind.AGENT, {"agent_ref": "s", "status": "interrupted"}, {"task": "look"})])
+        self.assertFalse(any(kind in (FactKind.TURN_STARTED, FactKind.TURN_TERMINAL) for kind, _, _ in self.facts))
+        self.assertEqual(len(self.driver.state().agents), 1)
+        self._select("b")
+        self.assertFalse(self.driver.state().agents)
+
+    def test_the_native_channel_forwards_only_subagents_its_thread_named(self):
+        received = []
+        channel = NativeTuiChannel(self.sender, NativeTuiCallbacks(select=lambda _: True, receive=received.append, flush=lambda _: None))
+        channel.confirm(channel.epoch, {}, {"id": "a"})
+        def tell(method, thread, **params):
+            channel.notify({"method": method, "params": {"threadId": thread, **params}})
+        tell("turn/started", "s")
+        tell("item/started", "a", item={"type": "subAgentActivity", "kind": "started", "agentThreadId": "s"})
+        tell("item/started", "s", item={"type": "subAgentActivity", "kind": "started", "agentThreadId": "s2"})
+        for method in ("turn/started", "thread/settings/updated", "thread/status/changed"):
+            tell(method, "s2")
+        tell("turn/started", "other")
+        self.assertEqual([(m["method"], m["params"]["threadId"]) for m in received],
+                         [("item/started", "a"), ("item/started", "s"), ("turn/started", "s2")])
+        channel.retire()
+        channel.confirm(channel.epoch, {}, {"id": "b"})
+        tell("turn/started", "s")
+        self.assertEqual(len(received), 3)
 
     def test_completed_plan_explains_the_terminal_picker_once_without_submitting(self):
         self._select("a", status="active")

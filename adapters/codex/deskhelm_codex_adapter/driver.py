@@ -19,10 +19,12 @@ import time
 from typing import Any, Callable
 import uuid
 
+from deskhelm_host.agents import MAX_AGENTS, Agents
 from deskhelm_host.images import with_images
 from deskhelm_host.driver import FactSink, SessionState
 from deskhelm_host.errors import emit_turn_error
 from deskhelm_protocol import (
+    AgentStatus,
     ApprovalOverflow,
     ApprovalSupport,
     CapabilityMatrix,
@@ -49,7 +51,7 @@ from deskhelm_protocol.model import (
     questions_field,
 )
 
-from .app_server import CodexAppServerAdapter
+from .app_server import CodexAppServerAdapter, _thread_item_drafts
 from .controls import (
     AnswerInputPayload,
     ApprovalDecisionPayload,
@@ -66,6 +68,7 @@ from .events import (
     InteractionKind,
     MessagePhase as AdapterMessagePhase,
     MessageRole as AdapterMessageRole,
+    ToolPayload,
     ToolPhase as AdapterToolPhase,
 )
 
@@ -98,6 +101,13 @@ _COMMAND_FAILURES = {
     "codex_connection_lost": Failure.TRANSPORT_LOST,
 }
 _ITEM = local()
+_AGENT_TURNS = {"completed": AgentStatus.COMPLETED, "interrupted": AgentStatus.INTERRUPTED, "failed": AgentStatus.FAILED}
+_AGENT_ACTIVITY = {"started": AgentStatus.RUNNING, "completed": AgentStatus.COMPLETED, "interrupted": AgentStatus.INTERRUPTED}
+# The states of the older `collabAgentToolCall` item.
+_AGENT_STATES = {
+    "pendingInit": AgentStatus.RUNNING, "running": AgentStatus.RUNNING, "completed": AgentStatus.COMPLETED,
+    "interrupted": AgentStatus.INTERRUPTED, "shutdown": AgentStatus.INTERRUPTED, "errored": AgentStatus.FAILED,
+}
 
 
 def _ref(value: object) -> str:
@@ -110,6 +120,24 @@ def _ref(value: object) -> str:
 
 def _clip(text: str, limit: int = MAX_TEXT_CHARS) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _tool_meta(payload: ToolPayload, label: str) -> dict[str, Any]:
+    meta: dict[str, Any] = {"tool_ref": _ref(payload.tool_call_id), "label": label, "phase": payload.phase.value}
+    if payload.exit_code is not None:
+        meta["exit_code"] = payload.exit_code
+    if payload.status is not None:
+        meta["status"] = payload.status.value
+    if payload.stream is not None:
+        meta["stream"] = payload.stream.value
+    return meta
+
+
+def _tool_content(payload: ToolPayload) -> dict[str, Any]:
+    # The adapter's tool name holds the command line or the paths, so it
+    # travels as content and the label stays a fixed kind.
+    text = payload.name if payload.phase is AdapterToolPhase.START else payload.text
+    return with_images(_clip(text), *payload.images)
 
 
 def _noop() -> None:
@@ -127,6 +155,23 @@ class _ItemAwareAdapter(CodexAppServerAdapter):
             CodexAppServerAdapter._publish_thread_item(self, method, params_value)
         finally:
             _ITEM.label = "tool"
+
+    # A sub-thread is a subagent of the attached thread, never the session itself.
+    on_subagent: Callable[[str, dict[str, Any]], bool] | None = None
+    is_subagent: Callable[[object], bool] | None = None
+
+    def _handle_notification(self, method: str, params_value: object) -> None:
+        if self.on_subagent is not None and isinstance(params_value, dict) and self.on_subagent(method, params_value):
+            return
+        CodexAppServerAdapter._handle_notification(self, method, params_value)
+
+    def _handle_server_request(self, message: dict[str, Any]) -> None:
+        params = message.get("params")
+        if (self.tui_proxy_socket_path is not None and self.is_subagent is not None
+                and isinstance(params, dict) and self.is_subagent(params.get("threadId"))):
+            # The terminal holds this request; an error from here could end it.
+            return
+        CodexAppServerAdapter._handle_server_request(self, message)
 
 
 class _Router:
@@ -196,6 +241,9 @@ class CodexSession:
             on_model_settings_changed=lambda: self._refresh_catalog(retry_if_busy=True),
             **adapter_options,
         )
+        self._agents = Agents()
+        self._adapter.on_subagent = self._subagent
+        self._adapter.is_subagent = self._is_subagent
         self._refresh_enabled = refresh_catalog
         self._clock = clock
         self._lock = Lock()
@@ -280,6 +328,7 @@ class CodexSession:
                 attention=self._attention,
                 open_requests=tuple(request for request in self._requests.values() if request.expires_at > now),
                 catalog=self._catalog,
+                agents=self._agents.facts(),
             )
 
     def wait(self) -> int:
@@ -482,6 +531,7 @@ class CodexSession:
                 self._turn = self._pending_turn = None
                 self._submitting.clear()
                 self._requests.clear()
+                self._agents.clear()
                 self._access = ""
                 self._catalog, self._catalog_at = None, 0.0
                 bind(None)
@@ -528,6 +578,71 @@ class CodexSession:
         if refresh:
             self._refresh_catalog()
 
+    def _is_subagent(self, thread_id: object) -> bool:
+        with self._lock:
+            return isinstance(thread_id, str) and _ref(thread_id) in self._agents
+
+    def _subagent(self, method: str, params: dict[str, Any]) -> bool:
+        """Take what a notification says of a subagent; False leaves it to the session."""
+        thread_id, item = params.get("threadId"), params.get("item")
+        item = item if isinstance(item, dict) else {}
+        attached = self._adapter.attached_thread_id()
+        with self._lock:
+            known = isinstance(thread_id, str) and _ref(thread_id) in self._agents
+            if self._closed.is_set() or not isinstance(thread_id, str) or not (known or thread_id == attached):
+                return False
+            if item.get("type") in ("subAgentActivity", "collabAgentToolCall"):
+                self._roster_locked(item, _ref(thread_id) if known else "")
+                return True
+            if not known:
+                return False
+            ref = _ref(thread_id)
+            if method == "turn/started":
+                self._agents.update(self._emit, ref, AgentStatus.RUNNING)
+            elif method == "turn/completed":
+                turn = params.get("turn")
+                status = _AGENT_TURNS.get(turn.get("status")) if isinstance(turn, dict) else None
+                if status is not None:
+                    self._agents.update(self._emit, ref, status)
+            elif method in ("item/started", "item/completed"):
+                self._agent_item_locked(ref, method, item)
+        return True
+
+    def _roster_locked(self, item: dict[str, Any], parent: str) -> None:
+        if item["type"] == "subAgentActivity":
+            thread_id, path = item.get("agentThreadId"), item.get("agentPath")
+            status = _AGENT_ACTIVITY.get(item.get("kind"))
+            if isinstance(thread_id, str) and thread_id and status is not None:
+                name = path.rsplit("/", 1)[-1] if isinstance(path, str) else ""
+                self._agents.update(self._emit, _ref(thread_id), status, parent=parent, name=name)
+            return
+        receivers, states = item.get("receiverThreadIds"), item.get("agentsStates")
+        if item.get("tool") == "spawnAgent" and isinstance(receivers, list):
+            for thread_id in receivers[:MAX_AGENTS]:
+                if isinstance(thread_id, str) and thread_id:
+                    self._agents.update(self._emit, _ref(thread_id), None, parent=parent, task=item.get("prompt"))
+        for thread_id, state in list(states.items())[:MAX_AGENTS] if isinstance(states, dict) else ():
+            status = _AGENT_STATES.get(state.get("status")) if isinstance(state, dict) else None
+            if status is not None and _ref(thread_id) in self._agents:
+                self._agents.update(self._emit, _ref(thread_id), status)
+
+    def _agent_item_locked(self, ref: str, method: str, item: dict[str, Any]) -> None:
+        try:
+            drafts = _thread_item_drafts(method, item)
+        except (TypeError, ValueError):
+            return
+        label = _TOOL_LABELS.get(item.get("type"), "tool")
+        for kind, correlation, payload in drafts:
+            if kind is InteractionKind.TOOL:
+                self._emit(FactKind.TOOL, {**_tool_meta(payload, label), "agent_ref": ref}, _tool_content(payload))
+            elif payload.role is not AdapterMessageRole.USER:
+                self._emit(
+                    FactKind.MESSAGE,
+                    {"message_ref": _ref(correlation), "role": payload.role.value,
+                     "phase": _MESSAGE_PHASES[payload.phase], "agent_ref": ref},
+                    {"text": _clip(payload.text)},
+                )
+
     def _on_resolved(self, request_id: str, by: ResolvedBy) -> None:
         with self._lock:
             if not self._closed.is_set():
@@ -545,23 +660,8 @@ class CodexSession:
         self._emit(FactKind.MESSAGE, meta, with_images(_clip(payload.text), *payload.images))
 
     def _tool_locked(self, event: InteractionEvent) -> None:
-        payload = event.payload
-        # The adapter's tool name holds the command line or the paths, so it
-        # travels as content and the label stays a fixed kind.
-        text = payload.name if payload.phase is AdapterToolPhase.START else payload.text
-        meta: dict[str, Any] = {
-            "tool_ref": _ref(payload.tool_call_id),
-            "label": getattr(_ITEM, "label", "tool"),
-            "phase": payload.phase.value,
-        }
-        if payload.exit_code is not None:
-            meta["exit_code"] = payload.exit_code
-        if payload.status is not None:
-            meta["status"] = payload.status.value
-        if payload.stream is not None:
-            meta["stream"] = payload.stream.value
         self._ensure_turn_locked()
-        self._emit(FactKind.TOOL, meta, with_images(_clip(text), *payload.images))
+        self._emit(FactKind.TOOL, _tool_meta(event.payload, getattr(_ITEM, "label", "tool")), _tool_content(event.payload))
 
     def _question_locked(self, event: InteractionEvent) -> None:
         """A Codex question becomes an input request; one Codex does not wait
