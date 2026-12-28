@@ -238,6 +238,90 @@ class HandshakeAndSessionTests(unittest.TestCase):
         self.assertIsNone(harness.core.session(KEY))
 
 
+class SubagentTests(unittest.TestCase):
+    def setUp(self):
+        self.h = _Harness(max_agents=2, agent_window_events=3)
+        self.h.client("web", streams=("console", "interaction"))
+        self.h.host("host")
+        self.h.fact("host", "ready")
+        self.h.tick()
+        self.h.take("web")
+
+    def agent(self, ref, status="running", **content):
+        self.h.fact("host", "agent", {"agent_ref": ref, "status": status}, content)
+
+    def say(self, text, ref=None, phase="complete"):
+        meta = {"message_ref": text, "role": "assistant", "phase": phase}
+        self.h.fact("host", "message", {**meta, **({"agent_ref": ref} if ref else {})}, {"text": text})
+
+    def events(self, client="web"):
+        return [frame["event"] for frame in self.h.take(client, "interaction")]
+
+    def replay(self):
+        self.h.client("late", streams=("interaction",))
+        return [(e["kind"], e.get("agent_ref"), e["payload"].get("text")) for e in self.events("late")]
+
+    def test_a_subagent_has_its_own_window_and_leaves_the_session_alone(self):
+        self.say("main")
+        self.agent("a", name="Probe", task="look around")
+        for text in ("1", "2", "3", "4"):
+            self.say(text, "a")
+        self.h.tick()
+        self.assertFalse(self.h.take("web", "delta"))
+        self.assertEqual(self.h.core.session(KEY)["activity"], "idle")
+        self.assertEqual(self.replay(), [("message", None, "main"), ("agent", None, None),
+                                         ("message", "a", "2"), ("message", "a", "3"), ("message", "a", "4")])
+
+    def test_a_later_fact_keeps_the_name_and_a_finished_agent_may_run_again(self):
+        self.agent("a", name="Probe", role="Explore")
+        self.h.now += 5
+        for status in ("completed", "completed", "running"):
+            self.agent("a", status)
+        payloads = [e["payload"] for e in self.events()]
+        self.assertEqual([p["status"] for p in payloads], ["running", "completed", "running"])
+        self.assertEqual({(p["name"], p["role"]) for p in payloads}, {("Probe", "Explore")})
+        self.assertEqual([p["ended_at"] for p in payloads], [None, self.h.now, None])
+
+    def test_an_ended_subagent_is_dropped_first_and_its_late_activity_is_ignored(self):
+        self.agent("a")
+        self.agent("b")
+        self.agent("b", "failed")
+        self.events()
+        self.agent("c")
+        self.say("late", "b")
+        self.agent("b", "completed")
+        self.assertEqual([(e["kind"], e["payload"]["agent_ref"]) for e in self.events()],
+                         [("agent_removed", "b"), ("agent", "c")])
+        self.assertFalse(self.h.closed)
+
+    def test_a_reopened_session_interrupts_subagents_its_host_does_not_name(self):
+        self.agent("a")
+        self.h.drop("host")
+        self.events()
+        self.h.host("again")
+        self.assertEqual([(e["payload"]["agent_ref"], e["payload"]["status"]) for e in self.events()], [("a", "interrupted")])
+
+    def test_other_tiers_never_see_a_subagent(self):
+        for tier in ("voice", "device", "observer"):
+            self.h.client(tier, tier)
+        self.agent("a", name="私有名称", task="私有任务")
+        self.say("私有内容", "a")
+        self.h.tick()
+        for tier in ("voice", "device", "observer"):
+            self.assertNotIn("私有", str(self.h.take(tier)))
+
+    def test_invalid_agent_facts_close_the_host(self):
+        for meta, content in (({"agent_ref": "a"}, {}), ({"agent_ref": "a", "status": "asleep"}, {}),
+                              ({"agent_ref": "a", "parent_ref": "a", "status": "running"}, {}),
+                              ({"agent_ref": "a", "status": "running", "name": "x"}, {}),
+                              ({"agent_ref": "a", "status": "running"}, {"name": "a\nb"}),
+                              ({"agent_ref": "a", "status": "running"}, {"cwd": "/project"})):
+            h = _Harness()
+            h.host("host")
+            h.fact("host", "agent", meta, content)
+            self.assertEqual(h.closed["host"], "protocol_violation")
+
+
 class ObservedSessionTests(unittest.TestCase):
     def test_session_info_is_private_deduplicated_and_replays_only_the_latest(self):
         h = _Harness()

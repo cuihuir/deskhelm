@@ -351,6 +351,7 @@ class FactKind(StrEnum):
     TURN_STARTED = "turn_started"
     MESSAGE = "message"
     TOOL = "tool"
+    AGENT = "agent"
     REQUEST_OPENED = "request_opened"
     REQUEST_RESOLVED = "request_resolved"
     TURN_TERMINAL = "turn_terminal"
@@ -389,6 +390,15 @@ class TurnStatus(StrEnum):
     COMPLETED = "completed"
     INTERRUPTED = "interrupted"
     FAILED = "failed"
+
+
+class AgentStatus(StrEnum):
+    """A subagent's state. A finished one may run again on a follow-up."""
+
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    INTERRUPTED = "interrupted"
 
 
 class Failure(StrEnum):
@@ -484,11 +494,27 @@ def _validate_images(meta: dict[str, Any], content: dict[str, Any]) -> None:
                 or ("source" in image and image["source"] != "deskhelm-image:" + ref)):
             raise ProtocolViolation("invalid image descriptor")
 
+
+def _validate_agent(meta: dict[str, Any], content: dict[str, Any]) -> None:
+    if set(meta) - {"agent_ref", "parent_ref", "status"} or set(content) - {"name", "role", "task"}:
+        raise ProtocolViolation("invalid agent fact")
+    ref = identity_field(meta.get("agent_ref"), "agent_ref")
+    _optional_identity(meta, "parent_ref")
+    if meta.get("parent_ref") == ref:
+        raise ProtocolViolation("an agent cannot be its own parent")
+    enum_field(AgentStatus, meta.get("status"), "agent status")
+    for name in ("name", "role"):
+        if not text_field(content.get(name, ""), name, MAX_LABEL_CHARS, allow_empty=True).isprintable():
+            raise ProtocolViolation(f"agent {name} must be printable")
+    text_field(content.get("task", ""), "task", MAX_DETAIL_CHARS, allow_empty=True)
+
+
 def _validate_message(meta: dict[str, Any], content: dict[str, Any]) -> None:
     identity_field(meta.get("message_ref"), "message_ref")
     enum_field(MessageRole, meta.get("role"), "role")
     enum_field(MessagePhase, meta.get("phase"), "phase")
     _optional_identity(meta, "command_id")
+    _optional_identity(meta, "agent_ref")
     text_field(content.get("text", ""), "text", MAX_TEXT_CHARS, allow_empty=True)
     _validate_images(meta, content)
 
@@ -507,6 +533,7 @@ def _validate_tool(meta: dict[str, Any], content: dict[str, Any]) -> None:
             raise ProtocolViolation("exit_code must be an integer")
     if "replace" in meta and not isinstance(meta["replace"], bool):
         raise ProtocolViolation("replace must be a boolean")
+    _optional_identity(meta, "agent_ref")
     text_field(content.get("text", ""), "text", MAX_TEXT_CHARS, allow_empty=True)
     _validate_images(meta, content)
 
@@ -569,6 +596,7 @@ _FACT_VALIDATORS = {
     FactKind.TURN_STARTED: _validate_turn_started,
     FactKind.MESSAGE: _validate_message,
     FactKind.TOOL: _validate_tool,
+    FactKind.AGENT: _validate_agent,
     FactKind.REQUEST_OPENED: _validate_request_opened,
     FactKind.REQUEST_RESOLVED: _validate_request_resolved,
     FactKind.TURN_TERMINAL: _validate_turn_terminal,

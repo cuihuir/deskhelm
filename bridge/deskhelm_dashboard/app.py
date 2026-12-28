@@ -111,6 +111,9 @@ class Dashboard:
             key = SessionKey.from_dict(event)
         except ValueError:
             return
+        if "agent_ref" in event:
+            # A subagent's activity is not the session's (ADR 0074).
+            return
         view = self.client.console().sessions.get(key)
         with self._lock:
             transcript = self.state.transcripts.get(key)

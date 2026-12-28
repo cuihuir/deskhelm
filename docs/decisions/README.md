@@ -224,3 +224,6 @@ keeps bounded image snapshots outside the Bridge and authorizes each preview aga
 
 [0073 · Claude 状态栏同步到操作端](0073-claude-status-line.md)
 在本机执行用户的状态栏命令，只把输出交给 operator 显示。
+
+[0074 · 只读查看子代理](0074-subagent-view.md)
+子代理各有独立的有界窗口，不影响主会话的状态和窗口。

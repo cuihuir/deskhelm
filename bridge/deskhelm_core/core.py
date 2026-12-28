@@ -17,6 +17,7 @@ from typing import Any
 from deskhelm_protocol import (
     ACCEPTED_CODES,
     PROTOCOL_VERSION,
+    AgentStatus,
     ApprovalSupport,
     CapabilityMatrix,
     Command,
@@ -99,6 +100,9 @@ class CoreLimits:
     max_observed_sessions: int = 12
     max_observed_hosts: int = 12
     max_queued: int = 8
+    max_agents: int = 16
+    agent_window_events: int = 100
+    agent_window_bytes: int = 128 * 1024
     queue_retry_ms: int = 2_000
     queue_attempts: int = 6
 
@@ -149,6 +153,22 @@ class QueuedPrompt:
 
 
 _DESCRIPTIONS = frozenset({FactKind.SESSION_INFO, FactKind.STATUS_LINE})
+# Events kept as the latest state of what they describe, not as activity.
+_UNWINDOWED = _DESCRIPTIONS | {"agent", "agent_removed"}
+
+
+@dataclass(slots=True)
+class AgentRecord:
+    """A subagent of a session, with its own bounded window (ADR 0074)."""
+
+    # Its latest agent event: name, status and parent.
+    event: dict[str, Any]
+    window: deque[dict[str, Any]] = field(default_factory=deque)
+    window_bytes: int = 0
+
+    @property
+    def running(self) -> bool:
+        return self.event["payload"]["status"] == AgentStatus.RUNNING
 
 
 @dataclass(slots=True)
@@ -181,6 +201,7 @@ class SessionRecord:
     # The view the console last carried, so an unchanged session sends no delta.
     sent_view: dict[str, Any] | None = None
     queue: list[QueuedPrompt] = field(default_factory=list)
+    agents: dict[str, AgentRecord] = field(default_factory=dict)
 
     def ticket_for(self, provider_ref: str) -> Ticket | None:
         return next(
@@ -448,6 +469,10 @@ class Core:
             record.host_seq, record.ready = 0, False
             record.tickets.clear()
             record.attention = False
+            # The host names again the subagents that still run.
+            for ref, agent in record.agents.items():
+                if agent.running:
+                    self._agent(record, {"agent_ref": ref, "status": AgentStatus.INTERRUPTED.value}, {}, now)
         state.session = key
         # A rebuilt request is announced again, with its detail, so an operator
         # who meets it after a Bridge restart sees what it asks.
@@ -467,6 +492,13 @@ class Core:
             if content != (before["payload"] if before else {"text": ""}):
                 record.described[fact.kind.value] = self._interaction(record, fact.kind.value, content, "", now)
             return
+        if fact.kind is FactKind.AGENT:
+            self._agent(record, meta, content, now)
+            return
+        agent_ref = meta.get("agent_ref")
+        if agent_ref is not None and agent_ref not in record.agents:
+            # Late activity of a subagent that was dropped, or never announced.
+            return
         if fact.kind is FactKind.READY:
             record.ready = True
         elif fact.kind is FactKind.TURN_STARTED:
@@ -481,7 +513,7 @@ class Core:
             if "images" in content:
                 payload["images"] = content["images"]
             correlation = meta.get("command_id") or meta["message_ref"]
-            self._interaction(record, "message", payload, correlation, now)
+            self._interaction(record, "message", payload, correlation, now, agent_ref=agent_ref)
         elif fact.kind is FactKind.TOOL:
             payload = {
                 "tool_call_id": meta["tool_ref"],
@@ -496,7 +528,7 @@ class Core:
                 payload["images"] = content["images"]
             if meta.get("replace"):
                 payload["replace"] = True
-            self._interaction(record, "tool", payload, meta["tool_ref"], now)
+            self._interaction(record, "tool", payload, meta["tool_ref"], now, agent_ref=agent_ref)
         elif fact.kind is FactKind.REQUEST_OPENED:
             self._open_ticket(record, OpenRequest.from_dict({**meta, **content}), now, announce=True)
         elif fact.kind is FactKind.REQUEST_RESOLVED:
@@ -527,7 +559,36 @@ class Core:
         elif fact.kind is FactKind.SESSION_ENDED:
             self._remove_session(record, now)
             return
-        self._recompute(record)
+        if agent_ref is None:
+            self._recompute(record)
+
+    def _agent(self, record: SessionRecord, meta: dict[str, Any], content: dict[str, Any], now: int) -> None:
+        """Keep a subagent's latest state; it never changes the session's own."""
+        ref, status = meta["agent_ref"], meta["status"]
+        known = record.agents.get(ref)
+        if known is None:
+            if status != AgentStatus.RUNNING:
+                return
+            if len(record.agents) >= self.limits.max_agents:
+                dropped = next((key for key, agent in record.agents.items() if not agent.running), next(iter(record.agents)))
+                del record.agents[dropped]
+                self._interaction(record, "agent_removed", {"agent_ref": dropped}, "", now)
+        before = known.event["payload"] if known else {}
+        payload = {
+            "agent_ref": ref,
+            "parent_ref": meta.get("parent_ref") or before.get("parent_ref"),
+            "status": status,
+            **{name: content.get(name) or before.get(name, "") for name in ("name", "role", "task")},
+            "started_at": before.get("started_at", now),
+            "ended_at": None if status == AgentStatus.RUNNING else before.get("ended_at") or now,
+        }
+        if payload == before:
+            return
+        event = self._interaction(record, "agent", payload, "", now)
+        if known is None:
+            record.agents[ref] = AgentRecord(event)
+        else:
+            known.event = event
 
     def _open_ticket(
         self, record: SessionRecord, request: OpenRequest, now: int, *, announce: bool
@@ -676,6 +737,9 @@ class Core:
             if _wanted(state, record.key):
                 for event in record.described.values():
                     events[event["event_id"]] = event
+                for agent in record.agents.values():
+                    for event in (agent.event, *agent.window):
+                        events[event["event_id"]] = event
                 # A waiting prompt's event is replayed even after the window lets it go.
                 for event in (*record.window, *(item.event for item in record.queue)):
                     events[event["event_id"]] = event
@@ -1094,6 +1158,8 @@ class Core:
         payload: dict[str, Any],
         correlation: str,
         now: int,
+        *,
+        agent_ref: str | None = None,
     ) -> dict[str, Any]:
         self._interaction_seq += 1
         event = {
@@ -1105,19 +1171,23 @@ class Core:
             "correlation_id": correlation,
             "payload": payload,
         }
+        if agent_ref is not None:
+            event["agent_ref"] = agent_ref
+        held: SessionRecord | AgentRecord = record if agent_ref is None else record.agents[agent_ref]
+        events, size = (
+            (self.limits.window_events, self.limits.window_bytes) if agent_ref is None
+            else (self.limits.agent_window_events, self.limits.agent_window_bytes)
+        )
         if kind == "message" and payload.get("phase") == "complete" and payload.get("text"):
             # A complete message carries its whole text, so its deltas leave the
             # window instead of crowding out earlier activity.
-            self._drop_deltas(record, correlation, payload.get("role"))
-        if kind not in _DESCRIPTIONS:
-            record.window.append(event)
-            record.window_bytes += len(json.dumps(event, ensure_ascii=False))
-        while record.window and (
-            len(record.window) > self.limits.window_events
-            or record.window_bytes > self.limits.window_bytes
-        ):
-            dropped = record.window.popleft()
-            record.window_bytes -= len(json.dumps(dropped, ensure_ascii=False))
+            self._drop_deltas(held, correlation, payload.get("role"))
+        if kind not in _UNWINDOWED:
+            held.window.append(event)
+            held.window_bytes += len(json.dumps(event, ensure_ascii=False))
+        while held.window and (len(held.window) > events or held.window_bytes > size):
+            dropped = held.window.popleft()
+            held.window_bytes -= len(json.dumps(dropped, ensure_ascii=False))
         frame = {"type": MessageType.INTERACTION.value, "seq": self._interaction_seq, "event": event}
         for state in self._connections.values():
             if Stream.INTERACTION in state.streams and _wanted(state, record.key):
@@ -1147,7 +1217,7 @@ class Core:
         kind = "approval_resolved" if ticket.kind is RequestKind.APPROVAL else "input_resolved"
         self._interaction(record, kind, payload, ticket.approval_id, now)
 
-    def _drop_deltas(self, record: SessionRecord, correlation: str, role: object) -> None:
+    def _drop_deltas(self, record: SessionRecord | AgentRecord, correlation: str, role: object) -> None:
         kept: deque[dict[str, Any]] = deque()
         for event in record.window:
             payload = event["payload"]

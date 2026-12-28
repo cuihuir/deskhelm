@@ -95,6 +95,7 @@ interaction stream.
 | `turn_started` | `turn_ref`, optional `command_id` | — |
 | `message` | `message_ref`, `role` (`user`, `assistant`, `system`), `phase` (`delta`, `complete`), optional `command_id` | `text`, optional `images` on completion |
 | `tool` | `tool_ref`, `label`, `phase` (`start`, `output`, `complete`), on `complete` a `status` (`completed`, `failed`, `declined`), optional `exit_code`, `stream`, `replace` | `text`, optional `images` on completion |
+| `agent` | `agent_ref`, optional `parent_ref`, `status` (`running`, `completed`, `failed`, `interrupted`) | optional `name`, `role` (0–128 printable characters), `task` (at most 8 KiB) |
 | `request_opened` | `provider_ref`, `kind` (`approval`, `input`), `summary`, `expires_at`, `answerable`, optional `blocking` (default true) | optional `detail` (at most 8 KiB) and, for an input, `questions` |
 | `request_resolved` | `provider_ref`, `by` (`native`, `deskhelm`, `cancelled`, `expired`) | optional `answers` |
 | `turn_terminal` | `status` (`completed`, `interrupted`, `failed`), optional `failure`, `reusable`, `turn_ref` | optional `message` |
@@ -108,6 +109,16 @@ per lease outside the rolling window. HTTP projects it on the session row. It ne
 changes identity, authority, activity, ordering, focus or turn state (ADR 0066).
 `status_line` follows the same rules and carries the output of the user's Claude Code status
 line command (ADR 0073). An observed lease cannot send it.
+
+`agent` names a subagent of the session. `message` and `tool` facts may carry its
+`agent_ref` in `meta`, and then belong to that subagent. Its first fact must be `running`; the
+Bridge ignores an end or activity of a subagent it does not hold. A later fact keeps the
+name, role and task it omits, and a finished subagent may run again. The Bridge keeps up to 16
+per session, each with its own window of 100 events and 128 KiB, and drops an ended one first.
+Operators receive `agent` and `agent_removed` interactions, and `agent_ref` on the
+subagent's own events. None of these change the session's activity, turn, queue or outcome
+(ADR 0074). When a session reopens, subagents that ran are `interrupted` until its host names
+them again.
 
 An `output` fact's text extends the tool's output; with `replace: true` it
 replaces it, for a vendor that reports the whole output each time. A `start`

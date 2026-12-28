@@ -28,6 +28,7 @@ from .model import (
     Tier,
     ToolPhase,
     ToolStatus,
+    AgentStatus,
     TurnStatus,
 )
 from .wire import MAX_FRAME_BYTES, PROTOCOL_VERSION, FrameDecoder, WireError, encode_frame
@@ -63,6 +64,7 @@ __all__ = [
     "Tier",
     "ToolPhase",
     "ToolStatus",
+    "AgentStatus",
     "TurnStatus",
     "WireError",
     "encode_frame",

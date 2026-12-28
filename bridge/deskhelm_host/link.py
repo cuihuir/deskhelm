@@ -263,6 +263,8 @@ class BridgeLink:
                 self._send_fact_locked(FactKind.SESSION_INFO, {}, state.session_info)
             if state.status_line is not None:
                 self._send_fact_locked(FactKind.STATUS_LINE, {}, {"text": state.status_line})
+            for meta, content in state.agents:
+                self._send_fact_locked(FactKind.AGENT, meta, content)
             instance = hello.get("instance_id")
             if self._restore_display and instance and instance != self._display_instance:
                 self._display_instance = instance
@@ -362,6 +364,7 @@ class BridgeLink:
     ) -> None:
         # 只保留已完成的展示内容。原 Bridge 自己负责同实例重连的回放。
         if (self._restore_display and not restoring and kind in (FactKind.MESSAGE, FactKind.TOOL)
+                and "agent_ref" not in meta
                 and meta.get("phase") == "complete"):
             size = len(json.dumps([meta, content], ensure_ascii=False).encode())
             self._display.append((size, kind, meta, content))
