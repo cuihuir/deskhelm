@@ -74,6 +74,20 @@ provide the public signer certificate SHA-256 for verification.
    when it should serve the default installer URL. Download the published
    assets, check their hashes and run the public installer in a clean account.
 
+For Windows, build the per-user installer from the same tag on Linux. It needs
+Go, MinGW (`mingw64-gcc`), NSIS (`mingw32-nsis`), ImageMagick and the official
+[embeddable Python](https://www.python.org/downloads/windows/) whose name and
+SHA-256 the script pins:
+
+```sh
+uv run --no-project python tools/build-windows-installer.py "$stage/DeskHelm-Setup.exe" \
+  --revision "$tag" --python python-3.13.15-embed-amd64.zip
+```
+
+Add it to `SHA256SUMS`. It is not code signed, so the release notes must say
+that Windows can warn about an unknown publisher. On a Windows machine check
+installation, an upgrade while the Codex app is open, and removal.
+
 A release that changes nothing under `android/` keeps `versionCode` and
 `versionName` and skips step 2. Download the previous release's
 `DeskHelm.apk`, check it against that release's `SHA256SUMS` and signer, and
