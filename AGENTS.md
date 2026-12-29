@@ -160,6 +160,8 @@ permissions and stop cyclic delegation within the same task.
   (generic ACP with the Grok flavor).
 - `android/`: the installed native Android operator. It consumes the same
   HTTP session projection as the desktop Web surface (ADR 0048).
+- `desktop/`: the optional Go + Fyne desktop manager, its own Go module
+  (ADR 0077). It manages connections and grants and is not a chat surface.
 - `voice/`: the provider-neutral Voice Gateway library `deskhelm_voice`, its
   benchmarks, and the pinned `voice/runtime` uv project.
 - `voice/native/whisper-cpp-shim/`: optional external whisper.cpp C-shim source
@@ -734,6 +736,17 @@ Run these from the Agent project directory; every Bridge command takes
   `pair` remember a LAN choice per Bridge and only
   reuse it while offered by the current routes. Run `tests.test_serve`,
   `tests.test_serve_reopen` and `tests.test_native_launch` (ADR 0062).
+- `desktop/` manages that same connection service without a terminal. It runs
+  the hidden `deskhelm _manager` backend over JSON lines, which starts the
+  service or forwards requests to its private socket. Keep every gateway,
+  directory, device and pairing rule in `bridge/deskhelm_cli`, shared with the
+  terminal menu; the GUI never reads terminal output and never takes the menu
+  over. Keep this interface off every network listener and Web credential,
+  and never log tokens or pairing codes. Platforms without a backend say so
+  and offer no action. Run `tests.test_serve_manage` with `tests.test_serve`
+  and `tests.test_serve_reopen`, then `go vet ./...` and `go test ./...` in
+  `desktop/`. Check the real window on a virtual display with isolated `HOME`
+  and `XDG_*` directories (`desktop/README.md`, ADR 0077).
 - `deskhelm web [--port 8766] [--allow-remote]`: serve the page. Open the
   printed `http://127.0.0.1:8766/?token=…` link once per browser.
 - `deskhelm settings [--socket PATH]`: save the next Web port for this

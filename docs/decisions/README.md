@@ -230,3 +230,6 @@ keeps bounded image snapshots outside the Bridge and authorizes each preview aga
 
 [0075 · 在连接菜单管理多个网关](0075-gateway-menu.md)
 一个连接服务同时持有多个公网网关，各自启用或停用并记住选择。
+
+[0077 · 桌面管理器与本机管理接口](0077-desktop-manager.md)
+图形界面经连接服务的私有套接字发送结构化请求，与终端菜单共用状态和规则。
