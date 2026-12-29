@@ -32,11 +32,11 @@ def build_go(source: Path, output: Path) -> None:
                        cwd=source / "desktop", env=env, check=True)
 
 
-def copy_licenses(source: Path, target: Path) -> None:
+def copy_licenses(source: Path, target: Path, system: str = "windows") -> None:
     """Every Go module that the programs link, and Python's own notice."""
     target.mkdir()
     shutil.copy(source / "LICENSE", target / "DeskHelm.txt")
-    env = {**os.environ, "GOOS": "windows", "GOARCH": "amd64", "CGO_ENABLED": "1"}
+    env = {**os.environ, "GOOS": system, "GOARCH": "amd64", "CGO_ENABLED": "1"}
     listed = subprocess.check_output(
         ["go", "list", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Dir}}{{end}}{{end}}", *COMMANDS.values()],
         cwd=source / "desktop", env=env, text=True)
@@ -56,6 +56,9 @@ def copy_licenses(source: Path, target: Path) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["--licenses-only"]:
+        copy_licenses(Path(sys.argv[2]), Path(sys.argv[3]), "linux")
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="installer to write, for example DeskHelm-Setup.exe")
     parser.add_argument("--revision", default="HEAD", help="commit or tag to build")

@@ -1,0 +1,165 @@
+// Package update finds a newer DeskHelm release and fetches its installer
+// (ADR 0081). It installs nothing by itself.
+package update
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	repository   = "https://github.com/cuihuir/deskhelm/releases/"
+	latest       = "https://api.github.com/repos/cuihuir/deskhelm/releases/latest"
+	maxReply     = 1 << 20
+	maxInstaller = 200 << 20
+)
+
+// Release is a published version and, where this system has one, its installer.
+type Release struct {
+	Version string
+	Page    string
+	url     string
+	digest  string
+	size    int64
+}
+
+// Source is where releases come from. Tests replace its fields.
+type Source struct {
+	Client *http.Client
+	Latest string
+	Files  string // the prefix every download must have
+	Asset  string // empty where updates are installed by hand
+}
+
+func GitHub(asset string) Source {
+	return Source{&http.Client{Timeout: 20 * time.Minute}, latest, repository + "download/", asset}
+}
+
+func (s Source) get(ctx context.Context, url string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("User-Agent", "DeskHelm")
+	response, err := s.Client.Do(request)
+	if err != nil {
+		return nil, errors.New("无法连接 GitHub，请稍后再试。")
+	}
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		return nil, fmt.Errorf("GitHub 没有返回更新信息（%d）。", response.StatusCode)
+	}
+	return response, nil
+}
+
+// Check returns the latest stable release.
+func (s Source) Check(ctx context.Context) (*Release, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	response, err := s.get(ctx, s.Latest)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	var body struct {
+		Tag        string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+		Assets     []struct {
+			Name   string `json:"name"`
+			State  string `json:"state"`
+			URL    string `json:"browser_download_url"`
+			Digest string `json:"digest"`
+			Size   int64  `json:"size"`
+		} `json:"assets"`
+	}
+	invalid := errors.New("GitHub 返回了无法识别的更新信息。")
+	if json.NewDecoder(io.LimitReader(response.Body, maxReply)).Decode(&body) != nil || body.Draft || body.Prerelease {
+		return nil, invalid
+	}
+	version, tagged := strings.CutPrefix(body.Tag, "v")
+	if _, ok := parts(version); !tagged || !ok {
+		return nil, invalid
+	}
+	release := &Release{Version: version, Page: repository + "tag/" + body.Tag}
+	if s.Asset == "" {
+		return release, nil
+	}
+	for _, asset := range body.Assets {
+		digest, hashed := strings.CutPrefix(asset.Digest, "sha256:")
+		if asset.Name == s.Asset && asset.State == "uploaded" && hashed && len(digest) == 64 &&
+			asset.URL == s.Files+body.Tag+"/"+s.Asset && asset.Size > 0 && asset.Size <= maxInstaller {
+			release.url, release.digest, release.size = asset.URL, digest, asset.Size
+			return release, nil
+		}
+	}
+	return nil, errors.New("新版本还没有可用的安装包，请稍后再试。")
+}
+
+// Download writes the verified installer to a new private file.
+func (s Source) Download(ctx context.Context, release *Release) (string, error) {
+	response, err := s.get(ctx, release.url)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	file, err := os.CreateTemp("", "DeskHelm-Setup-*.exe")
+	if err != nil {
+		return "", errors.New("无法保存安装包。")
+	}
+	sum := sha256.New()
+	written, err := io.Copy(io.MultiWriter(file, sum), io.LimitReader(response.Body, release.size+1))
+	if closed := file.Close(); err == nil {
+		err = closed
+	}
+	switch {
+	case err != nil:
+		err = errors.New("下载中断，请重试。")
+	case written != release.size || hex.EncodeToString(sum.Sum(nil)) != release.digest:
+		err = errors.New("安装包校验不一致，没有安装。")
+	default:
+		return file.Name(), nil
+	}
+	os.Remove(file.Name())
+	return "", err
+}
+
+// Newer reports whether version a is later than b. Anything unusual is not.
+func Newer(a, b string) bool {
+	left, ok := parts(a)
+	right, known := parts(b)
+	if !ok || !known {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return left[index] > right[index]
+		}
+	}
+	return false
+}
+
+func parts(version string) (numbers [3]int, ok bool) {
+	fields := strings.Split(version, ".")
+	if len(fields) != 3 {
+		return numbers, false
+	}
+	for index, field := range fields {
+		value, err := strconv.ParseUint(field, 10, 16)
+		if err != nil {
+			return numbers, false
+		}
+		numbers[index] = int(value)
+	}
+	return numbers, true
+}

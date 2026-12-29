@@ -29,7 +29,7 @@ DeskHelm is a cross-platform control center for coding agents. It connects to th
 
 **Available today:** Linux terminals, the Codex desktop app on Windows (preview), native Android and desktop Web. Connect over Wi-Fi or use a [self-hosted relay](deploy/relay/README.md). [Agent support](#agent-support) · [How it works](#how-a-session-travels)
 
-**Planned, not shipped:** connections away from home for Windows, Claude Desktop Code and DeepSeek Harness sessions, and an invitation-only relay. Each integration needs independent verification. [Product direction](docs/product/README.md)
+**Planned, not shipped:** Claude Desktop Code and DeepSeek Harness sessions, and an invitation-only relay. Each integration needs independent verification. [Product direction](docs/product/README.md)
 
 ## Install on Linux
 
@@ -44,14 +44,26 @@ Enter `2` for the Wi-Fi QR code or `0` to hide the menu and keep the services ru
 
 ### Windows preview
 
-Needs 64-bit Windows 10 or later and the Codex desktop app (ChatGPT). The phone and the computer must be on the **same local network**. Connections from elsewhere are not supported yet.
+Needs 64-bit Windows 10 or later and the Codex desktop app (ChatGPT). Phones on the same local network connect directly. Connections from elsewhere need a [self-hosted gateway](deploy/relay/README.md).
 
 1. Download and run [DeskHelm-Setup.exe](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-Setup.exe). It is not code signed, so Windows may warn about an unknown publisher. Check the SHA-256 on the release page first.
 2. Open DeskHelm, start the connection service and allow local connections. Windows asks for administrator consent once.
 3. Choose **接入 Codex** (link Codex), quit Codex completely, open it again and open a conversation.
 4. Pair the phone on the **连接** (connections) page.
+5. For connections from elsewhere, run `deskhelm relay invite USER@IP --port 28769` on a Linux computer that manages the gateway, paste the invitation on the **连接** page, and pair the phone through that gateway. An invitation works like a password. Keep it private.
 
 The computer and the phone can use the same conversation at once. Linking only sets your user's `CODEX_CLI_PATH`, and the settings page turns it off. A Codex update may break the link. If it does, turn it off and Codex starts as it did before.
+
+### Linux desktop manager (optional)
+
+The window is the same code as on Windows, with light and dark styles. Its text is in Chinese. Install DeskHelm with the command above, then download [DeskHelm-linux-x86_64.tar.gz](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-linux-x86_64.tar.gz):
+
+```sh
+tar -xzf DeskHelm-linux-x86_64.tar.gz
+DeskHelm/deskhelm-desktop --install
+```
+
+Open DeskHelm from the application menu. Repeat these steps to upgrade.
 
 ### Try the Web demo
 

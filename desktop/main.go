@@ -12,6 +12,7 @@ import (
 	"github.com/cuihuir/deskhelm/desktop/internal/control"
 	"github.com/cuihuir/deskhelm/desktop/internal/desktop"
 	"github.com/cuihuir/deskhelm/desktop/internal/ui"
+	"github.com/cuihuir/deskhelm/desktop/internal/update"
 )
 
 func main() {
@@ -23,6 +24,7 @@ func main() {
 	uninstall := flag.Bool("uninstall", false, "remove what --install added")
 	background := flag.Bool("background", false, "start in the tray without a window, where a tray shows icons")
 	allowLAN := flag.Bool("allow-lan", false, "admit phones on the local network through Windows Firewall; needs an administrator")
+	startService := flag.Bool("start-service", false, "also start the connection service, as after an update")
 	flag.Parse()
 	if *version {
 		fmt.Println(ui.Version)
@@ -62,7 +64,12 @@ func main() {
 	if link := desktop.CodexApp(options.Socket); link != nil {
 		backend = control.WithCodex(backend, link)
 	}
-	ui.New(app.NewWithID(desktop.ID), backend, control.PlatformNotice, session).Run(*background)
+	manager := ui.New(app.NewWithID(desktop.ID), backend, control.PlatformNotice, session)
+	manager.UseUpdates(update.GitHub(update.Asset), update.Asset != "")
+	if *startService {
+		manager.StartService()
+	}
+	manager.Run(*background)
 }
 
 func exitOn(err error) {

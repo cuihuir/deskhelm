@@ -61,6 +61,9 @@ func (m *Manager) overview() []fyne.CanvasObject {
 	if m.state == nil {
 		return body
 	}
+	if release := m.newer(); release != nil {
+		body = append(body, card(row("有新版本 "+release.Version, "当前版本 "+m.state.Version, quiet, m.updateAction(release))))
+	}
 	services, tone := "Bridge 未运行", alert
 	if m.state.Bridge {
 		services, tone = "Bridge 运行中", good
@@ -565,6 +568,9 @@ func (m *Manager) settings() []fyne.CanvasObject {
 	if m.platform == "" {
 		body = append(body, section("关闭窗口"),
 			card(muted("关闭窗口后管理器留在托盘，没有托盘时退出。两种情况下手机都仍可连接。要断开手机，请在概览中停止连接服务。")))
+	}
+	if m.updates != nil {
+		body = append(body, section("更新"), m.updateCard())
 	}
 	return append(body, section("版本"), card(row("桌面管理器", Version, quiet), row("DeskHelm", backend, quiet)))
 }

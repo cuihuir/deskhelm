@@ -8,6 +8,7 @@ SetCompressor /SOLID lzma
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !include "WinVer.nsh"
+!include "FileFunc.nsh"
 
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskHelm"
 
@@ -61,6 +62,22 @@ LangString Busy ${LANG_ENGLISH} "Files are in use. Quit DeskHelm and try again."
   ${EndIf}
 !macroend
 
+; An update started from the manager opens it again, whatever the outcome.
+!macro Reopen
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R1
+  ${IfNot} ${Errors}
+    StrCpy $R2 "--background"
+    ClearErrors
+    ${GetOptions} $R0 "/SERVICE" $R1
+    ${IfNot} ${Errors}
+      StrCpy $R2 "$R2 --start-service"
+    ${EndIf}
+    Exec '"$INSTDIR\deskhelm-desktop.exe" $R2'
+  ${EndIf}
+!macroend
+
 Function .onInit
   ${IfNot} ${RunningX64}
   ${OrIfNot} ${AtLeastWin10}
@@ -80,6 +97,7 @@ Section
     Rename "$INSTDIR\python" "$INSTDIR\python.old"
     ${If} ${Errors}
       MessageBox MB_ICONSTOP "$(Busy)" /SD IDOK
+      !insertmacro Reopen
       SetErrorLevel 3
       Abort
     ${EndIf}
@@ -110,6 +128,7 @@ Section
   WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
   WriteRegDWORD HKCU "${UNINSTALL}" "EstimatedSize" ${SIZE_KB}
+  !insertmacro Reopen
 SectionEnd
 
 Section "Uninstall"

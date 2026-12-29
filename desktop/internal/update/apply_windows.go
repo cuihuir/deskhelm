@@ -1,0 +1,30 @@
+package update
+
+import (
+	"context"
+	"errors"
+	"os/exec"
+	"syscall"
+)
+
+// Asset is this system's installer.
+const Asset = "DeskHelm-Setup.exe"
+
+// Install fetches the installer and hands over to it. The installer ends this
+// program, replaces it and opens it again.
+func (s Source) Install(ctx context.Context, release *Release, service bool) error {
+	path, err := s.Download(ctx, release)
+	if err != nil {
+		return err
+	}
+	arguments := []string{"/S", "/UPDATE"}
+	if service {
+		arguments = append(arguments, "/SERVICE")
+	}
+	command := exec.Command(path, arguments...)
+	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
+	if command.Start() != nil {
+		return errors.New("无法启动安装程序。")
+	}
+	return command.Process.Release()
+}

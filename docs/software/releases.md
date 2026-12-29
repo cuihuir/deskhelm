@@ -84,7 +84,12 @@ uv run --no-project python tools/build-windows-installer.py "$stage/DeskHelm-Set
   --revision "$tag" --python python-3.13.15-embed-amd64.zip
 ```
 
-Add it to `SHA256SUMS`. It is not code signed, so the release notes must say
+Build the same manager for Linux with `tools/build-linux-desktop.sh "$tag"
+"$stage/DeskHelm-linux-x86_64.tar.gz"`. It compiles in a Debian 12 container
+so that older distributions can run it.
+
+Keep the asset name `DeskHelm-Setup.exe`: installed managers look for it. Add
+both files to `SHA256SUMS`. The installer is not code signed, so the release notes must say
 that Windows can warn about an unknown publisher. On a Windows machine check
 installation, an upgrade while the Codex app is open, and removal.
 

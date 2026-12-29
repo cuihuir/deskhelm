@@ -823,6 +823,10 @@ service and existing proxies separate. Run `tests.test_public_link` with
 the root uv project and `sh android/tests/check-pairing.sh` with the Android
 SDK and JDK (ADR 0050).
 
+The manager checks GitHub releases (ADR 0081). It downloads only after the user
+confirms and installs only a file that matches the release digest. Test an
+update on Windows with `DeskHelm-Setup.exe /S /UPDATE /SERVICE`.
+
 Windows holds gateway tunnels with `deskhelm-tunnel` and imports them from a
 pasted `deskhelm relay invite` text (ADR 0080). An invitation holds a private
 key: never log, echo or commit one, and never pass it on a command line. Run

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"image/color"
@@ -17,6 +18,7 @@ import (
 	"rsc.io/qr"
 
 	"github.com/cuihuir/deskhelm/desktop/internal/control"
+	"github.com/cuihuir/deskhelm/desktop/internal/update"
 )
 
 type fakeBackend struct {
@@ -516,6 +518,56 @@ func TestCodexIsLinkedOnceAndTheUserIsToldToReopenIt(t *testing.T) {
 			t.Error("another program's setting is not explained")
 		}
 	})
+}
+
+type fakeUpdates struct {
+	latest    string
+	installed []bool
+}
+
+func (f *fakeUpdates) Check(context.Context) (*update.Release, error) {
+	return &update.Release{Version: f.latest}, nil
+}
+func (f *fakeUpdates) Install(_ context.Context, _ *update.Release, service bool) error {
+	f.installed = append(f.installed, service)
+	return errors.New("安装包校验不一致")
+}
+
+func TestAnUpdateIsOfferedAndInstalledOnlyOnConfirmation(t *testing.T) {
+	m, _ := start(t, "")
+	updates := &fakeUpdates{latest: "9.9.0"}
+	state := running()
+	state.Version = "9.9.0"
+	doAndWait(func() {
+		m.UseUpdates(updates, true)
+		m.apply(state, nil, nil)
+		m.checkUpdate()
+	})
+	eventually(t, "checked", func() bool { return !m.checking && m.release != nil })
+	doAndWait(func() {
+		if m.newer() != nil {
+			t.Error("offered the installed version")
+		}
+		updates.latest = "9.10.0"
+		m.checkUpdate()
+	})
+	eventually(t, "offered", func() bool { return shows(m, "有新版本 9.10.0") })
+	tap(t, m, "更新")
+	doAndWait(func() {
+		if len(updates.installed) != 0 {
+			t.Fatal("installed without confirmation")
+		}
+		for _, object := range test.LaidOutObjects(m.window.Canvas().Overlays().Top()) {
+			if button, ok := object.(*widget.Button); ok && button.Text == "更新" {
+				test.Tap(button)
+				return
+			}
+		}
+	})
+	eventually(t, "a failure in the window", func() bool { return shows(m, "校验不一致") })
+	if len(updates.installed) != 1 || !updates.installed[0] {
+		t.Error("the running service would not come back: ", updates.installed)
+	}
 }
 
 func TestAPastedInvitationIsSentOnceAndItsGatewayCanBeRemoved(t *testing.T) {

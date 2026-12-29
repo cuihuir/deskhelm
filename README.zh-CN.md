@@ -29,7 +29,7 @@ DeskHelm 是面向不同厂商编程 Agent 的跨平台会话控制中心。它�
 
 **目前可用**：Linux 原生终端、Windows 上的 Codex 桌面应用（预览版）、Android App 和桌面 Web。支持局域网连接和[自建公网中继](deploy/relay/README.md)。[查看 Agent 支持范围](#agent-支持) · [了解会话如何同步](#会话如何同步)
 
-**规划中，尚未发布**：Windows 公网连接、Claude Desktop 本地 Code 会话和 DeepSeek Harness 桌面端的接入、邀请制官方中继。WSL 按 Linux 独立使用。[产品方向](docs/product/README.md)
+**规划中，尚未发布**：Claude Desktop 本地 Code 会话和 DeepSeek Harness 桌面端的接入、邀请制官方中继。WSL 按 Linux 独立使用。[产品方向](docs/product/README.md)
 
 ## 安装与试用
 
@@ -45,14 +45,26 @@ curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.
 
 ### Windows 预览版
 
-需要 64 位 Windows 10 或更高版本和 Codex 桌面应用（ChatGPT）。手机与电脑须在**同一局域网**，暂不支持公网连接。
+需要 64 位 Windows 10 或更高版本和 Codex 桌面应用（ChatGPT）。同一局域网内可直接连接，出门在外需要[自建网关](deploy/relay/README.md)。
 
 1. 下载并运行 [DeskHelm-Setup.exe](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-Setup.exe)。安装包没有代码签名，Windows 可能提示未知发布者，请先核对发布页的 SHA-256。
 2. 打开 DeskHelm，启动连接服务，允许局域网连接。Windows 会请求一次管理员许可。
 3. 点「接入 Codex」，完全退出 Codex 后重新打开，再打开一个会话。
 4. 在「连接」页配对手机。
+5. 需要外网连接时，在能管理网关的 Linux 电脑上运行 `deskhelm relay invite USER@IP --port 28769`，把输出的邀请粘贴到「连接」页，再用这个网关配对手机。邀请等同于密码，不要公开。
 
 电脑和手机可以同时使用同一会话。接入只设置当前用户的 `CODEX_CLI_PATH`，可在设置中关闭。Codex 更新可能使接入失效，届时请关闭接入，Codex 会恢复原来的启动方式。
+
+### Linux 桌面管理器（可选）
+
+图形界面与 Windows 版是同一套代码，支持亮色和暗色。先用上面的命令安装 DeskHelm，再下载 [DeskHelm-linux-x86_64.tar.gz](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-linux-x86_64.tar.gz)：
+
+```sh
+tar -xzf DeskHelm-linux-x86_64.tar.gz
+DeskHelm/deskhelm-desktop --install
+```
+
+之后从应用菜单打开 DeskHelm。升级时重复以上步骤。
 
 ### 试用 Web 演示
 

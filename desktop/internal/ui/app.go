@@ -16,10 +16,11 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/cuihuir/deskhelm/desktop/internal/control"
+	"github.com/cuihuir/deskhelm/desktop/internal/update"
 )
 
 // Version of the desktop manager itself.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 const (
 	refreshInterval = 2 * time.Second
@@ -64,6 +65,14 @@ type Manager struct {
 	ended        bool
 	tray         *trayStatus
 
+	starting      bool
+	updates       Updates
+	installs      bool
+	release       *update.Release
+	checking      bool
+	updateChecked time.Time
+	updateError   string
+
 	nav     []*navItem
 	content *fyne.Container
 	stop    chan struct{}
@@ -83,10 +92,17 @@ func New(app fyne.App, backend control.Backend, platform string, desktop Desktop
 	return m
 }
 
+// StartService brings the connection service back after an update.
+func (m *Manager) StartService() { m.starting = true }
+
 // Run shows the window, or with background only the tray where one shows icons.
 func (m *Manager) Run(background bool) {
 	go m.refreshLoop()
 	go m.watchActivation()
+	go m.updateLoop()
+	if m.starting {
+		go do(func() { m.startService(nil) })
+	}
 	if background && m.desktop.TrayHost() {
 		m.hidden = true
 		m.app.Run()

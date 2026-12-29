@@ -1,0 +1,76 @@
+package update
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+)
+
+func TestOnlyAVerifiedInstallerOfThisProjectIsKept(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	installer := "installer"
+	var reply string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/latest" {
+			fmt.Fprint(w, reply)
+			return
+		}
+		fmt.Fprint(w, installer)
+	}))
+	defer server.Close()
+	source := Source{server.Client(), server.URL + "/latest", server.URL + "/files/", "DeskHelm-Setup.exe"}
+	good := fmt.Sprintf("%x", sha256.Sum256([]byte(installer)))
+	body := func(tag, url, digest string, size int) string {
+		return fmt.Sprintf(`{"tag_name":%q,"assets":[{"name":"DeskHelm-Setup.exe","state":"uploaded","browser_download_url":%q,"digest":"sha256:%s","size":%d}]}`, tag, url, digest, size)
+	}
+	url := server.URL + "/files/v1.2.3/DeskHelm-Setup.exe"
+	reply = body("v1.2.3", url, good, len(installer))
+	release, err := source.Check(context.Background())
+	if err != nil || release.Version != "1.2.3" {
+		t.Fatal(release, err)
+	}
+	path, err := source.Download(context.Background(), release)
+	if data, _ := os.ReadFile(path); err != nil || string(data) != installer {
+		t.Fatal(err)
+	}
+	os.Remove(path)
+	for name, bad := range map[string]string{
+		"elsewhere": body("v1.2.3", "https://example.invalid/DeskHelm-Setup.exe", good, 9),
+		"tag":       body("nightly", url, good, 9),
+		"no digest": body("v1.2.3", url, "", 9),
+		"no asset":  `{"tag_name":"v1.2.3","assets":[]}`,
+		"draft":     `{"tag_name":"v1.2.3","draft":true}`,
+	} {
+		reply = bad
+		if _, err := source.Check(context.Background()); err == nil {
+			t.Error("accepted: ", name)
+		}
+	}
+	for _, change := range []func(*Release){
+		func(r *Release) { r.digest = good[1:] + "0" }, func(r *Release) { r.size-- }, func(r *Release) { r.size++ },
+	} {
+		wrong := *release
+		change(&wrong)
+		if _, err := source.Download(context.Background(), &wrong); err == nil {
+			t.Error("kept a file that does not match")
+		}
+	}
+	if left, _ := os.ReadDir(os.TempDir()); len(left) != 0 {
+		t.Error("left files behind")
+	}
+}
+
+func TestVersionsCompareByNumber(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{{"0.14.0", "0.13.0", true}, {"0.10.0", "0.9.9", true}, {"0.13.0", "0.13.0", false}, {"0.12.9", "0.13.0", false}, {"1.0.0", "", false}, {"x", "0.1.0", false}} {
+		if Newer(c.a, c.b) != c.want {
+			t.Error(c)
+		}
+	}
+}
