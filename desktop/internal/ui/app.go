@@ -23,7 +23,8 @@ const Version = "0.1.0"
 
 const (
 	refreshInterval = 2 * time.Second
-	closeNoticeKey  = "close-notice-shown"
+	// hiddenRefresh is how many intervals pass between reads for the tray alone.
+	hiddenRefresh = 5
 )
 
 type page int
@@ -41,6 +42,7 @@ type Manager struct {
 	window   fyne.Window
 	backend  control.Backend
 	platform string
+	desktop  Desktop
 
 	// Everything below belongs to the UI goroutine.
 	page      page
@@ -53,15 +55,19 @@ type Manager struct {
 	notice    string
 	loading   bool
 	closing   bool
+	hidden    bool
+	ended     bool
+	tray      *trayStatus
 
 	nav     []*navItem
 	content *fyne.Container
 	stop    chan struct{}
 }
 
-func New(app fyne.App, backend control.Backend, platform string) *Manager {
-	m := &Manager{app: app, backend: backend, platform: platform, stop: make(chan struct{})}
+func New(app fyne.App, backend control.Backend, platform string, desktop Desktop) *Manager {
+	m := &Manager{app: app, backend: backend, platform: platform, desktop: desktop, stop: make(chan struct{})}
 	app.Settings().SetTheme(palette{theme.DefaultTheme()})
+	app.SetIcon(appIcon)
 	m.window = app.NewWindow("DeskHelm")
 	m.content = container.NewStack()
 	m.window.SetPadded(false)
@@ -74,6 +80,7 @@ func New(app fyne.App, backend control.Backend, platform string) *Manager {
 
 func (m *Manager) Run() {
 	go m.refreshLoop()
+	go m.watchActivation()
 	m.window.ShowAndRun()
 }
 
@@ -109,8 +116,12 @@ func (m *Manager) open(target page) {
 func (m *Manager) refreshLoop() {
 	ticker := time.NewTicker(refreshInterval)
 	defer ticker.Stop()
-	for {
-		fyne.DoAndWait(m.refreshSoon)
+	for count := 0; ; count++ {
+		fyne.DoAndWait(func() {
+			if !m.hidden || count%hiddenRefresh == 0 {
+				m.refreshSoon()
+			}
+		})
 		select {
 		case <-m.stop:
 			return
@@ -188,6 +199,7 @@ func (m *Manager) act(label string, work func() error, done func()) {
 			chooseLAN := errors.As(err, &refused) && refused.Code == "choose_lan"
 			if err != nil && !chooseLAN {
 				m.notice = err.Error()
+				m.surface()
 			}
 			m.render()
 			if chooseLAN {
@@ -206,6 +218,7 @@ func (m *Manager) call(label, method string, params map[string]any) {
 // Rendering ----------------------------------------------------------------
 
 func (m *Manager) render() {
+	m.updateTray()
 	for index, item := range m.nav {
 		item.set(page(index) == m.page)
 	}
@@ -328,37 +341,8 @@ func (m *Manager) openWeb() {
 		}
 		if err != nil {
 			m.notice = "无法打开浏览器。可在终端运行 deskhelm 查看登录链接。"
+			m.surface()
 			m.render()
 		}
 	})
-}
-
-// close leaves the connection service running, and says so the first time.
-func (m *Manager) close() {
-	if m.closing {
-		return
-	}
-	m.closing = true
-	finish := func() {
-		close(m.stop)
-		m.window.SetCloseIntercept(nil)
-		m.window.Hide()
-		// Ending the backend process also ends a displayed pairing code.
-		go func() {
-			m.backend.Close()
-			fyne.Do(m.app.Quit)
-		}()
-	}
-	running := m.state != nil && m.state.Service == "running"
-	if !running || m.app.Preferences().Bool(closeNoticeKey) {
-		finish()
-		return
-	}
-	notice := dialog.NewInformation("窗口即将关闭", "手机仍可连接，会话继续运行。\n再次打开 DeskHelm 可以管理或停止连接服务。", m.window)
-	notice.SetDismissText("知道了")
-	notice.SetOnClosed(func() {
-		m.app.Preferences().SetBool(closeNoticeKey, true)
-		finish()
-	})
-	notice.Show()
 }

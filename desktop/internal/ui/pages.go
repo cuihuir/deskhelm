@@ -394,7 +394,7 @@ func (m *Manager) settings() []fyne.CanvasObject {
 	body := []fyne.CanvasObject{section("启动"), card(container.NewVBox(toggle, muted(detail)))}
 	if m.platform == "" {
 		body = append(body, section("关闭窗口"),
-			card(muted("关闭窗口后连接服务继续运行，手机仍可连接。要断开手机，请在概览中停止连接服务。")))
+			card(muted("关闭窗口后管理器留在托盘，没有托盘时退出。两种情况下手机都仍可连接。要断开手机，请在概览中停止连接服务。")))
 	}
 	return append(body, section("版本"), card(row("桌面管理器", Version, quiet), row("DeskHelm", backend, quiet)))
 }

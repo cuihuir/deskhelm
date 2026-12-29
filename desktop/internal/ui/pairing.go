@@ -31,7 +31,7 @@ func (m *Manager) pair(where, target, name string) {
 	m.act("正在生成配对码", func() error {
 		return m.backend.Call("pair_issue", map[string]any{"target": target, "name": name}, &next.code)
 	}, func() {
-		if m.page != pageConnections {
+		if m.page != pageConnections || m.hidden {
 			// The user left while the code was being made.
 			go func() { _ = m.backend.Call("pair_clear", nil, nil) }()
 			return
