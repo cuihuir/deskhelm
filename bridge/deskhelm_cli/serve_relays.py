@@ -126,6 +126,29 @@ class RelayMenu:
         save_preference(self.path, json.dumps(choices))
         self.choices, self.notice, self.unreadable = choices, "", False
 
+    def connect(self, name: str) -> None:
+        """Enable a gateway, or try an enabled one again."""
+        if name not in self.launchers:
+            raise ValueError("找不到这个网关，请刷新列表。")
+        forward = self.forwards.get(name)
+        if forward is not None:
+            if forward.ready.is_set():
+                return
+            del self.forwards[name]
+            forward.close()
+        if not self.enabled(name):
+            self._save(name, True)
+        self._connect(name)
+
+    def disable(self, name: str) -> None:
+        if name not in self.launchers:
+            raise ValueError("找不到这个网关，请刷新列表。")
+        self._save(name, False)
+        self.errors.pop(name, None)
+        forward = self.forwards.pop(name, None)
+        if forward is not None:
+            forward.close()
+
     def close(self) -> None:
         # Signal every worker first, so slow handshakes end together.
         for forward in self.forwards.values():
@@ -203,14 +226,8 @@ class RelayMenu:
             if self.listener() is not None:
                 return "pair"
             if name not in self.forwards:
-                if not self.enabled(name):
-                    self._save(name, True)
-                self._connect(name)
+                self.connect(name)
         elif command == "2" and (name in self.forwards or self.enabled(name)):
-            self._save(name, False)
-            self.errors.pop(name, None)
-            forward = self.forwards.pop(name, None)
-            if forward is not None:
-                forward.close()
+            self.disable(name)
         self.show()
         return ""

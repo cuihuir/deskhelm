@@ -190,11 +190,15 @@ class LanSurface(WebSurface):
         version = 2 if self._public_endpoint is not None else 1
         return f"deskhelm://pair?v={version}&host={host}&port={port}&pin={self._pin}&code={code}"
 
-    def clear_pairing(self) -> None:
-        self._credentials.clear_pairing()
+    @property
+    def pairing_offer(self) -> int:
+        return self._credentials.offer
 
-    def pairing_status(self) -> str:
-        return self._credentials.pairing_status()
+    def clear_pairing(self, offer: int | None = None) -> None:
+        self._credentials.clear_pairing(offer)
+
+    def pairing_status(self, offer: int | None = None) -> str:
+        return self._credentials.pairing_status(offer)
 
     def list_devices(self) -> list[str]:
         return self._credentials.list_devices()
