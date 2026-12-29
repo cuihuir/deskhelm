@@ -902,7 +902,8 @@ preserve drafts and never uninstall to change signers. Run
 `sh android/tests/check-pairing.sh` and verify in-place upgrades on a
 disposable emulator after updater changes.
 
-For each new Android version, update `android/app/src/main/assets/update-notes.txt`.
+For each new Android version, update `android/app/src/main/assets/update-notes.txt`
+and its English counterpart `update-notes.en.txt` (at most 100 characters a line).
 Use the exact APK version name on line one, followed by 2–4 short, distinct
 Chinese changes, one per line (at most 48 UTF-16 units each). Use those same
 bullets in the GitHub release. Read incoming notes only after APK verification.

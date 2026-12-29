@@ -48,7 +48,7 @@ DeskHelm 接入你已经在用的 Codex、Claude Code 和 Grok 会话。它不�
   </picture>
 </p>
 
-<p align="center">均为真实界面，对话内容是演示。</p>
+<p align="center">均为真实界面，对话内容是演示。各端界面支持简体中文和英文。</p>
 
 ## 开始使用
 

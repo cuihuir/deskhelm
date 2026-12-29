@@ -48,7 +48,7 @@ DeskHelm connects to the Codex, Claude Code and Grok sessions you already run. I
   </picture>
 </p>
 
-<p align="center">Real interfaces with scripted conversations. The app, Web page and desktop manager are in Chinese.</p>
+<p align="center">Real interfaces with scripted conversations. Every interface is available in English and Simplified Chinese.</p>
 
 ## Get started
 
@@ -74,7 +74,7 @@ Open a new terminal in your project, run `deskhelm`, enter `0` to hide the menu,
 ### Connect
 
 1. Install [DeskHelm.apk](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk) on the phone.
-2. Show the pairing code. On Windows open **连接 → 配对手机**. On Linux run `deskhelm` and enter `2`.
+2. Show the pairing code. On Windows open **Connections → Pair a phone**. On Linux run `deskhelm` and enter `2`.
 3. Scan it with the app while both devices are on the same network.
 
 For a browser on the same computer, open the Web link that DeskHelm shows. To connect from another network, [set up your own gateway](docs/guide.md#connect-from-anywhere).

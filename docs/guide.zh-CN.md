@@ -50,6 +50,10 @@ DeskHelm/deskhelm-desktop --install
 
 运行 `deskhelm init`，输入 `1` 启用、`2` 关闭，或直接回车保持原设置，默认不开启。自启只启动本机服务和会话发现，不会开放 Web、局域网或外网连接，需要时再运行 `deskhelm`。没有 systemd 时可手动运行 `deskhelm --background`。
 
+## 界面语言
+
+各端默认跟随系统：中文系统显示中文，其他显示英文。可在 Android App 或桌面管理器的设置中选择，Web 在侧栏底部选择，每台设备各自保存。终端使用电脑的系统语言，可用 `DESKHELM_LANGUAGE=zh` 或 `en` 指定。Agent 的回复、命令和项目名不翻译。
+
 ## 接入自己的会话
 
 Windows 上接入 Codex 后，在桌面应用里打开的会话会自动出现在手机上。下面是 Linux 终端的用法。

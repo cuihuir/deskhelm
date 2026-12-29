@@ -7,7 +7,7 @@ integer `versionCode` and set the user-facing `versionName` in
 `android/app/build.gradle`. Keep the same Android signing identity across
 public releases so that users can upgrade in place.
 
-Update `android/app/src/main/assets/update-notes.txt` with each Android build
+Update `android/app/src/main/assets/update-notes.txt` and `update-notes.en.txt` with each Android build
 that changes the version. Put the exact `versionName` on line one, without
 the `v`, then 2–4 distinct Chinese sentences describing user-visible changes.
 Use plain UTF-8, one item per line, at most 48 UTF-16 units per item, without

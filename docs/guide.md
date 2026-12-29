@@ -13,9 +13,9 @@ Set up the computer first. Then install the signed [DeskHelm.apk](https://github
 Needs 64-bit Windows 10 or later and the Codex desktop app. So far it has been tested on Windows 11 only.
 
 1. Run [DeskHelm-Setup.exe](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-Setup.exe). It needs no administrator. It is not code signed, so Windows may warn about an unknown publisher. Check the SHA-256 on the release page first.
-2. Open DeskHelm and follow the button on the overview page: start the connection service, allow local connections, link Codex (**接入 Codex**). Allowing local connections asks for administrator consent once.
+2. Open DeskHelm and follow the button on the overview page: start the connection service, allow local connections, **Link Codex**. Allowing local connections asks for administrator consent once.
 3. Quit Codex completely, open it again and open a conversation.
-4. On the **连接** (connections) page choose **配对手机** (pair a phone) and scan the code with the app.
+4. On the **Connections** page choose **Pair a phone** and scan the code with the app.
 
 Linking only sets your user's `CODEX_CLI_PATH`. It does not modify Codex, and the settings page turns it off. A Codex update may break the link. If it does, turn it off and Codex starts as it did before.
 
@@ -38,9 +38,9 @@ DeskHelm/deskhelm-desktop --install
 
 ### Updates
 
-- **Windows:** the manager checks every 12 hours. Choose **更新** (update) and it installs and reopens without interrupting Codex. Version 0.13.0 needs one manual install.
+- **Windows:** the manager checks every 12 hours. Choose **Update** and it installs and reopens without interrupting Codex. Version 0.13.0 needs one manual install.
 - **Linux:** run the installer again, finish active work and restart the computer. Then run `deskhelm` and refresh your browser. The desktop manager is a separate download.
-- **Android:** the app checks every 12 hours and offers a verified update. Check by hand or turn this off under **设置 → 关于 DeskHelm**. [Update details](../android/README.md#automatic-updates)
+- **Android:** the app checks every 12 hours and offers a verified update. Check by hand or turn this off under **Settings → About DeskHelm**. [Update details](../android/README.md#automatic-updates)
 
 ### Try the Web demo
 
@@ -53,6 +53,14 @@ tool request you can approve and a result you can read. The demo needs no agent 
 Run `deskhelm init` and enter `1` to enable or `2` to disable it. It is off by default. It starts
 only the local services and session discovery. Run `deskhelm` when you want Web, local network or
 gateway connections. Without systemd, run `deskhelm --background` by hand.
+
+## Language
+
+Every interface follows your system: Chinese on a Chinese system, English elsewhere.
+Choose another language in the settings of the Android app or desktop manager, or at the
+bottom of the Web sidebar. Each device keeps its own choice. The terminal uses
+the computer's language. Set `DESKHELM_LANGUAGE=en` or `zh` to override it.
+Agent replies, commands and project names are never translated.
 
 ## Connect your sessions
 
@@ -97,7 +105,7 @@ to continue the saved conversation. [Claude terminal integration](decisions/0057
 
 ## Connect your phone or browser
 
-**In the desktop manager, open 连接 and choose 配对手机.** In a Linux terminal, one command starts DeskHelm, finds the menu again and shows a new QR code.
+**In the desktop manager, open Connections and choose Pair a phone.** In a Linux terminal, one command starts DeskHelm, finds the menu again and shows a new QR code.
 
 ```sh
 deskhelm
@@ -105,14 +113,14 @@ deskhelm
 
 Use a separate terminal if your agent is running. Each invocation checks the
 Bridge and session discovery, starting either if missing. Look for
-**连接管理** (connection menu). If asked, choose the computer's address on the
+**Connections** (the connection menu). If asked, choose the computer's address on the
 phone's network by number. DeskHelm remembers it. Running the command again
 moves the menu to this terminal and keeps the same services and ports. No tmux setup is needed.
 
 | What you want to do | Enter a number, then press Enter |
 | --- | --- |
 | Open Web on this computer | `1` returns to the overview. Open the full sign-in link in the computer's browser. |
-| Pair Android on the same Wi-Fi | `2` shows the LAN QR code. Tap **扫描配对二维码** in the Android app. |
+| Pair Android on the same Wi-Fi | `2` shows the LAN QR code. Tap **Scan pairing QR code** in the Android app. |
 | Pair Android away from home | `3` shows the public QR code. [Prepare a gateway](#connect-from-anywhere) first. |
 | Disconnect every phone for now | `8` pauses or resumes remote access and keeps pairings. |
 | Start sessions from Android or Web | `7` lets you choose working directories on this computer. |
@@ -122,9 +130,9 @@ moves the menu to this terminal and keeps the same services and ports. No tmux s
 `deskhelm stop` stops session discovery only. Opening the menu again restarts it.
 
 **Web, LAN and a configured relay can run together.** Switching pages invalidates
-the previous unused QR code. Codes last two minutes. When you see **已过期** or
-**已失效**, press Enter or enter `6` for a fresh code. If scanning is difficult,
-enter `4` for the pairing link and tap **粘贴配对码** in the app. Enter `5` to manage
+the previous unused QR code. Codes last two minutes. When you see **Expired** or
+**No longer valid**, press Enter or enter `6` for a fresh code. If scanning is difficult,
+enter `4` for the pairing link and tap **Paste pairing code** in the app. Enter `5` to manage
 paired devices. Keep sign-in links, QR codes and pairing links private.
 
 Pair each computer separately. A paired phone can reconnect at the same address and port.
@@ -137,7 +145,7 @@ Pair each computer separately. A paired phone can reconnect at the same address 
 When the phone and the computer are on different networks, both connect to a public Linux server of your own, which forwards the traffic. Conversations are encrypted between the phone and the computer. The server sees only timing and volume. DeskHelm does not offer a public server yet.
 
 1. **Deploy the gateway.** On a Linux computer run `deskhelm relay setup USER@SERVER_IP` and open the ports it names in the server's firewall. [Deployment guide](../deploy/relay/README.md)
-2. **Connect the computer.** On that Linux computer run `deskhelm` and enter `3` to enable the gateway. For a Windows computer, create an invitation there and paste it under **公网网关** (gateway) in the Windows manager:
+2. **Connect the computer.** On that Linux computer run `deskhelm` and enter `3` to enable the gateway. For a Windows computer, create an invitation there and paste it under **Gateways** in the Windows manager:
 
    ```sh
    deskhelm relay invite USER@SERVER_IP --port 28769
@@ -149,7 +157,7 @@ Give each computer its own port and open it in the firewall. An invitation holds
 
 ### Phone notifications
 
-Turn on **会话通知** under **设置 → 通知** in the app to hear about approvals, questions and finished turns. Approve or reject on the notification. The lock screen shows the state only. It is off by default. Some phones restrict background apps, and the settings page shows how to allow it. [Details](decisions/0076-session-notifications.md)
+Turn on **Session notifications** under **Settings → Notifications** in the app to hear about approvals, questions and finished turns. Approve or reject on the notification. The lock screen shows the state only. It is off by default. Some phones restrict background apps, and the settings page shows how to allow it. [Details](decisions/0076-session-notifications.md)
 
 ### Start a session from Android or Web
 
@@ -157,7 +165,7 @@ This works with Linux computers only for now.
 
 1. Install Kitty and your agent on the Linux desktop. Run `deskhelm` and enter `7`. No directories are shared by default.
 2. For `~/project`, enter `1` to select it and `1` again to confirm. For another location, enter `2`, browse by number and confirm the selected directory. The first root appears as **work**.
-3. Choose **新建会话** in the Android header or Web sidebar. Browse from **work** to your project. On Android, tap **使用当前目录**. Select an agent and press **创建会话**. Send your first prompt once the session opens.
+3. Choose **New session** in the Android header or Web sidebar. Browse from **work** to your project. On Android, tap **Use this directory**. Select an agent and press **Create session**. Send your first prompt once the session opens.
 
 **Confirmed grants take effect immediately and persist on this computer.**
 Authenticated users on every enabled connection, including a public relay,
@@ -181,7 +189,7 @@ Use the access selector beside the composer on Web or Android. Choose read-only 
 
 Once you grant a working directory, the access selector is available automatically. No additional startup flag is needed. Each new Codex session defaults to a read-only sandbox with on-request approvals.
 
-Choose **新建会话 → Codex → 访问权限 → 完全访问** and confirm when creating the session. This starts Codex with `--yolo`. **Every authenticated operator on the enabled listeners can use this option**, including over a relay. Codex can run commands, use the network and modify files outside the selected directory without approval, with your OS account's privileges. It is not remembered for the next launch and does not change existing sessions. [Access rules](decisions/0069-codex-launch-access.md)
+Choose **New session → Codex → Access → Full access** and confirm when creating the session. This starts Codex with `--yolo`. **Every authenticated operator on the enabled listeners can use this option**, including over a relay. Codex can run commands, use the network and modify files outside the selected directory without approval, with your OS account's privileges. It is not remembered for the next launch and does not change existing sessions. [Access rules](decisions/0069-codex-launch-access.md)
 
 ### Find a missing QR code or resolve a busy port on Linux
 
@@ -221,26 +229,26 @@ one exact directory. For separate grants per connection, use standalone
 **Images.** Android and Web show session images and project images that a reply names. Tap to zoom. They are limited to 8 MiB each and expire with the recent window. External images load only after a tap. [Image handling](decisions/0065-session-images.md)
 
 When Claude calls `AskUserQuestion`, open the session and answer each item
-on the **Agent 在提问** card. Check multiple options where marked **可多选**
-or type your own answer under **其他回答**. Tap **提交回答** once to continue
+on the **The agent has a question** card. Check multiple options where marked **choose any**
+or type your own answer under **Other answer**. Tap **Submit answer** once to continue
 the turn. Answering in the terminal also closes the form. [Claude questions](decisions/0063-claude-operator-questions.md)
 
 A message sent while an agent is working waits until the turn ends. With Codex
-and Claude Code, choose **立即发送** (send now) to add it to the running turn
+and Claude Code, choose **Send now** to add it to the running turn
 instead; Claude Code reads it after its next tool step. You can withdraw a
 waiting message, and it returns to the composer. Messages sent while a session is
 starting wait too. If an agent asks a question but doesn't wait for the answer,
 your message goes straight through once no turn is running. [How queued messages work](decisions/0059-queued-prompts-and-send-now.md)
 
-**What does 正在重连 (reconnecting) mean?** Leave the original terminal open.
+**What does Reconnecting mean?** Leave the original terminal open.
 DeskHelm pauses controls while it checks the connection. The running Bridge
 keeps recent messages in memory for up to two minutes after disconnect.
 Controls return when the same session reconnects. A Bridge restart clears
 this window. Check the terminal before resending anything with an unknown
 outcome.
 
-**Why does a session say 仅发现 (discovered only)?** This applies to Linux. Run `deskhelm` first,
+**Why does a session say Discovered only?** This applies to Linux. Run `deskhelm` first,
 then start `codex` or `claude` in a [terminal with shell integration](#start-codex-in-any-terminal-on-linux).
 An independently started session stays in its original terminal. To continue
-an eligible Claude conversation, expand **如何继续原对话？** on its row.
+an eligible Claude conversation, expand **How do I continue this conversation?** on its row.
 [Claude handoff](decisions/0056-claude-native-session-handoff.md)
