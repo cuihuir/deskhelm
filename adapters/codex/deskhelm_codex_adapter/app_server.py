@@ -532,17 +532,7 @@ class CodexAppServerAdapter:
                 return False
             status = thread.get("status")
             cwd = str(self.native_cwd)
-            if (
-                thread.get("cwd") != cwd
-                or result.get("cwd", cwd) != cwd
-                or thread.get("ephemeral") is not False
-                or thread.get("threadSource") not in (None, "user")
-                or thread.get("parentThreadId") is not None
-                or thread.get("attachedToThreadId") is not None
-                or thread.get("canAcceptDirectInput") is not True
-                or not isinstance(status, dict)
-                or status.get("type") not in ("idle", "active", "systemError")
-            ):
+            if thread.get("cwd") != cwd or result.get("cwd", cwd) != cwd or not user_thread(thread):
                 return False
             thread_id = _bounded_string(thread.get("id"), "thread.id")
             self._active_turn_id = self._active_correlation_id = _active_turn_from_resume(result, thread)
@@ -2547,6 +2537,20 @@ def _approval_result(
         else {}
     )
     return {"permissions": permissions, "scope": "turn"}
+
+
+def user_thread(thread: dict[str, Any]) -> bool:
+    """A loaded thread the user writes to directly: not ephemeral, a subagent or attached."""
+    status = thread.get("status")
+    return (
+        thread.get("ephemeral") is False
+        and thread.get("threadSource") in (None, "user")
+        and thread.get("parentThreadId") is None
+        and thread.get("attachedToThreadId") is None
+        and thread.get("canAcceptDirectInput") is True
+        and isinstance(status, dict)
+        and status.get("type") in ("idle", "active", "systemError")
+    )
 
 
 def _active_turn_from_resume(

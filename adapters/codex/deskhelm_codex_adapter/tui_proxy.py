@@ -320,14 +320,7 @@ class CodexTuiProxy:
             pending = self._pending_by_token.get(token)
             if pending is None or pending.expires_at <= int(time.time() * 1000):
                 raise ControlUndelivered("Codex TUI approval is no longer pending")
-            if pending.method == _USER_INPUT_METHOD:
-                if not isinstance(response, dict) or response.keys() != set(pending.question_ids):
-                    raise ControlUndelivered("Codex answer does not match the pending questions")
-                result = {"answers": {key: {"answers": list(items)} for key, items in response.items()}}
-            else:
-                if not isinstance(response, str):
-                    raise ControlUndelivered("Codex request is not a question")
-                result = _approval_result(pending, response)
+            result = _response_result(pending, response)
             native_channel = self._native_channel
             if native_channel is not None and not native_channel.accepts(pending.native_epoch):
                 raise ControlUndelivered("Codex TUI approval belongs to an earlier selection")
@@ -785,29 +778,14 @@ class CodexTuiProxy:
             rpc_id = _rpc_id(message.get("id"))
         except ValueError:
             return
-        rpc_key = _rpc_key(rpc_id)
         now_ms = int(time.time() * 1000)
-        question_ids: tuple[str, ...] = ()
-        timeout = self.approval_timeout_ms
-        if is_input:
-            questions = params.get("questions")
-            if not isinstance(questions, list) or not 1 <= len(questions) <= 3:
-                return
-            if any(not isinstance(q, dict) or q.get("isSecret", False) is not False
-                   or not isinstance(q.get("id"), str) or not q["id"].strip() for q in questions):
-                return
-            question_ids = tuple(q["id"] for q in questions)
-            if len(set(question_ids)) != len(question_ids):
-                return
-            auto = params.get("autoResolutionMs")
-            if type(auto) is int:
-                timeout = min(timeout, max(1, auto))
-        requested_permissions = None
-        if method == _PERMISSIONS_APPROVAL_METHOD:
-            permissions = params.get("permissions")
-            if not isinstance(permissions, dict):
-                return
-            requested_permissions = deepcopy(permissions)
+        pending = _pending_request(
+            rpc_id, method, params, self.approval_timeout_ms, now_ms,
+            native_epoch=native_channel.epoch if native_channel is not None else None,
+        )
+        if pending is None:
+            return
+        rpc_key = pending.rpc_key
         request: ProxiedApprovalRequest | None = None
         callback = None
         with self._lock:
@@ -821,16 +799,7 @@ class CodexTuiProxy:
             if len(self._pending_by_token) >= self.max_pending_approvals:
                 return
             token = self._new_token_locked(rpc_key)
-            pending = _PendingApproval(
-                token=token,
-                rpc_id=rpc_id,
-                rpc_key=rpc_key,
-                expires_at=now_ms + timeout,
-                question_ids=question_ids,
-                method=method,
-                requested_permissions=requested_permissions,
-                native_epoch=native_channel.epoch if native_channel is not None else None,
-            )
+            pending = replace(pending, token=token)
             self._pending_by_token[token] = pending
             self._pending_by_rpc[rpc_key] = token
             request = ProxiedApprovalRequest(token, rpc_id, method, params, pending.expires_at)
@@ -1174,6 +1143,53 @@ class CodexTuiProxy:
             ).encode("utf-8")
         ).hexdigest()
         return f"codex-tui:{digest}"
+
+
+def _pending_request(
+    rpc_id: str | int, method: str, params: dict[str, Any], timeout_ms: int, now_ms: int,
+    *, native_epoch: int | None = None,
+) -> _PendingApproval | None:
+    """Check one approval or question that a surface may answer. It has no token yet."""
+    question_ids: tuple[str, ...] = ()
+    if method == _USER_INPUT_METHOD:
+        questions = params.get("questions")
+        if not isinstance(questions, list) or not 1 <= len(questions) <= 3:
+            return None
+        if any(not isinstance(q, dict) or q.get("isSecret", False) is not False
+               or not isinstance(q.get("id"), str) or not q["id"].strip() for q in questions):
+            return None
+        question_ids = tuple(q["id"] for q in questions)
+        if len(set(question_ids)) != len(question_ids):
+            return None
+        auto = params.get("autoResolutionMs")
+        if type(auto) is int:
+            timeout_ms = min(timeout_ms, max(1, auto))
+    requested_permissions = None
+    if method == _PERMISSIONS_APPROVAL_METHOD:
+        permissions = params.get("permissions")
+        if not isinstance(permissions, dict):
+            return None
+        requested_permissions = deepcopy(permissions)
+    return _PendingApproval(
+        token="",
+        rpc_id=rpc_id,
+        rpc_key=_rpc_key(rpc_id),
+        expires_at=now_ms + timeout_ms,
+        question_ids=question_ids,
+        method=method,
+        requested_permissions=requested_permissions,
+        native_epoch=native_epoch,
+    )
+
+
+def _response_result(pending: _PendingApproval, response: str | dict[str, tuple[str, ...]]) -> dict[str, Any]:
+    if pending.method == _USER_INPUT_METHOD:
+        if not isinstance(response, dict) or response.keys() != set(pending.question_ids):
+            raise ControlUndelivered("Codex answer does not match the pending questions")
+        return {"answers": {key: {"answers": list(items)} for key, items in response.items()}}
+    if not isinstance(response, str):
+        raise ControlUndelivered("Codex request is not a question")
+    return _approval_result(pending, response)
 
 
 def _approval_result(
