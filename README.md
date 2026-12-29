@@ -4,6 +4,13 @@
 Start at your computer. Continue the same session on Android or the Web.</p>
 
 <p align="center">
+  <a href="#install-on-linux"><img src="docs/images/platform-linux.svg" height="38" alt="Linux"></a>&nbsp;
+  <a href="#install-on-windows"><img src="docs/images/platform-windows.svg" height="38" alt="Windows preview"></a>&nbsp;
+  <a href="https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk"><img src="docs/images/platform-android.svg" height="38" alt="Android"></a>&nbsp;
+  <a href="#connect-your-phone-or-browser"><img src="docs/images/platform-web.svg" height="38" alt="Web"></a>&nbsp;
+</p>
+
+<p align="center">
   <a href="https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-Setup.exe"><strong>Download for Windows</strong></a> &nbsp;·&nbsp;
   <a href="#install-on-linux"><strong>Install on Linux</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk"><strong>Download Android</strong></a> &nbsp;·&nbsp;
@@ -50,7 +57,9 @@ These are the real app and page with a scripted conversation.
 
 ## What works where
 
-| | Linux | Windows (preview) |
+The **computer** runs the agent. The **phone and browser** follow and control it.
+
+| | <img src="docs/images/platform-linux.svg" height="30" alt="Linux"> | <img src="docs/images/platform-windows.svg" height="30" alt="Windows"><br>preview |
 | --- | --- | --- |
 | Agents | Codex, Claude Code and Grok in the terminal | The Codex desktop app (ChatGPT) |
 | Computer and phone share one live session | ✓ | ✓ |
@@ -59,7 +68,12 @@ These are the real app and page with a scripted conversation.
 | Start sessions from Android or Web | ✓ | Not yet |
 | Managed with | A terminal menu or the desktop manager | The desktop manager |
 
-The phone uses the Android app and the computer's browser uses the local Web page. The Web page, the app and the desktop manager are in Chinese. [Agent support](#agent-support) · [How it works](#how-a-session-travels)
+| Control it from | Needs |
+| --- | --- |
+| <img src="docs/images/platform-android.svg" height="30" alt="Android"> | Android 8.0 or later, Android 10 for connections from anywhere. Has notifications, images and attachments. |
+| <img src="docs/images/platform-web.svg" height="30" alt="Web"> | A browser on the computer that runs DeskHelm. Nothing to install. |
+
+The Web page, the app and the desktop manager are in Chinese. [Agent support](#agent-support) · [How it works](#how-a-session-travels)
 
 **Planned, not shipped:** Claude Desktop Code and DeepSeek Harness sessions, and an invitation-only relay. [Product direction](docs/product/README.md)
 

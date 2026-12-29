@@ -4,6 +4,13 @@
 在电脑上开始工作，离开工位后用手机或浏览器继续同一条会话。</p>
 
 <p align="center">
+  <a href="#linux"><img src="docs/images/platform-linux.svg" height="38" alt="Linux"></a>&nbsp;
+  <a href="#windows"><img src="docs/images/platform-windows.svg" height="38" alt="Windows 预览版"></a>&nbsp;
+  <a href="https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk"><img src="docs/images/platform-android.svg" height="38" alt="Android"></a>&nbsp;
+  <a href="#连接手机或浏览器"><img src="docs/images/platform-web.svg" height="38" alt="Web"></a>&nbsp;
+</p>
+
+<p align="center">
   <a href="https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-Setup.exe"><strong>下载 Windows 版</strong></a> &nbsp;·&nbsp;
   <a href="#linux"><strong>安装 Linux 版</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk"><strong>下载 Android 版</strong></a> &nbsp;·&nbsp;
@@ -50,7 +57,9 @@ DeskHelm 是面向不同厂商编程 Agent 的跨平台会话控制中心。它�
 
 ## 各平台能做什么
 
-| | Linux | Windows（预览版） |
+**电脑端**运行 Agent，**手机和浏览器**用来查看和操作。
+
+| | <img src="docs/images/platform-linux.svg" height="30" alt="Linux"> | <img src="docs/images/platform-windows.svg" height="30" alt="Windows"><br>预览版 |
 | --- | --- | --- |
 | 接入的 Agent | 终端里的 Codex、Claude Code、Grok | Codex 桌面应用（ChatGPT） |
 | 电脑和手机同时操作同一会话 | ✓ | ✓ |
@@ -59,7 +68,12 @@ DeskHelm 是面向不同厂商编程 Agent 的跨平台会话控制中心。它�
 | 从手机或 Web 新建会话 | ✓ | 暂不支持 |
 | 管理方式 | 终端菜单，或桌面管理器 | 桌面管理器 |
 
-手机使用 Android App，电脑浏览器使用本机 Web。[Agent 支持范围](#agent-支持) · [会话如何同步](#会话如何同步)
+| 从哪里操作 | 要求 |
+| --- | --- |
+| <img src="docs/images/platform-android.svg" height="30" alt="Android"> | Android 8.0 及以上，外网连接需 Android 10 及以上。支持通知、图片和附件。 |
+| <img src="docs/images/platform-web.svg" height="30" alt="Web"> | 在运行 DeskHelm 的电脑上用浏览器打开，无需安装。 |
+
+[Agent 支持范围](#agent-支持) · [会话如何同步](#会话如何同步)
 
 **规划中，尚未发布**：Claude Desktop 本地 Code 会话和 DeepSeek Harness 桌面端的接入、邀请制官方中继。[产品方向](docs/product/README.md)
 

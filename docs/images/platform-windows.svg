@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="136" height="38" viewBox="0 0 136 38" role="img" aria-label="Windows">
+  <rect width="136" height="38" rx="10" fill="#0067c0"/>
+  <path transform="translate(14 9) scale(.8333)" fill="#fff" d="M2 2h9.5v9.5H2zM12.5 2H22v9.5h-9.5zM2 12.5h9.5V22H2zM12.5 12.5H22V22h-9.5z"/>
+  <text x="43" y="24.5" fill="#fff" font-family="-apple-system, 'Segoe UI', Roboto, 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="600">Windows</text>
+</svg>
