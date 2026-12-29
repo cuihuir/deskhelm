@@ -247,4 +247,5 @@ keeps bounded image snapshots outside the Bridge and authorizes each preview aga
 Windows 粘贴一段邀请即可连接自建网关，隧道由自带的 Go 程序保持。
 
 [0081 · 桌面管理器更新](0081-desktop-updates.md)
+[0082 · 界面语言](0082-interface-languages.md)
 定期检查 GitHub 发布，Windows 经确认后校验并安装，Linux 打开发布页。
