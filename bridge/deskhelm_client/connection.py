@@ -23,6 +23,7 @@ from typing import Any
 import uuid
 
 from deskhelm_protocol import PROTOCOL_VERSION, FrameDecoder, SessionKey, Tier, WireError, encode_frame
+from deskhelm_protocol.local import connect_local
 
 COMMAND_TTL_MS = 30_000
 MAX_PENDING_CALLS = 64
@@ -235,12 +236,11 @@ class BridgeClient:
         while not self._stop.is_set():
             stable = False
             try:
-                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                # Stored first, so a failed connect is closed with the rest.
+                sock = connect_local(self.socket_path, self.io_timeout)
                 with self._lock:
                     self._sock = sock
-                sock.settimeout(self.io_timeout)
-                sock.connect(str(self.socket_path))
+                if self._stop.is_set():
+                    return
                 decoder = FrameDecoder()
                 self._open(sock, decoder)
                 stable = True

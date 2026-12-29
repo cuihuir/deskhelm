@@ -193,6 +193,9 @@ Hardware transport decisions remain open.
   without locks or I/O. It owns session facts, focus, routing, idempotency
   receipts, and approval tickets, stays standard-library only, and imports no
   adapter, voice, or rendering code.
+- Open and serve the Bridge endpoint only through `deskhelm_protocol.local`.
+  It is a Unix socket on Linux and an authenticated loopback port on Windows
+  (ADR 0079). Test with `tests.test_local_endpoint`.
 - One Unix socket carries two roles fixed by `hello`: hosts and clients. A
   client has a tier: operator, voice, device, or observer. Privacy is filtered
   per tier on output. Fact `meta` is content-free and may reach every tier;

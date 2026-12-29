@@ -8,7 +8,6 @@ another session needs.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import fcntl
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -21,6 +20,7 @@ from typing import Any
 import uuid
 
 from deskhelm_protocol import FrameDecoder, WireError, encode_frame
+from deskhelm_protocol.local import LocalListener, lock_file
 from deskhelm_protocol.model import MessageType
 
 from .core import Close, Core, CoreLimits, Send
@@ -73,7 +73,7 @@ class BridgeServer:
         self._peers: dict[str, _Peer] = {}
         self._peers_lock = Lock()
         self._stop = Event()
-        self._listener: socket.socket | None = None
+        self._listener: LocalListener | None = None
         self._lock_fd: int | None = None
         self._threads: list[Thread] = []
 
@@ -85,15 +85,8 @@ class BridgeServer:
         self.socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._lock_fd = _acquire_lock(self.socket_path.with_name(self.socket_path.name + ".lock"))
         # Holding the lock proves any existing socket file is stale.
-        self.socket_path.unlink(missing_ok=True)
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        previous = os.umask(0o077)
-        try:
-            listener.bind(str(self.socket_path))
-        finally:
-            os.umask(previous)
-        listener.listen(self.max_connections)
-        listener.settimeout(_POLL_SECONDS)
+        listener = LocalListener(self.socket_path, self.max_connections)
+        listener.socket.settimeout(_POLL_SECONDS)
         self._listener = listener
         for target, name in ((self._accept_loop, "accept"), (self._core_loop, "core")):
             thread = Thread(target=target, name=f"deskhelm-v2-{name}", daemon=True)
@@ -128,7 +121,7 @@ class BridgeServer:
         assert listener is not None
         while not self._stop.is_set():
             try:
-                sock, _ = listener.accept()
+                sock, _ = listener.socket.accept()
             except TimeoutError:
                 continue
             except OSError:
@@ -150,6 +143,9 @@ class BridgeServer:
         deadline = time.monotonic() + self.handshake_seconds
         greeted = False
         try:
+            assert self._listener is not None
+            if not self._listener.admit(peer.sock, self.handshake_seconds):
+                return
             while not self._stop.is_set() and not peer.closing.is_set():
                 timeout = _POLL_SECONDS if greeted else max(0.0, deadline - time.monotonic())
                 readable, _, _ = select.select([peer.sock], [], [], min(timeout, _POLL_SECONDS))
@@ -268,13 +264,10 @@ class BridgeServer:
 
 
 def _acquire_lock(path: Path) -> int:
-    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock_file(path)
     except BlockingIOError as error:
-        os.close(descriptor)
         raise RuntimeError("another Bridge already serves this socket") from error
-    return descriptor
 
 
 def _shutdown(sock: socket.socket) -> None:

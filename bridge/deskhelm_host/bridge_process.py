@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 from threading import Thread
@@ -13,28 +12,23 @@ import time
 import deskhelm_core
 import deskhelm_protocol
 from deskhelm_protocol import PROTOCOL_VERSION, FrameDecoder, WireError, encode_frame
+from deskhelm_protocol.local import connect_local
 from deskhelm_protocol.paths import runtime_directory
 
 
 def bridge_running(socket_path: Path) -> bool:
-    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        probe.connect(str(socket_path))
+        connect_local(socket_path, 2.0).close()
     except OSError:
         return False
-    finally:
-        probe.close()
     return True
 
 
 def bridge_protocol(socket_path: Path, *, timeout: float = 2.0, require_presence: bool = False) -> str:
     """``v2``, ``none`` when nothing listens, or ``other`` (such as a v1 Bridge)."""
-    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    probe.settimeout(timeout)
     try:
-        probe.connect(str(socket_path))
+        probe = connect_local(socket_path, timeout)
     except OSError:
-        probe.close()
         return "none"
     hello = {
         "type": "hello",
@@ -91,6 +85,8 @@ def ensure_bridge(socket_path: Path, *, timeout: float = 5.0) -> int | None:
             stderr=descriptor,
             env=env,
             start_new_session=True,
+            # Windows: no console window, and no Ctrl-C meant for the caller.
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
     finally:
         os.close(descriptor)

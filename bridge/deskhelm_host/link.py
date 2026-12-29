@@ -24,6 +24,7 @@ from deskhelm_protocol import (
     WireError,
     encode_frame,
 )
+from deskhelm_protocol.local import connect_local
 
 from .driver import DriverSession, SessionState
 
@@ -180,9 +181,7 @@ class BridgeLink:
                 if session is None:
                     self._changed.wait(_POLL_SECONDS)
                     continue
-                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                sock.settimeout(self.io_timeout)
-                sock.connect(str(self.socket_path))
+                sock = connect_local(self.socket_path, self.io_timeout)
                 decoder = FrameDecoder()
                 frames: deque[dict[str, Any]] = deque()
                 self._open(sock, decoder, session, frames)

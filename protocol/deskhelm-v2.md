@@ -13,7 +13,8 @@ without `XDG_RUNTIME_DIR`. Hosts start it on demand, and
 ## Framing
 
 - One local Unix stream socket, mode owner-only. A lock file next to it keeps
-  one Bridge per socket.
+  one Bridge per socket. On Windows the path names a file with a loopback port
+  and a key; both ends prove that they hold the key before `hello` (ADR 0079).
 - Each frame is one UTF-8 JSON object followed by `\n`, at most 1 MiB, with a
   string `type`.
 - The first frame must be `hello`, within 5 seconds. A malformed frame gets

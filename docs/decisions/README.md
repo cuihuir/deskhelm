@@ -239,3 +239,6 @@ keeps bounded image snapshots outside the Bridge and authorizes each preview aga
 
 [0078 · 暂停远程访问](0078-pause-remote-access.md)
 一次断开局域网和全部网关，保留配对、网关选择和本机 Web，重启后仍保持暂停。
+
+[0079 · Windows 后台与 Codex Desktop](0079-windows-codex-desktop.md)
+沿用 Python 后台，用 Go 代理与桌面应用共用同一会话，本机连接改为带双向验证的回环端口。
