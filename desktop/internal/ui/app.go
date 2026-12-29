@@ -16,11 +16,12 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/cuihuir/deskhelm/desktop/internal/control"
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 	"github.com/cuihuir/deskhelm/desktop/internal/update"
 )
 
 // Version of the desktop manager itself.
-const Version = "0.2.1"
+const Version = "0.3.0"
 
 const (
 	refreshInterval = 2 * time.Second
@@ -45,7 +46,7 @@ type Manager struct {
 	app      fyne.App
 	window   fyne.Window
 	backend  control.Backend
-	platform string
+	platform lang.Text // why nothing works here, or empty
 	desktop  Desktop
 
 	// Everything below belongs to the UI goroutine.
@@ -57,7 +58,7 @@ type Manager struct {
 	// startupScope is "manager" where login startup opens this program.
 	startupScope string
 	pairing      *pairing
-	busy         string
+	busy         lang.Text
 	notice       string
 	loading      bool
 	closing      bool
@@ -71,14 +72,15 @@ type Manager struct {
 	release       *update.Release
 	checking      bool
 	updateChecked time.Time
-	updateError   string
+	updateError   error
 
 	nav     []*navItem
 	content *fyne.Container
 	stop    chan struct{}
 }
 
-func New(app fyne.App, backend control.Backend, platform string, desktop Desktop) *Manager {
+func New(app fyne.App, backend control.Backend, platform lang.Text, desktop Desktop) *Manager {
+	useLanguage(app.Preferences().String(languageKey))
 	m := &Manager{app: app, backend: backend, platform: platform, desktop: desktop, stop: make(chan struct{})}
 	app.Settings().SetTheme(palette{theme.DefaultTheme(), app.Preferences().String(appearanceKey)})
 	app.SetIcon(appIcon)
@@ -113,14 +115,14 @@ func (m *Manager) Run(background bool) {
 
 func (m *Manager) frame() fyne.CanvasObject {
 	entries := []struct {
-		label string
+		label lang.Text
 		icon  fyne.Resource
 	}{
-		{"概览", theme.HomeIcon()},
-		{"连接", phoneIcon},
-		{"会话", theme.ListIcon()},
-		{"目录", theme.FolderIcon()},
-		{"设置", theme.SettingsIcon()},
+		{lang.New("概览"), theme.HomeIcon()},
+		{lang.New("连接"), phoneIcon},
+		{lang.New("会话"), theme.ListIcon()},
+		{lang.New("目录"), theme.FolderIcon()},
+		{lang.New("设置"), theme.SettingsIcon()},
 	}
 	for index, entry := range entries {
 		m.nav = append(m.nav, newNavItem(entry.label, entry.icon, func() { m.open(page(index)) }))
@@ -159,21 +161,21 @@ func (m *Manager) refreshLoop() {
 
 // refreshSoon reads the state once, unless a read or an action is running.
 func (m *Manager) refreshSoon() {
-	if m.loading || m.busy != "" || m.platform != "" {
+	if m.loading || !m.busy.Empty() || !m.platform.Empty() {
 		return
 	}
 	m.loading = true
-	wantSessions := m.page == pageSessions
+	wantSessions, language := m.page == pageSessions, lang.Current()
 	go func() {
 		state, sessions, err := m.read(wantSessions)
 		do(func() {
 			m.loading = false
 			// An action that began meanwhile reads the state when it ends.
-			if m.busy == "" {
+			if m.busy.Empty() {
 				m.apply(state, sessions, err)
 			}
-			if m.page == pageSessions && !wantSessions {
-				m.refreshSoon() // The page was opened during this read.
+			if m.page == pageSessions && !wantSessions || lang.Current() != language {
+				m.refreshSoon() // The page or the language changed during this read.
 			}
 		})
 	}()
@@ -197,23 +199,16 @@ func (m *Manager) read(wantSessions bool) (*control.State, *control.Sessions, er
 // apply redraws only on a change, so focus and scrolling survive polling.
 func (m *Manager) apply(state *control.State, sessions *control.Sessions, err error) {
 	same := reflect.DeepEqual(state, m.state) && reflect.DeepEqual(sessions, m.sessions) &&
-		errorText(err) == errorText(m.failure)
+		reflect.DeepEqual(err, m.failure)
 	m.state, m.sessions, m.failure = state, sessions, err
 	if !same {
 		m.render()
 	}
 }
 
-func errorText(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
 // act runs one backend action at a time and then shows the state it left.
-func (m *Manager) act(label string, work func() error, done func()) {
-	if m.busy != "" {
+func (m *Manager) act(label lang.Text, work func() error, done func()) {
+	if !m.busy.Empty() {
 		return
 	}
 	m.busy, m.notice = label, ""
@@ -223,7 +218,7 @@ func (m *Manager) act(label string, work func() error, done func()) {
 		err := work()
 		state, sessions, readErr := m.read(wantSessions)
 		do(func() {
-			m.busy = ""
+			m.busy = lang.Text{}
 			m.state, m.sessions, m.failure = state, sessions, readErr
 			var refused *control.Error
 			chooseLAN := errors.As(err, &refused) && refused.Code == "choose_lan"
@@ -241,7 +236,7 @@ func (m *Manager) act(label string, work func() error, done func()) {
 	}()
 }
 
-func (m *Manager) call(label, method string, params map[string]any) {
+func (m *Manager) call(label lang.Text, method string, params map[string]any) {
 	m.act(label, func() error { return m.backend.Call(method, params, nil) }, nil)
 }
 
@@ -262,22 +257,22 @@ func (m *Manager) render() {
 	var body []fyne.CanvasObject
 	switch m.page {
 	case pageOverview:
-		title, body = "概览", m.overview()
+		title, body = lang.T("概览"), m.overview()
 	case pageConnections:
-		title, body = "手机与连接", m.connections()
+		title, body = lang.T("手机与连接"), m.connections()
 	case pageSessions:
-		title, body = "会话", m.sessionList()
+		title, body = lang.T("会话"), m.sessionList()
 	case pageRoots:
-		title, body = "工作目录", m.roots()
+		title, body = lang.T("工作目录"), m.roots()
 	case pageSettings:
-		title, body = "设置", m.settings()
+		title, body = lang.T("设置"), m.settings()
 	}
 	heading := []fyne.CanvasObject{heading(title)}
-	if m.platform != "" && m.page != pageOverview {
-		heading = append(heading, warning(m.platform))
+	if !m.platform.Empty() && m.page != pageOverview {
+		heading = append(heading, warning(m.platform.String()))
 	}
-	if m.busy != "" {
-		heading = append(heading, muted(m.busy+"…"), widget.NewProgressBarInfinite())
+	if !m.busy.Empty() {
+		heading = append(heading, muted(m.busy.String()+"…"), widget.NewProgressBarInfinite())
 	}
 	if m.notice != "" {
 		dismiss := widget.NewButtonWithIcon("", theme.CancelIcon(), func() { m.notice = ""; m.render() })
@@ -315,7 +310,7 @@ func (v *pageView) CreateRenderer() fyne.WidgetRenderer { return widget.NewSimpl
 func (m *Manager) button(label string, importance widget.Importance, tapped func()) *widget.Button {
 	button := widget.NewButton(label, tapped)
 	button.Importance = importance
-	if m.busy != "" || m.platform != "" {
+	if !m.busy.Empty() || !m.platform.Empty() {
 		button.Disable()
 	}
 	return button
@@ -326,7 +321,7 @@ func (m *Manager) confirm(title, message, action string, danger bool, confirmed 
 	text := wrapped(message)
 	// The height of wrapped text is known only at its final width.
 	text.Resize(fyne.NewSize(width, 1))
-	view := dialog.NewCustomConfirm(title, action, "取消", container.NewGridWrap(fyne.NewSize(width, text.MinSize().Height), text), func(ok bool) {
+	view := dialog.NewCustomConfirm(title, action, lang.T("取消"), container.NewGridWrap(fyne.NewSize(width, text.MinSize().Height), text), func(ok bool) {
 		if ok {
 			confirmed()
 		}
@@ -341,7 +336,7 @@ func (m *Manager) confirm(title, message, action string, danger bool, confirmed 
 
 func (m *Manager) startService(params map[string]any) {
 	blocked := m.state != nil && m.state.LANBlocked
-	m.act("正在启动连接服务", func() error {
+	m.act(lang.New("正在启动连接服务"), func() error {
 		if blocked {
 			// Before the listener opens, or Windows asks its own question. The
 			// overview offers this again after a refusal.
@@ -352,23 +347,19 @@ func (m *Manager) startService(params map[string]any) {
 }
 
 func (m *Manager) chooseLAN(addresses []control.Address) {
-	const skip = "跳过局域网"
-	options, byLabel := []string{}, map[string]string{}
+	var options []string
 	for _, address := range addresses {
-		label := address.Address + "（" + address.Interface + "）"
-		options = append(options, label)
-		byLabel[label] = address.Address
+		options = append(options, lang.F("%s（%s）", address.Address, address.Interface))
 	}
-	choice := widget.NewRadioGroup(append(options, skip), nil)
-	choice.Required = true
-	choice.SetSelected(options[0])
-	dialog.ShowCustomConfirm("选择与手机同一网络的地址", "启动", "取消", choice, func(ok bool) {
+	selected := 0
+	choice := radio(append(options, lang.T("跳过局域网")), selected, func(index int) { selected = index })
+	dialog.ShowCustomConfirm(lang.T("选择与手机同一网络的地址"), lang.T("启动"), lang.T("取消"), choice, func(ok bool) {
 		switch {
 		case !ok:
-		case choice.Selected == skip:
+		case selected == len(addresses):
 			m.startService(map[string]any{"skip_lan": true})
 		default:
-			m.startService(map[string]any{"host": byLabel[choice.Selected]})
+			m.startService(map[string]any{"host": addresses[selected].Address})
 		}
 	}, m.window)
 }
@@ -378,15 +369,15 @@ func (m *Manager) openWeb() {
 	var link struct {
 		URL string `json:"url"`
 	}
-	m.act("正在打开本机 Web", func() error { return m.backend.Call("web_sign_in", nil, &link) }, func() {
+	m.act(lang.New("正在打开本机 Web"), func() error { return m.backend.Call("web_sign_in", nil, &link) }, func() {
 		target, err := url.Parse(link.URL)
 		if err == nil {
 			err = m.app.OpenURL(target)
 		}
 		if err != nil {
-			m.notice = "无法打开浏览器。可在终端运行 deskhelm 查看登录链接。"
+			m.notice = lang.T("无法打开浏览器。可在终端运行 deskhelm 查看登录链接。")
 			if m.state.Lacks("terminal") {
-				m.notice = "无法打开浏览器。"
+				m.notice = lang.T("无法打开浏览器。")
 			}
 			m.surface()
 			m.render()

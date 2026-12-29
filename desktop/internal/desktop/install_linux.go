@@ -2,12 +2,13 @@ package desktop
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
 // marker tells an entry this program wrote from anyone else's.
@@ -47,7 +48,7 @@ func Install(icon []byte) (string, error) {
 	if !mine {
 		for _, path := range []string{to.program, to.icon} {
 			if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-				return "", fmt.Errorf("%s 已存在，且不是由本程序安装，未做更改", path)
+				return "", lang.New("%s 已存在，且不是由本程序安装，未做更改", path)
 			}
 		}
 	}
@@ -84,7 +85,7 @@ func Uninstall() error {
 		return err
 	}
 	if !mine {
-		return errors.New("尚未安装到应用菜单")
+		return lang.New("尚未安装到应用菜单")
 	}
 	for _, path := range []string{from.program, from.icon, from.entry} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -109,7 +110,7 @@ func owned(path string) (bool, error) {
 			return true, nil
 		}
 	}
-	return false, fmt.Errorf("%s 不是由本程序安装，未做更改", path)
+	return false, lang.New("%s 不是由本程序安装，未做更改", path)
 }
 
 func entry(program string) string {
@@ -117,8 +118,9 @@ func entry(program string) string {
 		"[Desktop Entry]",
 		"Type=Application",
 		"Name=DeskHelm",
-		"Comment=Manage phone connections to this computer's coding agents",
-		"Comment[zh_CN]=管理手机与电脑上编程助手的连接",
+		"Comment=" + lang.In(lang.English, "管理手机与电脑上编程助手的连接"),
+		// Every Chinese locale matches the bare language.
+		"Comment[zh]=" + lang.In(lang.Chinese, "管理手机与电脑上编程助手的连接"),
 		"Exec=" + quote(program),
 		"Icon=" + ID,
 		"Terminal=false",

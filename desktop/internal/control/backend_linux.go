@@ -4,17 +4,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
 // PlatformNotice is empty where the backend is available.
-const PlatformNotice = ""
+var PlatformNotice lang.Text
 
 // Open uses the installed deskhelm command. It starts nothing until a call.
 func Open(options Options) Backend {
 	return NewProcess(func() (*exec.Cmd, error) {
 		command, err := find(options.Command)
 		if err != nil {
-			return nil, &Error{Code: "missing", Message: "找不到 deskhelm 命令，请先安装 DeskHelm。"}
+			return nil, &Error{Code: "missing", Message: lang.T("找不到 deskhelm 命令，请先安装 DeskHelm。")}
 		}
 		arguments := []string{"_manager"}
 		if options.Socket != "" {

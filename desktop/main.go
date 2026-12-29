@@ -11,20 +11,21 @@ import (
 
 	"github.com/cuihuir/deskhelm/desktop/internal/control"
 	"github.com/cuihuir/deskhelm/desktop/internal/desktop"
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 	"github.com/cuihuir/deskhelm/desktop/internal/ui"
 	"github.com/cuihuir/deskhelm/desktop/internal/update"
 )
 
 func main() {
 	var options control.Options
-	flag.StringVar(&options.Socket, "socket", "", "absolute path of another Bridge socket")
-	flag.StringVar(&options.Command, "deskhelm", "", "deskhelm command to use as the backend")
-	version := flag.Bool("version", false, "print the version")
-	install := flag.Bool("install", false, "copy this program to ~/.local/bin and add it to the application menu")
-	uninstall := flag.Bool("uninstall", false, "remove what --install added")
-	background := flag.Bool("background", false, "start in the tray without a window, where a tray shows icons")
-	allowLAN := flag.Bool("allow-lan", false, "admit phones on the local network through Windows Firewall; needs an administrator")
-	startService := flag.Bool("start-service", false, "also start the connection service, as after an update")
+	flag.StringVar(&options.Socket, "socket", "", lang.T("另一个 Bridge 套接字的绝对路径"))
+	flag.StringVar(&options.Command, "deskhelm", "", lang.T("用作后台的 deskhelm 命令"))
+	version := flag.Bool("version", false, lang.T("显示版本"))
+	install := flag.Bool("install", false, lang.T("将本程序复制到 ~/.local/bin 并添加到应用菜单"))
+	uninstall := flag.Bool("uninstall", false, lang.T("移除 --install 添加的内容"))
+	background := flag.Bool("background", false, lang.T("有托盘时启动到托盘，不打开窗口"))
+	allowLAN := flag.Bool("allow-lan", false, lang.T("让 Windows 防火墙允许局域网内的手机连接，需要管理员许可"))
+	startService := flag.Bool("start-service", false, lang.T("同时启动连接服务，用于更新之后"))
 	flag.Parse()
 	if *version {
 		fmt.Println(ui.Version)
@@ -33,12 +34,12 @@ func main() {
 	if *install {
 		program, err := desktop.Install(ui.MenuIcon)
 		exitOn(err)
-		fmt.Println("已添加到应用菜单：" + program)
+		fmt.Println(lang.F("已添加到应用菜单：%s", program))
 		return
 	}
 	if *uninstall {
 		exitOn(desktop.Uninstall())
-		fmt.Println("已从应用菜单移除，设置和连接服务未改动。")
+		fmt.Println(lang.T("已从应用菜单移除，设置和连接服务未改动。"))
 		return
 	}
 	if *allowLAN {
@@ -46,7 +47,7 @@ func main() {
 		return
 	}
 	if options.Socket != "" && !filepath.IsAbs(options.Socket) {
-		fmt.Fprintln(os.Stderr, "deskhelm-desktop: --socket must be absolute")
+		fmt.Fprintln(os.Stderr, "deskhelm-desktop:", lang.T("--socket 必须是绝对路径"))
 		os.Exit(2)
 	}
 	session, elsewhere, err := desktop.Join(options.Socket)

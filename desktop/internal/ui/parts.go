@@ -8,6 +8,8 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
 func heading(text string) *widget.Label {
@@ -22,10 +24,13 @@ func section(text string) *widget.Label {
 	return label
 }
 
-// wrapped breaks anywhere: Chinese text has no spaces to break at.
+// wrapped breaks anywhere in Chinese, which has no spaces to break at.
 func wrapped(text string) *widget.Label {
 	label := widget.NewLabel(text)
 	label.Wrapping = fyne.TextWrapBreak
+	if lang.Current() == lang.English {
+		label.Wrapping = fyne.TextWrapWord
+	}
 	return label
 }
 

@@ -7,14 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
 const (
@@ -53,11 +53,11 @@ func (s Source) get(ctx context.Context, url string) (*http.Response, error) {
 	request.Header.Set("User-Agent", "DeskHelm")
 	response, err := s.Client.Do(request)
 	if err != nil {
-		return nil, errors.New("无法连接 GitHub，请稍后再试。")
+		return nil, lang.New("无法连接 GitHub，请稍后再试。")
 	}
 	if response.StatusCode != http.StatusOK {
 		response.Body.Close()
-		return nil, fmt.Errorf("GitHub 没有返回更新信息（%d）。", response.StatusCode)
+		return nil, lang.New("GitHub 没有返回更新信息（%d）。", response.StatusCode)
 	}
 	return response, nil
 }
@@ -83,7 +83,7 @@ func (s Source) Check(ctx context.Context) (*Release, error) {
 			Size   int64  `json:"size"`
 		} `json:"assets"`
 	}
-	invalid := errors.New("GitHub 返回了无法识别的更新信息。")
+	invalid := lang.New("GitHub 返回了无法识别的更新信息。")
 	if json.NewDecoder(io.LimitReader(response.Body, maxReply)).Decode(&body) != nil || body.Draft || body.Prerelease {
 		return nil, invalid
 	}
@@ -103,7 +103,7 @@ func (s Source) Check(ctx context.Context) (*Release, error) {
 			return release, nil
 		}
 	}
-	return nil, errors.New("新版本还没有可用的安装包，请稍后再试。")
+	return nil, lang.New("新版本还没有可用的安装包，请稍后再试。")
 }
 
 // Download writes the verified installer to a new private file.
@@ -115,7 +115,7 @@ func (s Source) Download(ctx context.Context, release *Release) (string, error) 
 	defer response.Body.Close()
 	file, err := os.CreateTemp("", "DeskHelm-Setup-*.exe")
 	if err != nil {
-		return "", errors.New("无法保存安装包。")
+		return "", lang.New("无法保存安装包。")
 	}
 	sum := sha256.New()
 	written, err := io.Copy(io.MultiWriter(file, sum), io.LimitReader(response.Body, release.size+1))
@@ -124,9 +124,9 @@ func (s Source) Download(ctx context.Context, release *Release) (string, error) 
 	}
 	switch {
 	case err != nil:
-		err = errors.New("下载中断，请重试。")
+		err = lang.New("下载中断，请重试。")
 	case written != release.size || hex.EncodeToString(sum.Sum(nil)) != release.digest:
-		err = errors.New("安装包校验不一致，没有安装。")
+		err = lang.New("安装包校验不一致，没有安装。")
 	default:
 		return file.Name(), nil
 	}

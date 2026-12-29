@@ -8,6 +8,8 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
 const (
@@ -22,7 +24,7 @@ const (
 // navItem is one page in the rail: an icon in a pill with a short label below.
 type navItem struct {
 	widget.BaseWidget
-	label    string
+	label    lang.Text
 	icon     fyne.Resource
 	tapped   func()
 	selected bool
@@ -33,7 +35,7 @@ type navItem struct {
 var _ desktop.Hoverable = (*navItem)(nil)
 var _ fyne.Focusable = (*navItem)(nil)
 
-func newNavItem(label string, icon fyne.Resource, tapped func()) *navItem {
+func newNavItem(label lang.Text, icon fyne.Resource, tapped func()) *navItem {
 	item := &navItem{label: label, icon: icon, tapped: tapped}
 	item.ExtendBaseWidget(item)
 	return item
@@ -63,7 +65,7 @@ func (n *navItem) TypedKey(event *fyne.KeyEvent) {
 func (n *navItem) CreateRenderer() fyne.WidgetRenderer {
 	pill := canvas.NewRectangle(nil)
 	pill.CornerRadius = pillHeight / 2
-	text := canvas.NewText(n.label, nil)
+	text := canvas.NewText(n.label.String(), nil)
 	text.TextSize = railText
 	text.Alignment = fyne.TextAlignCenter
 	r := &navRenderer{item: n, pill: pill, icon: canvas.NewImageFromResource(n.icon), text: text}
@@ -94,6 +96,7 @@ func (r *navRenderer) Layout(size fyne.Size) {
 
 func (r *navRenderer) Refresh() {
 	th, variant := r.item.Theme(), fyne.CurrentApp().Settings().ThemeVariant()
+	r.text.Text = r.item.label.String()
 	r.pill.FillColor = nil
 	r.pill.StrokeWidth = 0
 	r.icon.Resource = theme.NewThemedResource(r.item.icon)

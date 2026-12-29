@@ -9,6 +9,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 	"github.com/cuihuir/deskhelm/desktop/internal/update"
 )
 
@@ -58,7 +59,7 @@ func (m *Manager) checkUpdate() {
 	go func() {
 		release, err := m.updates.Check(context.Background())
 		do(func() {
-			m.checking, m.updateError = false, errorText(err)
+			m.checking, m.updateError = false, err
 			if err == nil {
 				m.release = release
 			}
@@ -77,16 +78,16 @@ func (m *Manager) newer() *update.Release {
 
 func (m *Manager) updateAction(release *update.Release) fyne.CanvasObject {
 	if !m.installs {
-		return m.button("打开发布页", widget.HighImportance, func() {
+		return m.button(lang.T("打开发布页"), widget.HighImportance, func() {
 			if page, err := url.Parse(release.Page); err == nil {
 				_ = m.app.OpenURL(page)
 			}
 		})
 	}
-	return m.button("更新", widget.HighImportance, func() {
-		m.confirm("更新到 "+release.Version+"？", "DeskHelm 会下载并校验安装包，然后自动重新打开。手机会短暂断开，配对会保留，Codex 不受影响。", "更新", false, func() {
+	return m.button(lang.T("更新"), widget.HighImportance, func() {
+		m.confirm(lang.F("更新到 %s？", release.Version), lang.T("DeskHelm 会下载并校验安装包，然后自动重新打开。手机会短暂断开，配对会保留，Codex 不受影响。"), lang.T("更新"), false, func() {
 			service := m.state != nil && m.state.Service == "running"
-			m.act("正在下载并安装更新", func() error {
+			m.act(lang.New("正在下载并安装更新"), func() error {
 				return m.updates.Install(context.Background(), release, service)
 			}, nil)
 		})
@@ -94,21 +95,21 @@ func (m *Manager) updateAction(release *update.Release) fyne.CanvasObject {
 }
 
 func (m *Manager) updateCard() fyne.CanvasObject {
-	text, tone := "尚未检查", quiet
-	var action fyne.CanvasObject = m.button("检查更新", normal, m.checkUpdate)
+	text, tone := lang.T("尚未检查"), quiet
+	var action fyne.CanvasObject = m.button(lang.T("检查更新"), normal, m.checkUpdate)
 	release := m.newer()
 	switch {
 	case m.checking:
-		text = "正在检查…"
-	case m.updateError != "":
-		text, tone = m.updateError, alert
+		text = lang.T("正在检查…")
+	case m.updateError != nil:
+		text, tone = m.updateError.Error(), alert
 	case release != nil:
-		text, tone, action = "有新版本 "+release.Version, good, m.updateAction(release)
+		text, tone, action = lang.F("有新版本 %s", release.Version), good, m.updateAction(release)
 	case m.release != nil:
-		text = "已是最新版本"
+		text = lang.T("已是最新版本")
 	}
-	automatic := widget.NewCheck("自动检查更新", nil)
+	automatic := widget.NewCheck(lang.T("自动检查更新"), nil)
 	automatic.SetChecked(!m.app.Preferences().Bool(manualUpdatesKey))
 	automatic.OnChanged = func(on bool) { m.app.Preferences().SetBool(manualUpdatesKey, !on) }
-	return card(row("DeskHelm 更新", text, tone, action), container.NewVBox(automatic, muted("每 12 小时向 GitHub 查询一次，只提示，不会自行安装。")))
+	return card(row(lang.T("DeskHelm 更新"), text, tone, action), container.NewVBox(automatic, muted(lang.T("每 12 小时向 GitHub 查询一次，只提示，不会自行安装。"))))
 }

@@ -1,6 +1,6 @@
 package desktop
 
-import "errors"
+import "github.com/cuihuir/deskhelm/desktop/internal/lang"
 
 // runEntry is the user's one login entry named for DeskHelm.
 type runEntry interface {
@@ -25,7 +25,7 @@ func (s *Startup) State() (string, error) {
 	command, found, err := s.entry.Read()
 	switch {
 	case err != nil:
-		return "", errors.New("无法读取登录启动项。")
+		return "", lang.New("无法读取登录启动项。")
 	case !found:
 		return "off", nil
 	case command == s.command:
@@ -40,16 +40,16 @@ func (s *Startup) Set(enabled bool) error {
 	case err != nil:
 		return err
 	case state == "other_bridge":
-		return errors.New("登录自启仅适用于默认 Bridge。")
+		return lang.New("登录自启仅适用于默认 Bridge。")
 	case state == "foreign":
-		return errors.New("登录启动项 DeskHelm 指向其他程序，这里不会修改它。")
+		return lang.New("登录启动项 DeskHelm 指向其他程序，这里不会修改它。")
 	case enabled && state == "off":
 		err = s.entry.Write(s.command)
 	case !enabled && state == "on":
 		err = s.entry.Remove()
 	}
 	if err != nil {
-		return errors.New("无法更改登录启动项。")
+		return lang.New("无法更改登录启动项。")
 	}
 	return nil
 }
