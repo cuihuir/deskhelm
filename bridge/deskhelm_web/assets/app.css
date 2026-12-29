@@ -544,6 +544,8 @@ pre.output.stderr { color: var(--danger); }
 #prompt:disabled { cursor: not-allowed; }
 .composer-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 8px 10px; }
 .composer-left, .composer-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.composer-right { flex: 0 0 auto; }
+.composer-left > .chip, .composer-left > .access-control { min-width: 34px; overflow: hidden; }
 .composer-attach { flex: 0 0 auto; }
 .access-control {
   position: relative; display: inline-flex; align-items: center; flex: none; height: 30px;
@@ -559,6 +561,7 @@ pre.output.stderr { color: var(--danger); }
   appearance: none; field-sizing: content; min-width: 0; height: 100%; padding: 0 24px 0 29px; cursor: pointer;
   font: inherit; font-size: 12.5px; color: inherit; background: transparent; border: 0; border-radius: inherit;
 }
+#session-access { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
 #session-access:disabled { cursor: default; }
 #session-access option { color: var(--text); background: var(--panel); }
 .attachment-chip {

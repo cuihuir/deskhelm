@@ -14,8 +14,8 @@ Start at your computer. Continue the same session on your phone or in a browser.
 
 <p align="center">
   <picture>
-    <source media="(max-width: 600px)" srcset="docs/images/readme-deskhelm-mobile.webp">
-    <img src="docs/images/readme-deskhelm.webp" width="100%" alt="DeskHelm Web and the Android app showing the same Codex conversation and its format_duration Python function.">
+    <source media="(max-width: 600px)" srcset="docs/images/readme-deskhelm-en-mobile.webp">
+    <img src="docs/images/readme-deskhelm-en.webp" width="100%" alt="DeskHelm Web and the Android app showing the same Codex conversation and its format_duration Python function.">
   </picture>
 </p>
 

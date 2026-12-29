@@ -1639,6 +1639,22 @@ def check_language(browser, web, codex, check, shots) -> None:
     check(f"the English page has no Chinese words of its own {mixed[:4]}", not mixed)
     if shots:
         english.screenshot(path=str(shots / "english.png"))
+    # The controls beside the prompt must not cover each other when the subagent panel narrows it.
+    codex.emit(FactKind.CATALOG, content={"catalog": CATALOG})
+    codex.emit(FactKind.AGENT, {"agent_ref": "lang", "status": "running"}, {"name": "Tests", "role": "", "task": ""})
+    english.locator(".agents-chip:not([hidden])").click()
+    english.locator("#agents:not([hidden])").wait_for(timeout=5000)
+    english.locator("#session-access:not([hidden])").wait_for(timeout=5000)
+    overlap = english.evaluate("""() => {
+      document.querySelector('.send-now').hidden = false;
+      const row = [...document.querySelectorAll('.composer-left > *, .composer-right > *')]
+        .map((n) => n.getBoundingClientRect()).filter((r) => r.width);
+      return row.some((r, i) => i && r.left < row[i - 1].right - 1);
+    }""")
+    check("the English composer controls do not overlap beside the subagent panel", not overlap)
+    if shots:
+        english.screenshot(path=str(shots / "english-agents.png"))
+    codex.emit(FactKind.AGENT, {"agent_ref": "lang", "status": "completed"}, {"name": "Tests", "role": "", "task": ""})
     english.locator("#prompt").fill("keep this draft")
     english.select_option("#language", "zh")
     english.get_by_role("button", name="新建会话").wait_for(timeout=5000)
