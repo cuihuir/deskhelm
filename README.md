@@ -41,9 +41,12 @@ These are the real app and page with a scripted conversation.
 
 <table>
   <tr>
-    <td width="33%" valign="top"><img src="docs/images/phone-approval.webp" alt="An approval request on the phone with the command git push origin v1.4.0 and buttons to allow it once or refuse."><br><strong>Approve one step</strong><br>Read the command, then decide. If you answer at the computer first, the request on the phone closes.</td>
-    <td width="33%" valign="top"><img src="docs/images/phone-image.webp" alt="A Codex reply on the phone showing a screenshot of the finished interface."><br><strong>See the result</strong><br>Images from the agent appear in the reply. Tap to zoom.</td>
-    <td width="33%" valign="top"><img src="docs/images/phone-subagents.webp" alt="The subagent page on the phone with three tabs for tests, documents and security."><br><strong>Follow every subagent</strong><br>Swipe left for each one’s task, commands and replies.</td>
+    <td width="50%" align="center" valign="top"><img src="docs/images/phone-image.webp" width="320" alt="A Codex reply on the phone showing a weather app design."><br><strong>See images on the phone</strong><br>Designs, screenshots and charts from the agent appear right in the reply.</td>
+    <td width="50%" align="center" valign="top"><img src="docs/images/phone-image-full.webp" width="320" alt="The weather app design filling the phone screen."><br><strong>Open them full screen</strong><br>Look at the original, then reply with what to change.</td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><img src="docs/images/phone-approval.webp" width="320" alt="An approval request on the phone with the command git push origin v1.4.0 and buttons to allow it once or refuse."><br><strong>Approve one step</strong><br>Read the command, then decide. If you answer at the computer first, the request on the phone closes.</td>
+    <td width="50%" align="center" valign="top"><img src="docs/images/phone-subagents.webp" width="320" alt="The subagent page on the phone with three tabs for tests, documents and security."><br><strong>Follow every subagent</strong><br>Swipe left for each one’s task, commands and replies.</td>
   </tr>
 </table>
 

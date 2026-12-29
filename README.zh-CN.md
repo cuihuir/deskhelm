@@ -41,9 +41,12 @@ DeskHelm 是面向不同厂商编程 Agent 的跨平台会话控制中心。它�
 
 <table>
   <tr>
-    <td width="33%" valign="top"><img src="docs/images/phone-approval.webp" alt="手机上的批准请求，显示命令 git push origin v1.4.0 和「批准一次」「拒绝」按钮。"><br><strong>批准这一步</strong><br>看清命令再点。电脑上先处理了，手机上的请求会自动关闭。</td>
-    <td width="33%" valign="top"><img src="docs/images/phone-image.webp" alt="手机会话中，Codex 的回复里直接显示界面截图。"><br><strong>直接看结果</strong><br>Agent 生成的图片就在回复里，点开可放大。</td>
-    <td width="33%" valign="top"><img src="docs/images/phone-subagents.webp" alt="手机上的子代理页，三个标签分别是检查测试、核对文档和安全审查。"><br><strong>跟进每个子代理</strong><br>左滑查看各自的任务、命令和回复。</td>
+    <td width="50%" align="center" valign="top"><img src="docs/images/phone-image.webp" width="320" alt="手机会话中，Codex 的回复里直接显示一张天气应用设计稿。"><br><strong>在手机上看图</strong><br>Agent 生成的设计稿、截图和图表，直接显示在回复里。</td>
+    <td width="50%" align="center" valign="top"><img src="docs/images/phone-image-full.webp" width="320" alt="点开后的天气应用设计稿铺满手机屏幕。"><br><strong>点开看大图</strong><br>全屏查看原图，看完直接回复修改意见。</td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><img src="docs/images/phone-approval.webp" width="320" alt="手机上的批准请求，显示命令 git push origin v1.4.0 和「批准一次」「拒绝」按钮。"><br><strong>批准这一步</strong><br>看清命令再点。电脑上先处理了，手机上的请求会自动关闭。</td>
+    <td width="50%" align="center" valign="top"><img src="docs/images/phone-subagents.webp" width="320" alt="手机上的子代理页，三个标签分别是检查测试、核对文档和安全审查。"><br><strong>跟进每个子代理</strong><br>左滑查看各自的任务、命令和回复。</td>
   </tr>
 </table>
 
