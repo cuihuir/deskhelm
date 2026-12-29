@@ -8,6 +8,9 @@
 | Linux | 可用，需要已安装同版本的 DeskHelm |
 | Windows | 仅在 Wine 中验证，安装包未完成。不含公网网关、目录授权、新建会话和终端发现（ADR 0079） |
 
+界面有简体中文和 English，在**设置**的语言中选择，默认跟随系统：中文区域显示中文，其他显示英文
+（[ADR 0082](../docs/decisions/0082-interface-languages.md)）。
+
 ## 构建
 
 需要 Go 1.26、C 编译器和图形开发包。
@@ -99,4 +102,5 @@ cd .. && uv run --locked python -m unittest tests.test_codex_desktop_host
 
 - `internal/control`：与后台交换请求，按平台选择实现。
 - `internal/desktop`：单实例、托盘检测和应用菜单安装，目前只有 Linux 实现。
+- `internal/lang`：界面文字。源码写中文并用 `lang.T`、`lang.F` 或 `lang.New` 取词，英文写在 `english.go`；缺少译文时测试失败。
 - `internal/ui`：窗口和页面，不含连接、授权或配对规则。

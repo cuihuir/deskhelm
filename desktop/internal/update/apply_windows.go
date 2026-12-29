@@ -2,9 +2,10 @@ package update
 
 import (
 	"context"
-	"errors"
 	"os/exec"
 	"syscall"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
 // Asset is this system's installer.
@@ -24,7 +25,7 @@ func (s Source) Install(ctx context.Context, release *Release, service bool) err
 	command := exec.Command(path, arguments...)
 	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
 	if command.Start() != nil {
-		return errors.New("无法启动安装程序。")
+		return lang.New("无法启动安装程序。")
 	}
 	return command.Process.Release()
 }

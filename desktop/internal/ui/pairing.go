@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"time"
@@ -13,14 +12,38 @@ import (
 	"rsc.io/qr"
 
 	"github.com/cuihuir/deskhelm/desktop/internal/control"
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
+
+// ending says how a code stopped being valid.
+type ending int
+
+const (
+	notEnded ending = iota
+	endedLost
+	endedUsed
+	endedExpired
+	endedReplaced
+)
+
+func (e ending) text() string {
+	switch e {
+	case endedLost:
+		return lang.T("连接服务已断开，配对码失效")
+	case endedUsed:
+		return lang.T("配对成功")
+	case endedExpired:
+		return lang.T("配对码已过期")
+	}
+	return lang.T("配对码已失效，可能在另一处生成了新的配对码")
+}
 
 // pairing is one displayed code. Leaving the page ends it.
 type pairing struct {
 	where, target, name string
 	code                control.Pairing
 	expires             time.Time
-	ended               string
+	ended               ending
 	remaining           *widget.Label
 	stop                chan struct{}
 }
@@ -28,7 +51,7 @@ type pairing struct {
 func (m *Manager) pair(where, target, name string) {
 	m.endPairing()
 	next := &pairing{where: where, target: target, name: name, stop: make(chan struct{})}
-	m.act("正在生成配对码", func() error {
+	m.act(lang.New("正在生成配对码"), func() error {
 		return m.backend.Call("pair_issue", map[string]any{"target": target, "name": name}, &next.code)
 	}, func() {
 		if m.page != pageConnections || m.hidden {
@@ -73,13 +96,13 @@ func (m *Manager) watchPairing(current *pairing) {
 			}
 			switch {
 			case err != nil:
-				current.ended = "连接服务已断开，配对码失效"
+				current.ended = endedLost
 			case status.State == "used":
-				current.ended = "配对成功"
+				current.ended = endedUsed
 			case status.State == "expired" || time.Now().After(current.expires):
-				current.ended = "配对码已过期"
+				current.ended = endedExpired
 			case status.State != "pending":
-				current.ended = "配对码已失效，可能在另一处生成了新的配对码"
+				current.ended = endedReplaced
 			default:
 				current.remaining.SetText(current.countdown())
 				return
@@ -94,25 +117,25 @@ func (m *Manager) watchPairing(current *pairing) {
 }
 
 func (p *pairing) countdown() string {
-	return fmt.Sprintf("%d 秒后失效", max(0, int(time.Until(p.expires).Round(time.Second).Seconds())))
+	return lang.F("%d 秒后失效", max(0, int(time.Until(p.expires).Round(time.Second).Seconds())))
 }
 
 func (p *pairing) view(m *Manager) []fyne.CanvasObject {
-	back := m.button("返回", normal, func() { m.endPairing(); m.render(); m.refreshSoon() })
-	body := []fyne.CanvasObject{section("配对手机  ·  " + p.where)}
-	if p.ended != "" {
-		text := section(p.ended)
+	back := m.button(lang.T("返回"), normal, func() { m.endPairing(); m.render(); m.refreshSoon() })
+	body := []fyne.CanvasObject{section(lang.T("配对手机") + "  ·  " + p.where)}
+	if p.ended != notEnded {
+		text := section(p.ended.text())
 		text.Importance = alert
-		if p.ended == "配对成功" {
+		if p.ended == endedUsed {
 			text.Importance = good
-			return append(body, text, muted("新设备已出现在列表中，可随时撤销。"), container.NewHBox(back))
+			return append(body, text, muted(lang.T("新设备已出现在列表中，可随时撤销。")), container.NewHBox(back))
 		}
-		again := m.button("重新生成", widget.HighImportance, func() { m.pair(p.where, p.target, p.name) })
+		again := m.button(lang.T("重新生成"), widget.HighImportance, func() { m.pair(p.where, p.target, p.name) })
 		return append(body, text, container.NewHBox(again, back))
 	}
 	p.remaining = widget.NewLabel(p.countdown())
 	p.remaining.Alignment = fyne.TextAlignCenter
-	body = append(body, muted("用 DeskHelm 手机应用扫描。地址 "+p.code.Address))
+	body = append(body, muted(lang.F("用 DeskHelm 手机应用扫描。地址 %s", p.code.Address)))
 	if picture, err := qrImage(p.code.URI); err == nil {
 		code := canvas.NewImageFromImage(picture)
 		code.FillMode = canvas.ImageFillContain
@@ -120,12 +143,12 @@ func (p *pairing) view(m *Manager) []fyne.CanvasObject {
 		code.SetMinSize(fyne.NewSize(280, 280))
 		body = append(body, container.NewCenter(code))
 	} else {
-		body = append(body, warning("无法显示二维码，请复制配对链接。"))
+		body = append(body, warning(lang.T("无法显示二维码，请复制配对链接。")))
 	}
-	duplicate := m.button("复制配对链接", normal, func() { m.app.Clipboard().SetContent(p.code.URI) })
-	again := m.button("重新生成", normal, func() { m.pair(p.where, p.target, p.name) })
+	duplicate := m.button(lang.T("复制配对链接"), normal, func() { m.app.Clipboard().SetContent(p.code.URI) })
+	again := m.button(lang.T("重新生成"), normal, func() { m.pair(p.where, p.target, p.name) })
 	return append(body, p.remaining, container.NewCenter(container.NewHBox(duplicate, again, back)),
-		muted("离开此页面后配对码立即失效。"))
+		muted(lang.T("离开此页面后配对码立即失效。")))
 }
 
 // qrImage draws whole modules with the four-module quiet zone, black on white

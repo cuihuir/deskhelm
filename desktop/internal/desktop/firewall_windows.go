@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +9,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
 const (
@@ -64,21 +65,21 @@ func (f *Firewall) Allow() error {
 	}
 	arguments, _ := windows.UTF16PtrFromString(allowLANFlag)
 	if err := windows.ShellExecute(0, verb, file, arguments, nil, windows.SW_HIDE); err != nil {
-		return errors.New("没有获得管理员许可，手机暂时无法通过局域网连接。")
+		return lang.New("没有获得管理员许可，手机暂时无法通过局域网连接。")
 	}
 	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 		if f.Allowed() {
 			return nil
 		}
 	}
-	return errors.New("未能更改 Windows 防火墙，可能由管理员策略控制。")
+	return lang.New("未能更改 Windows 防火墙，可能由管理员策略控制。")
 }
 
 // AllowLAN is the elevated part.
 func AllowLAN() error {
 	firewall := LAN()
 	if firewall == nil {
-		return errors.New("找不到 DeskHelm 运行时")
+		return lang.New("找不到 DeskHelm 运行时")
 	}
 	system, err := windows.GetSystemDirectory()
 	if err != nil {

@@ -5,6 +5,8 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/systray"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
 const (
@@ -24,40 +26,66 @@ type Desktop interface {
 
 // trayStatus is what the tray menu shows; the menu is rebuilt when it changes.
 type trayStatus struct {
-	text   string
-	web    bool
-	live   bool
-	paused bool
+	service  trayService
+	language string
+	web      bool
+	live     bool
+	paused   bool
+}
+
+type trayService int
+
+const (
+	trayUnreadable trayService = iota
+	trayReading
+	trayStopped
+	trayRunning
+	trayPaused
+)
+
+func (s trayService) text() string {
+	switch s {
+	case trayReading:
+		return lang.T("正在读取状态")
+	case trayStopped:
+		return lang.T("连接服务未运行")
+	case trayRunning:
+		return lang.T("连接服务运行中")
+	case trayPaused:
+		return lang.T("远程访问已暂停")
+	}
+	return lang.T("无法读取状态")
 }
 
 func (m *Manager) trayStatus() trayStatus {
-	live := m.live()
+	live, status := m.live(), trayStatus{language: lang.Current()}
 	switch {
 	case m.failure != nil:
-		return trayStatus{text: "无法读取状态"}
+		status.service = trayUnreadable
 	case m.state == nil:
-		return trayStatus{text: "正在读取状态"}
+		status.service = trayReading
 	case live == nil:
-		return trayStatus{text: "连接服务未运行"}
+		status.service = trayStopped
+	default:
+		status.service, status.web, status.live, status.paused = trayRunning, live.Web.Running, true, live.Paused
+		if live.Paused {
+			status.service = trayPaused
+		}
 	}
-	text := "连接服务运行中"
-	if live.Paused {
-		text = "远程访问已暂停"
-	}
-	return trayStatus{text: text, web: live.Web.Running, live: true, paused: live.Paused}
+	return status
 }
 
 func (m *Manager) trayMenu(status trayStatus) *fyne.Menu {
-	text := fyne.NewMenuItem(status.text, nil)
+	text := fyne.NewMenuItem(status.service.text(), nil)
 	text.Disabled = true
-	web := fyne.NewMenuItem("打开本机 Web", m.openWeb)
+	web := fyne.NewMenuItem(lang.T("打开本机 Web"), m.openWeb)
 	web.Disabled = !status.web
 	remote := fyne.NewMenuItem(remoteLabel(status.paused), m.toggleRemote)
 	remote.Disabled = !status.live
-	quit := fyne.NewMenuItem("退出管理器", m.quit)
+	quit := fyne.NewMenuItem(lang.T("退出管理器"), m.quit)
 	quit.IsQuit = true
 	return fyne.NewMenu("DeskHelm", text, fyne.NewMenuItemSeparator(),
-		fyne.NewMenuItem("打开 DeskHelm", m.show), web, remote, fyne.NewMenuItemSeparator(), quit)
+		fyne.NewMenuItem(lang.T("打开 DeskHelm"), m.show), web, remote, fyne.NewMenuItemSeparator(), quit)
 }
 
 func (m *Manager) updateTray() {
@@ -122,11 +150,11 @@ func (m *Manager) close() {
 		return
 	}
 	finish, key := m.quit, closeNoticeKey
-	title, message := "窗口即将关闭", "手机仍可连接，会话继续运行。\n再次打开 DeskHelm 可以管理或停止连接服务。"
+	title, message := lang.T("窗口即将关闭"), lang.T("手机仍可连接，会话继续运行。\n再次打开 DeskHelm 可以管理或停止连接服务。")
 	needed := m.state != nil && m.state.Service == "running"
 	if m.desktop.TrayHost() {
 		finish, key, needed = m.hide, trayNoticeKey, true
-		title, message = "DeskHelm 会留在托盘", "从托盘图标可以重新打开或退出管理器。\n关闭窗口和退出管理器都不会断开手机。"
+		title, message = lang.T("DeskHelm 会留在托盘"), lang.T("从托盘图标可以重新打开或退出管理器。\n关闭窗口和退出管理器都不会断开手机。")
 	}
 	if !needed || m.app.Preferences().Bool(key) {
 		finish()
@@ -134,7 +162,7 @@ func (m *Manager) close() {
 	}
 	m.closing = true
 	notice := dialog.NewInformation(title, message, m.window)
-	notice.SetDismissText("知道了")
+	notice.SetDismissText(lang.T("知道了"))
 	notice.SetOnClosed(func() {
 		m.closing = false
 		m.app.Preferences().SetBool(key, true)

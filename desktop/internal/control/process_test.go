@@ -7,12 +7,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
 // The test binary doubles as the backend process.
 func TestMain(m *testing.M) {
 	switch os.Getenv("DESKHELM_FAKE") {
 	case "":
+		lang.Use(lang.Chinese)
 		os.Exit(m.Run())
 	case "echo":
 		buffer := make([]byte, 64*1024)
@@ -27,6 +30,10 @@ func TestMain(m *testing.M) {
 				os.Stdout.WriteString(`{"id":` + string(id) + `,"error":{"code":"choose_lan","message":"选择","addresses":[{"address":"10.0.0.2","interface":"eth0"}]}}` + "\n")
 			case strings.Contains(line, `"other"`):
 				os.Stdout.WriteString(`{"id":99,"result":{}}` + "\n")
+			case strings.Contains(line, `"language_of_process"`):
+				os.Stdout.WriteString(`{"id":` + string(id) + `,"result":"` + os.Getenv(lang.Variable) + `"}` + "\n")
+			case strings.Contains(line, `"request"`):
+				os.Stdout.WriteString(`{"id":` + string(id) + `,"result":` + strings.TrimSpace(line) + "}\n")
 			case strings.Contains(line, `"exit"`):
 				return
 			case strings.Contains(line, `"large"`):
@@ -82,11 +89,32 @@ func TestBrokenAnswersAreReportedAsUnknownAndNotSentAgain(t *testing.T) {
 	}
 }
 
+func TestEveryRequestNamesTheLanguageOfItsMoment(t *testing.T) {
+	defer lang.Use(lang.Chinese)
+	starts := 0
+	p := fake(&starts)
+	defer p.Close()
+	for _, language := range []string{lang.English, lang.Chinese} {
+		lang.Use(language)
+		var request struct {
+			Method, Language string
+			Params           map[string]any
+		}
+		if err := p.Call("request", map[string]any{"name": "a"}, &request); err != nil || request.Language != language || request.Method != "request" || len(request.Params) != 1 {
+			t.Error(language, err, request)
+		}
+		var own string
+		if err := p.Call("language_of_process", nil, &own); err != nil || own != lang.English || starts != 1 {
+			t.Error("the backend did not start in the language of its start: ", own, err)
+		}
+	}
+}
+
 func TestMissingCommandIsExplained(t *testing.T) {
 	backend := Open(Options{Command: "/nonexistent/deskhelm"})
 	defer backend.Close()
 	var refused *Error
-	if err := backend.Call("state", nil, nil); PlatformNotice == "" && (!errors.As(err, &refused) || refused.Code != "missing") {
+	if err := backend.Call("state", nil, nil); PlatformNotice.Empty() && (!errors.As(err, &refused) || refused.Code != "missing") {
 		t.Fatal(err)
 	}
 }

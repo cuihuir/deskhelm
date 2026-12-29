@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
 const (
@@ -36,7 +38,7 @@ func (p *Process) Call(method string, params map[string]any, result any) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
-		return errors.New("管理程序正在关闭。")
+		return lang.New("管理程序正在关闭。")
 	}
 	if p.cmd == nil {
 		if err := p.start(); err != nil {
@@ -47,7 +49,7 @@ func (p *Process) Call(method string, params map[string]any, result any) error {
 	if params == nil {
 		params = map[string]any{}
 	}
-	request, err := json.Marshal(map[string]any{"id": p.next, "method": method, "params": params})
+	request, err := json.Marshal(map[string]any{"id": p.next, "method": method, "params": params, "language": lang.Current()})
 	if err != nil {
 		return err
 	}
@@ -59,7 +61,7 @@ func (p *Process) Call(method string, params map[string]any, result any) error {
 	line, err := p.exchange(append(request, '\n'))
 	if !timer.Stop() || err != nil {
 		p.stop()
-		return &Error{Code: "disconnected", Message: "DeskHelm 后台没有回应，操作结果未知，请查看最新状态。"}
+		return &Error{Code: "disconnected", Message: lang.T("DeskHelm 后台没有回应，操作结果未知，请查看最新状态。")}
 	}
 	var answer struct {
 		ID     int             `json:"id"`
@@ -68,7 +70,7 @@ func (p *Process) Call(method string, params map[string]any, result any) error {
 	}
 	if err := json.Unmarshal(line, &answer); err != nil || answer.ID != p.next {
 		p.stop()
-		return &Error{Code: "invalid_reply", Message: "DeskHelm 后台返回了无法识别的内容，请检查版本是否一致。"}
+		return &Error{Code: "invalid_reply", Message: lang.T("DeskHelm 后台返回了无法识别的内容，请检查版本是否一致。")}
 	}
 	if answer.Error != nil {
 		return answer.Error
@@ -101,6 +103,8 @@ func (p *Process) start() error {
 	if err != nil {
 		return err
 	}
+	// Requests name their language too: a running service keeps its own.
+	cmd.Env = append(cmd.Environ(), lang.Variable+"="+lang.Current())
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -110,7 +114,7 @@ func (p *Process) start() error {
 		return err
 	}
 	if err := cmd.Start(); err != nil {
-		return &Error{Code: "missing", Message: "无法启动 DeskHelm 后台，请检查安装。"}
+		return &Error{Code: "missing", Message: lang.T("无法启动 DeskHelm 后台，请检查安装。")}
 	}
 	p.cmd, p.input, p.output = cmd, input, bufio.NewReader(output)
 	return nil

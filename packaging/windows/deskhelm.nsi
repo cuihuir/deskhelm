@@ -32,8 +32,9 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
-!insertmacro MUI_LANGUAGE "SimpChinese"
+; NSIS follows the Windows display language, and falls back to the first one.
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "SimpChinese"
 
 LangString NeedWindows ${LANG_SIMPCHINESE} "DeskHelm 需要 64 位 Windows 10 或更高版本。"
 LangString NeedWindows ${LANG_ENGLISH} "DeskHelm needs 64-bit Windows 10 or later."

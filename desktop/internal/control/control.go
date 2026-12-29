@@ -3,12 +3,13 @@
 package control
 
 import (
-	"errors"
 	"time"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
 // ErrUnsupported means this platform has no DeskHelm backend yet.
-var ErrUnsupported = errors.New("此平台的后台尚未支持")
+var ErrUnsupported = lang.New("此平台的后台尚未支持")
 
 // Error is a refusal the backend worded for the user.
 type Error struct {

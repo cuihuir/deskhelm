@@ -5,10 +5,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"syscall"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
 // PlatformNotice is empty where the backend is available.
-const PlatformNotice = ""
+var PlatformNotice lang.Text
 
 // runtimeVariable names another Python runtime, for tests and development.
 const runtimeVariable = "DESKHELM_PYTHON"
@@ -21,7 +23,7 @@ func Open(options Options) Backend {
 	return NewProcess(func() (*exec.Cmd, error) {
 		python, err := find(options.Command)
 		if err != nil {
-			return nil, &Error{Code: "missing", Message: "找不到 DeskHelm 运行时，请重新安装 DeskHelm。"}
+			return nil, &Error{Code: "missing", Message: lang.T("找不到 DeskHelm 运行时，请重新安装 DeskHelm。")}
 		}
 		// The module path comes from the runtime's own path file, never from
 		// the environment or the working directory.

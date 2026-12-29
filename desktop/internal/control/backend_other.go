@@ -2,19 +2,23 @@
 
 package control
 
-import "runtime"
+import (
+	"runtime"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
+)
 
 // PlatformNotice says why nothing can be managed here.
-var PlatformNotice = platformName() + " 后台尚未支持"
+var PlatformNotice = platformNotice()
 
-func platformName() string {
+func platformNotice() lang.Text {
 	switch runtime.GOOS {
 	case "windows":
-		return "Windows"
+		return lang.New("%s 后台尚未支持", "Windows")
 	case "darwin":
-		return "macOS"
+		return lang.New("%s 后台尚未支持", "macOS")
 	}
-	return "此平台的"
+	return lang.New("此平台的 后台尚未支持")
 }
 
 type unsupported struct{}

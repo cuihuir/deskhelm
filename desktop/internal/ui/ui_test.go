@@ -18,6 +18,7 @@ import (
 	"rsc.io/qr"
 
 	"github.com/cuihuir/deskhelm/desktop/internal/control"
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 	"github.com/cuihuir/deskhelm/desktop/internal/update"
 )
 
@@ -86,15 +87,17 @@ func (f *fakeDesktop) Activated() <-chan struct{} { return nil }
 func (f *fakeDesktop) Connected() bool            { return f.tray }
 func (f *fakeDesktop) TrayHost() bool             { return f.tray }
 
-func start(t *testing.T, platform string) (*Manager, *fakeBackend) {
+func start(t *testing.T, platform lang.Text) (*Manager, *fakeBackend) {
 	t.Helper()
 	backend := &fakeBackend{answers: map[string]any{"state": running()}, errors: map[string]error{}}
-	m := New(test.NewTempApp(t), backend, platform, &fakeDesktop{})
+	app := test.NewTempApp(t)
+	app.Preferences().SetString(languageKey, lang.Chinese)
+	m := New(app, backend, platform, &fakeDesktop{})
 	// A read that outlives its test would draw on the next test's app.
 	t.Cleanup(func() {
-		eventually(t, "the last read", func() bool { return !m.loading && m.busy == "" && !m.checking })
+		eventually(t, "the last read", func() bool { return !m.loading && m.busy.Empty() && !m.checking })
 	})
-	if platform == "" {
+	if platform.Empty() {
 		doAndWait(func() { m.apply(running(), nil, nil) })
 	}
 	return m, backend
@@ -166,17 +169,17 @@ func TestPrimaryActionFollowsTheMissingStep(t *testing.T) {
 	for _, c := range cases {
 		state := running()
 		c.change(state)
-		if got := nextStep(state, nil, ""); got.step != c.want {
+		if got := nextStep(state, nil, lang.Text{}); got.step != c.want {
 			t.Errorf("got %v, want %v", got, c.want)
 		}
 	}
-	if nextStep(nil, errors.New("missing"), "").step != stepRetry || nextStep(nil, nil, "Windows 后台尚未支持").step != stepNone {
+	if nextStep(nil, errors.New("missing"), lang.Text{}).step != stepRetry || nextStep(nil, nil, lang.New("%s 后台尚未支持", "Windows")).step != stepNone {
 		t.Error("an unavailable backend offered an action")
 	}
 }
 
 func TestDestructiveActionsNeedConfirmation(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	doAndWait(func() { m.open(pageConnections) })
 	eventually(t, "idle", func() bool { return !m.loading })
 	tap(t, m, "撤销")
@@ -204,7 +207,7 @@ func TestDestructiveActionsNeedConfirmation(t *testing.T) {
 }
 
 func TestPairingEndsWhenThePageIsLeft(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	backend.answers["pair_issue"] = control.Pairing{URI: "deskhelm://pair?v=1&code=sample", Address: "192.168.1.2:8767", ExpiresIn: 120}
 	backend.answers["pair_status"] = map[string]string{"state": "pending"}
 	doAndWait(func() { m.open(pageConnections) })
@@ -224,7 +227,7 @@ func TestPairingEndsWhenThePageIsLeft(t *testing.T) {
 }
 
 func TestSeveralLANAddressesAreChosenInTheWindow(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	backend.errors["start"] = &control.Error{Code: "choose_lan", Message: "选择", Addresses: []control.Address{
 		{Address: "192.168.1.2", Interface: "eth0"}, {Address: "10.0.0.2", Interface: "wlan0"}}}
 	doAndWait(func() { m.startService(nil) })
@@ -237,7 +240,7 @@ func TestSeveralLANAddressesAreChosenInTheWindow(t *testing.T) {
 }
 
 func TestClosingTwiceShowsOneNoticeAndKeepsTheService(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	doAndWait(func() { m.close(); m.close() })
 	doAndWait(func() {
 		if count := len(m.window.Canvas().Overlays().List()); count != 1 {
@@ -259,9 +262,9 @@ func TestClosingTwiceShowsOneNoticeAndKeepsTheService(t *testing.T) {
 }
 
 func TestRefusalIsShownAndNothingIsRetried(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	backend.errors["root_remove"] = &control.Error{Code: "stale", Message: "目录列表已变更，请重新选择。"}
-	doAndWait(func() { m.call("移除", "root_remove", nil) })
+	doAndWait(func() { m.call(lang.New("正在移除文件夹"), "root_remove", nil) })
 	eventually(t, "notice", func() bool { return shows(m, "目录列表已变更") })
 	if backend.called("root_remove") != 1 {
 		t.Fatal("the action was repeated")
@@ -269,7 +272,7 @@ func TestRefusalIsShownAndNothingIsRetried(t *testing.T) {
 }
 
 func TestUnsupportedPlatformShowsEveryPageWithoutUsableActions(t *testing.T) {
-	m, backend := start(t, "Windows 后台尚未支持")
+	m, backend := start(t, lang.New("%s 后台尚未支持", "Windows"))
 	for target := pageOverview; target <= pageSettings; target++ {
 		doAndWait(func() {
 			m.open(target)
@@ -295,7 +298,7 @@ func TestUnsupportedPlatformShowsEveryPageWithoutUsableActions(t *testing.T) {
 }
 
 func TestFeaturesTheSystemLacksAreNotOffered(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	state := running()
 	state.Unsupported = []string{"relays", "roots", "discovery", "terminal"}
 	state.Connections.Relays, state.Connections.Roots = nil, nil
@@ -308,7 +311,7 @@ func TestFeaturesTheSystemLacksAreNotOffered(t *testing.T) {
 		if m.nav[pageRoots].Visible() {
 			t.Error("the directory page is offered")
 		}
-		if step := nextStep(state, nil, ""); step.step != stepOpen || strings.Contains(step.detail, "文件夹") || strings.Contains(step.detail, "终端") {
+		if step := nextStep(state, nil, lang.Text{}); step.step != stepOpen || strings.Contains(step.detail, "文件夹") || strings.Contains(step.detail, "终端") {
 			t.Error("the next step needs something absent: ", step)
 		}
 		for _, absent := range []string{"公网网关", "仅发现", "终端"} {
@@ -350,7 +353,7 @@ func TestFeaturesTheSystemLacksAreNotOffered(t *testing.T) {
 }
 
 func TestLoginStartupShowsTheStateTheChangeLeft(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	backend.answers["autostart"] = map[string]string{"autostart": "off"}
 	doAndWait(func() { m.open(pageSettings) })
 	toggle := func() *widget.Check {
@@ -366,7 +369,7 @@ func TestLoginStartupShowsTheStateTheChangeLeft(t *testing.T) {
 	backend.answers["autostart"] = map[string]string{"autostart": "on"}
 	backend.mu.Unlock()
 	doAndWait(func() { toggle().SetChecked(true) })
-	eventually(t, "the toggle on", func() bool { return m.busy == "" && m.autostart == "on" && toggle().Checked })
+	eventually(t, "the toggle on", func() bool { return m.busy.Empty() && m.autostart == "on" && toggle().Checked })
 	if backend.called(`autostart {"enabled":true}`) != 1 {
 		t.Error("the change was not sent once: ", backend.calls)
 	}
@@ -393,7 +396,7 @@ func TestQRKeepsItsQuietZoneAndModules(t *testing.T) {
 }
 
 func TestRailIsNarrowAndOpensPagesByPointerAndKeyboard(t *testing.T) {
-	m, _ := start(t, "")
+	m, _ := start(t, lang.Text{})
 	doAndWait(func() {
 		if width := rail(m.nav).MinSize().Width; width != railWidth {
 			t.Error("rail width: ", width)
@@ -410,7 +413,7 @@ func TestRailIsNarrowAndOpensPagesByPointerAndKeyboard(t *testing.T) {
 }
 
 func TestClosingWithATrayHidesAndEndsThePairingCode(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	m.desktop = &fakeDesktop{tray: true}
 	backend.answers["pair_issue"] = control.Pairing{URI: "deskhelm://pair?v=1&code=sample", Address: "192.168.1.2:8767", ExpiresIn: 120}
 	backend.answers["pair_status"] = map[string]string{"state": "pending"}
@@ -440,7 +443,7 @@ func TestClosingWithATrayHidesAndEndsThePairingCode(t *testing.T) {
 }
 
 func TestTrayMenuFollowsTheService(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	backend.errors["web_sign_in"] = errors.New("连接服务已断开")
 	doAndWait(func() {
 		items := m.trayMenu(m.trayStatus()).Items
@@ -460,12 +463,12 @@ func TestTrayMenuFollowsTheService(t *testing.T) {
 }
 
 func TestRemoteAccessIsPausedFromTheTrayAndResumedInTheWindow(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	doAndWait(func() {
 		m.hide()
 		m.trayMenu(m.trayStatus()).Items[4].Action()
 	})
-	eventually(t, "paused", func() bool { return m.busy == "" && backend.called("remote_pause") == 1 })
+	eventually(t, "paused", func() bool { return m.busy.Empty() && backend.called("remote_pause") == 1 })
 	doAndWait(func() {
 		if !m.hidden {
 			t.Error("pausing opened the window")
@@ -494,7 +497,7 @@ func TestRemoteAccessIsPausedFromTheTrayAndResumedInTheWindow(t *testing.T) {
 }
 
 func TestARefusedFirewallChangeStillStartsTheService(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	backend.errors["lan_allow"] = errors.New("refused")
 	doAndWait(func() {
 		m.apply(&control.State{Service: "stopped", LANBlocked: true}, nil, nil)
@@ -504,7 +507,7 @@ func TestARefusedFirewallChangeStillStartsTheService(t *testing.T) {
 }
 
 func TestCodexIsLinkedOnceAndTheUserIsToldToReopenIt(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	link := func(value string) {
 		state := running()
 		state.CodexLink = value
@@ -539,7 +542,7 @@ func (f *fakeUpdates) Install(_ context.Context, _ *update.Release, service bool
 }
 
 func TestAnUpdateIsOfferedAndInstalledOnlyOnConfirmation(t *testing.T) {
-	m, _ := start(t, "")
+	m, _ := start(t, lang.Text{})
 	updates := &fakeUpdates{latest: "9.9.0"}
 	state := running()
 	state.Version = "9.9.0"
@@ -576,7 +579,7 @@ func TestAnUpdateIsOfferedAndInstalledOnlyOnConfirmation(t *testing.T) {
 }
 
 func TestEveryOverviewCardLeadsSomewhere(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	state := running()
 	state.Connections.Relays = nil
 	state.Connections.Web.Running, state.Connections.LAN.Running = false, false
@@ -626,7 +629,7 @@ func TestEveryOverviewCardLeadsSomewhere(t *testing.T) {
 }
 
 func TestAPastedInvitationIsSentOnceAndItsGatewayCanBeRemoved(t *testing.T) {
-	m, backend := start(t, "")
+	m, backend := start(t, lang.Text{})
 	doAndWait(func() { m.open(pageConnections) })
 	eventually(t, "idle", func() bool { return !m.loading })
 	tap(t, m, "粘贴邀请")
@@ -639,7 +642,7 @@ func TestAPastedInvitationIsSentOnceAndItsGatewayCanBeRemoved(t *testing.T) {
 	})
 	tap(t, m, "连接")
 	eventually(t, "added", func() bool {
-		return m.busy == "" && backend.called(`relay_add {"invitation":"deskhelm-relay:1:sample"}`) == 1
+		return m.busy.Empty() && backend.called(`relay_add {"invitation":"deskhelm-relay:1:sample"}`) == 1
 	})
 	tap(t, m, "移除")
 	if backend.called("relay_remove") != 0 {
@@ -656,7 +659,7 @@ func TestAPastedInvitationIsSentOnceAndItsGatewayCanBeRemoved(t *testing.T) {
 }
 
 func TestTheChosenAppearanceOverridesTheSystemAndIsKept(t *testing.T) {
-	m, _ := start(t, "")
+	m, _ := start(t, lang.Text{})
 	choose := func(name string) {
 		m.page = pageSettings
 		m.render()
@@ -678,7 +681,7 @@ func TestTheChosenAppearanceOverridesTheSystemAndIsKept(t *testing.T) {
 			}
 		}
 		choose("暗色")
-		again := New(m.app, m.backend, "", &fakeDesktop{})
+		again := New(m.app, m.backend, lang.Text{}, &fakeDesktop{})
 		if again.app.Settings().Theme().Color(colorCard, theme.VariantLight) != darkColors[colorCard] {
 			t.Error("the choice was forgotten")
 		}

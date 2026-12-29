@@ -81,6 +81,11 @@ func TestExecQuotesUnusualPaths(t *testing.T) {
 	if !strings.Contains(entry("/x"), "StartupWMClass="+ID+"\n") {
 		t.Error("the window would not match its entry")
 	}
+	for _, line := range []string{"Comment=Manage phone connections to this computer's coding agents\n", "Comment[zh]=管理手机与电脑上编程助手的连接\n"} {
+		if !strings.Contains(entry("/x"), line) {
+			t.Error("missing: ", line)
+		}
+	}
 }
 
 func TestEachBridgeHasItsOwnName(t *testing.T) {
