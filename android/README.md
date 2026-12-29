@@ -119,12 +119,12 @@ integration. To continue a verified Claude conversation, expand **如何继续�
 and tap **复制命令**. Copy it while the row is visible, exit Claude,
 then run the command in the same project on the workstation. The new
 interactive row continues that Claude conversation.
-[Claude Code handoff](../README.md#continue-a-claude-code-session)
+[Claude Code handoff](../docs/guide.md#continue-a-claude-code-session)
 
 If the host has
 only discovered sessions, the app starts with no conversation selected.
 Codex terminals started with the host's shell integration appear in the
-interactive session list. See [host setup](../README.md#start-codex-in-any-terminal-on-linux).
+interactive session list. See [host setup](../docs/guide.md#start-codex-in-any-terminal-on-linux).
 Tap the menu or swipe right within the conversation to open the session
 drawer. The drawer puts pending requests first. Tap a request to open its
 conversation and jump to the request. Swipe left within the drawer, tap

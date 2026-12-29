@@ -171,6 +171,8 @@ permissions and stop cyclic delegation within the same task.
 - `configurator/`, `hardware/`, and `firmware/`: future device work.
 - `tests/`: cross-component, compatibility, and replay tests.
 - `docs/`: research, architecture, product, software, hardware, and ADRs.
+  `README*.md` stay a short introduction; usage details go in
+  `docs/guide.md` and `docs/guide.zh-CN.md`.
 - `tools/`: the user launcher, the PTY relay, the web page's browser check,
   and voice diagnostics and benchmark runners.
 
