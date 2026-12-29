@@ -1,5 +1,6 @@
 package io.deskhelm.android;
 
+import static io.deskhelm.android.Language.text;
 import static io.deskhelm.android.MainActivity.available;
 import static io.deskhelm.android.MainActivity.capability;
 import static io.deskhelm.android.MainActivity.liveTicket;
@@ -60,7 +61,8 @@ final class TranscriptView extends FrameLayout {
         OperatorClient.SessionImages images(String key, String epoch);
         boolean canRespond(String key, String epoch, String approvalId, boolean question);
         boolean canDismiss(String key, String epoch, String approvalId);
-        String responseState(String key, String epoch, String approvalId);
+        /** A string resource, or 0 when there is nothing to say. */
+        int responseState(String key, String epoch, String approvalId);
         void respond(String kind, String key, String epoch, String approvalId, JSONObject answers);
         AnswerDraft draft(String sessionKey, String questionKey, int defaultChoice);
         // A queued prompt is withdrawn or sent into the running turn by its id (ADR 0059).
@@ -80,8 +82,8 @@ final class TranscriptView extends FrameLayout {
             return false;
         }
 
-        @Override public final String responseState(String key, String epoch, String approvalId) {
-            return "";
+        @Override public final int responseState(String key, String epoch, String approvalId) {
+            return 0;
         }
 
         @Override public final void respond(String kind, String key, String epoch, String approvalId, JSONObject answers) {}
@@ -183,7 +185,7 @@ final class TranscriptView extends FrameLayout {
         scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> updateScrollControls());
         addView(scroll, new FrameLayout.LayoutParams(MATCH, MATCH));
 
-        latest = ui.iconButton(OperatorUi.Icon.ARROW_DOWN, "回到最新消息");
+        latest = ui.iconButton(OperatorUi.Icon.ARROW_DOWN, text(R.string.scroll_latest));
         latest.setTooltipText(latest.getContentDescription());
         latest.setScaleType(ImageView.ScaleType.CENTER);
         latest.setBackground(new InsetDrawable(ui.touch(ui.dark ? ui.raised : ui.background,
@@ -252,11 +254,11 @@ final class TranscriptView extends FrameLayout {
         expandedCode.keySet().removeIf(sessionKey -> MainActivity.findSession(snapshot, sessionKey) == null);
         Map<String, JSONObject> wanted = new LinkedHashMap<>();
         if (session == null) {
-            wanted.put("empty", message(selected ? "这个会话已结束。请从会话列表选择活动会话。" : "选择会话以查看最近活动。"));
+            wanted.put("empty", message(selected ? text(R.string.transcript_ended) : text(R.string.transcript_choose)));
         } else if (presenceOnly(session)) {
-            wanted.put("empty", message("请在原生终端查看对话或继续操作。"));
+            wanted.put("empty", message(text(R.string.transcript_native)));
         } else {
-            wanted.put("recent", message("最近活动"));
+            wanted.put("recent", message(text(R.string.transcript_recent)));
             Set<String> represented = new HashSet<>();
             Map<String, JSONObject> waiting = new LinkedHashMap<>();
             boolean hasReply = false;
@@ -298,10 +300,10 @@ final class TranscriptView extends FrameLayout {
                 wanted.put((input ? "i:" : "a:") + id, fallback);
             }
             if (session.optBoolean("attention") && !approval) {
-                wanted.put("attention", message("Agent 在等待批准。请在 Agent 自己的界面里处理。"));
+                wanted.put("attention", message(text(R.string.transcript_attention)));
             }
             wanted.putAll(waiting);
-            if (wanted.size() == 1) wanted.put("empty", message("还没有新的活动。"));
+            if (wanted.size() == 1) wanted.put("empty", message(text(R.string.transcript_empty)));
         }
         Set<String> tools = expandedTools.get(key);
         if (tools != null && tools.retainAll(wanted.keySet()) && tools.isEmpty()) expandedTools.remove(key);
@@ -470,7 +472,7 @@ final class TranscriptView extends FrameLayout {
     }
 
     private static String messageBody(JSONObject item) {
-        return first(string(item, "text"), item.optBoolean("streaming") ? "正在回复…" : "");
+        return first(string(item, "text"), item.optBoolean("streaming") ? text(R.string.replying) : "");
     }
 
     private static boolean streamReply(JSONObject item) {
@@ -496,7 +498,7 @@ final class TranscriptView extends FrameLayout {
             bubble.setBackground(ui.shape(ui.raised, 0, 16));
             bubble.setLineSpacing(ui.dp(4), 1);
             bubble.setHighlightColor(ui.tinted);
-            bubble.setContentDescription("你：" + body);
+            bubble.setContentDescription(text(R.string.message_from_you, body));
             ui.pad(bubble, 14, 10, 14, 10);
             if (!item.has("images")) return new Node(bubble, signature, null);
             LinearLayout group = ui.column();
@@ -530,11 +532,11 @@ final class TranscriptView extends FrameLayout {
     private Node queued(String itemId, JSONObject item, JSONObject session, JSONObject snapshot, String signature) {
         boolean failed = "failed".equals(string(item, "status"));
         String text = string(item, "text");
-        String state = failed ? word(snapshot, "queue", string(item, "outcome"), "没有发出")
-                : word(snapshot, "queue", "queued", "排队中 · 这一轮结束后发送");
-        if (item.optBoolean("attachment")) state = "带附件 · " + state;
+        String state = failed ? word(snapshot, "queue", string(item, "outcome"), text(R.string.queued_unsent))
+                : word(snapshot, "queue", "queued", text(R.string.queued_waiting));
+        if (item.optBoolean("attachment")) state = text(R.string.queued_with_attachment, state);
         LinearLayout block = ui.column();
-        TextView bubble = selectable(first(text, "附件"), 16, ui.text);
+        TextView bubble = selectable(first(text, text(R.string.attachment)), 16, ui.text);
         LinearLayout.LayoutParams bubbleParams = new LinearLayout.LayoutParams(WRAP, WRAP);
         bubbleParams.gravity = Gravity.END;
         bubbleParams.setMarginStart(ui.dp(48));
@@ -542,7 +544,7 @@ final class TranscriptView extends FrameLayout {
         bubble.setBackground(ui.shape(ui.background, failed ? ui.error : ui.outline, 16));
         bubble.setLineSpacing(ui.dp(4), 1);
         bubble.setHighlightColor(ui.tinted);
-        bubble.setContentDescription((failed ? "没有发出：" : "排队中：") + text);
+        bubble.setContentDescription(text(failed ? R.string.queued_unsent_text : R.string.queued_waiting_text, text));
         ui.pad(bubble, 14, 10, 14, 10);
         block.addView(bubble, bubbleParams);
         TextView note = ui.label(state, 13, failed ? ui.error : ui.secondary);
@@ -557,23 +559,23 @@ final class TranscriptView extends FrameLayout {
         List<Button> buttons = new ArrayList<>();
         if (failed) {
             if (!text.isEmpty()) {
-                Button back = queueButton("放回输入框");
+                Button back = queueButton(text(R.string.queued_put_back));
                 back.setOnClickListener(view -> actions.clearUnsent(key, epoch, itemId, text));
                 row.addView(back);
             }
-            Button clear = queueButton("移除");
+            Button clear = queueButton(text(R.string.remove));
             clear.setOnClickListener(view -> actions.clearUnsent(key, epoch, itemId, ""));
             row.addView(clear);
         } else {
             if (available(session, "steer_prompt")) {
-                Button now = queueButton("立即发送");
-                now.setContentDescription("立即发送这条排队的消息");
+                Button now = queueButton(text(R.string.send_now));
+                now.setContentDescription(text(R.string.queued_send_now));
                 now.setOnClickListener(view -> actions.changeQueued("steer_prompt", key, epoch, promptId, text));
                 buttons.add(now);
                 row.addView(now);
             }
-            Button withdraw = queueButton("撤回");
-            withdraw.setContentDescription("撤回这条排队的消息");
+            Button withdraw = queueButton(text(R.string.queued_withdraw));
+            withdraw.setContentDescription(text(R.string.queued_withdraw_description));
             withdraw.setOnClickListener(view -> actions.changeQueued("withdraw_prompt", key, epoch, promptId, text));
             buttons.add(withdraw);
             row.addView(withdraw);
@@ -601,11 +603,11 @@ final class TranscriptView extends FrameLayout {
         String status = string(item, "status");
         String state = word(snapshot, "tool_status", status, status);
         if ("failed".equals(status) && item.opt("exit_code") instanceof Number) {
-            state = word(snapshot, "tool_status", "exit", "退出码 {code}")
+            state = word(snapshot, "tool_status", "exit", text(R.string.tool_exit_code))
                     .replace("{code}", item.opt("exit_code").toString());
         }
 
-        String name = word(snapshot, "tool", kind, first(kind, "工具"));
+        String name = word(snapshot, "tool", kind, first(kind, text(R.string.tool)));
         String title = string(item, "title");
         String output = string(item, "output");
         Button toggle = disclosureButton(ui.surface);
@@ -626,10 +628,10 @@ final class TranscriptView extends FrameLayout {
         Runnable addDetails = () -> {
             if (!title.isEmpty()) ui.add(detail, codeBlock(title, false), 8);
             if (item.optBoolean("truncated")) {
-                ui.add(detail, ui.label("前面的输出已省略。", 13, ui.secondary), 6);
+                ui.add(detail, ui.label(text(R.string.tool_truncated), 13, ui.secondary), 6);
             }
             if (output.isEmpty()) {
-                ui.add(detail, ui.label("running".equals(status) ? "还没有输出" : "没有输出", 13, ui.secondary), 6);
+                ui.add(detail, ui.label("running".equals(status) ? text(R.string.tool_no_output_yet) : text(R.string.tool_no_output), 13, ui.secondary), 6);
             } else {
                 ui.add(detail, codeBlock(output, "file_change".equals(kind) || output.startsWith("diff --git ")), 8);
             }
@@ -638,7 +640,7 @@ final class TranscriptView extends FrameLayout {
             if (open && detail.getChildCount() == 0) addDetails.run();
             detail.setVisibility(open ? View.VISIBLE : View.GONE);
             excerpt.setVisibility(open ? View.GONE : View.VISIBLE);
-            showDisclosure(toggle, open, "", name);
+            showDisclosure(toggle, open, false, name);
             sticky.setExpanded(open);
         };
         showDetails.accept(expanded);
@@ -655,23 +657,23 @@ final class TranscriptView extends FrameLayout {
                           JSONObject snapshot, String signature) {
         String id = string(item, "approval_id");
         LinearLayout card = card(ticket == null ? ui.surface : ui.warningSurface);
-        TextView heading = ui.heading(ticket == null ? "批准请求" : "需要批准", 18);
+        TextView heading = ui.heading(ticket == null ? text(R.string.approval_past) : text(R.string.approval_needed), 18);
         if (ticket != null) heading.setTextColor(ui.warning);
         ui.add(card, heading, 0);
-        String summary = first(string(item, "summary"), "Agent 请求执行一个操作");
+        String summary = first(string(item, "summary"), text(R.string.approval_summary));
         ui.add(card, selectable(summary, 15, ui.text), 4);
         String detail = string(item, "detail");
         if (!detail.isEmpty()) ui.add(card, collapsibleCode(new CodeKey(itemId, 0), detail), 10);
         boolean answerable = ticket != null && ticket.optBoolean("answerable")
                 && "answerable".equals(capability(session, "approvals"));
         if (!answerable) {
-            String state = ticket == null ? resolution(item, snapshot, false) : "请在 Agent 自己的界面里处理。";
+            String state = ticket == null ? resolution(item, snapshot, false) : text(R.string.approval_in_agent);
             ui.add(card, ui.label(state, 14, ui.secondary), 6);
             return new Node(card, signature, null);
         }
         LinearLayout row = ui.row();
-        Button approve = ui.button("批准一次", true);
-        Button reject = ui.button("拒绝", false);
+        Button approve = ui.button(text(R.string.approve_once), true);
+        Button reject = ui.button(text(R.string.reject), false);
         reject.setBackground(ui.touch(ui.background, 0, 12));
         row.addView(approve, new LinearLayout.LayoutParams(0, WRAP, 1));
         LinearLayout.LayoutParams rejection = new LinearLayout.LayoutParams(0, WRAP, 1);
@@ -705,17 +707,17 @@ final class TranscriptView extends FrameLayout {
                           JSONObject snapshot, String signature) {
         String id = string(item, "approval_id");
         LinearLayout card = card(ticket == null ? ui.surface : ui.warningSurface);
-        TextView heading = ui.heading(ticket == null ? "Agent 的提问" : "Agent 在提问", 18);
+        TextView heading = ui.heading(ticket == null ? text(R.string.question_past) : text(R.string.question_open), 18);
         if (ticket != null) heading.setTextColor(ui.warning);
         String key = showingKey;
         String epoch = showingEpoch;
         Runnable syncClear;
         if (MainActivity.dismissible(ticket)) {
-            ImageButton clear = ui.iconButton(OperatorUi.Icon.CLOSE, "清除提问提醒", 0, ui.warning);
+            ImageButton clear = ui.iconButton(OperatorUi.Icon.CLOSE, text(R.string.clear_question), 0, ui.warning);
             syncClear = () -> ui.enable(clear, actions.canDismiss(key, epoch, id));
             LinearLayout header = ui.row();
             header.addView(heading, new LinearLayout.LayoutParams(0, WRAP, 1));
-            clear.setTooltipText("标记为已处理，不发送回答");
+            clear.setTooltipText(text(R.string.clear_question_hint));
             clear.setOnClickListener(view -> actions.respond("dismiss_input", key, epoch, id, null));
             header.addView(clear, ui.dp(48), ui.dp(48));
             ui.add(card, header, 0);
@@ -740,15 +742,15 @@ final class TranscriptView extends FrameLayout {
                 if (answers.length() > 0 && !question.optBoolean("secret")) {
                     List<String> text = new ArrayList<>();
                     for (int entry = 0; entry < answers.length(); entry++) text.add(answers.optString(entry));
-                    ui.add(card, selectable("回答：" + TextUtils.join("；", text), 15, ui.text), 4);
+                    ui.add(card, selectable(text(R.string.question_answer, TextUtils.join(text(R.string.answer_separator), text)), 15, ui.text), 4);
                 }
             }
-            String state = ticket == null ? resolution(item, snapshot, true) : "请在 Agent 自己的界面里回答。";
+            String state = ticket == null ? resolution(item, snapshot, true) : text(R.string.question_in_agent);
             ui.add(card, ui.label(state, 14, ui.secondary), 8);
             return new Node(card, signature, syncClear);
         }
 
-        Button submit = ui.button("提交回答", true);
+        Button submit = ui.button(text(R.string.question_submit), true);
         List<QuestionField> fields = new ArrayList<>();
         Runnable sync = () -> ui.enable(submit, collect(fields) != null && actions.canRespond(key, epoch, id, true));
         for (int index = 0; index < questions.length(); index++) {
@@ -779,13 +781,14 @@ final class TranscriptView extends FrameLayout {
         return feedback;
     }
 
-    private void syncFeedback(TextView feedback, String state) {
-        if (state.contentEquals(feedback.getText())) return;
+    private void syncFeedback(TextView feedback, int state) {
+        if (Integer.valueOf(state).equals(feedback.getTag())) return;
+        feedback.setTag(state);
         // The conversation notice already announces a received command result.
-        feedback.setAccessibilityLiveRegion("正在提交…".equals(state)
+        feedback.setAccessibilityLiveRegion(state == R.string.request_submitting
                 ? View.ACCESSIBILITY_LIVE_REGION_POLITE : View.ACCESSIBILITY_LIVE_REGION_NONE);
-        feedback.setVisibility(state.isEmpty() ? View.GONE : View.VISIBLE);
-        feedback.setText(state);
+        feedback.setVisibility(state == 0 ? View.GONE : View.VISIBLE);
+        feedback.setText(state == 0 ? "" : text(state));
     }
 
     private final class QuestionField {
@@ -806,16 +809,16 @@ final class TranscriptView extends FrameLayout {
             if (draft.choice >= options.length() || (draft.choice < 0 && !other)) {
                 draft.choice = options.length() > 0 ? 0 : -1;
             }
-            String title = questionTitle(question) + (multi ? "（可多选）" : "");
+            String title = multi ? text(R.string.question_multiple, questionTitle(question)) : questionTitle(question);
             ui.add(root, ui.heading(title, 15), 0);
 
             if (other) {
-                text = ui.editor(options.length() > 0 ? "输入其他回答" : "输入回答", 2 * MAX_ANSWER_CHARS);
+                text = ui.editor(options.length() > 0 ? text(R.string.answer_other_hint) : text(R.string.answer_hint), 2 * MAX_ANSWER_CHARS);
                 text.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
                 text.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
                 text.setMaxLines(4);
                 text.setMinHeight(ui.dp(48));
-                text.setContentDescription(title + "，输入回答");
+                text.setContentDescription(text(R.string.pair, title, text(R.string.answer_hint)));
                 text.setText(draft.text);
                 text.setVisibility(selected(-1) ? View.VISIBLE : View.GONE);
                 MainActivity.watch(text, () -> {
@@ -830,7 +833,7 @@ final class TranscriptView extends FrameLayout {
                     JSONObject option = options.optJSONObject(index);
                     addCheck(index, joinLines(string(option, "label"), string(option, "description")), sync);
                 }
-                if (other) addCheck(-1, "其他回答", sync);
+                if (other) addCheck(-1, text(R.string.answer_other), sync);
             } else if (options.length() > 0) {
                 RadioGroup group = new RadioGroup(ui.context);
                 List<Integer> ids = new ArrayList<>();
@@ -838,7 +841,7 @@ final class TranscriptView extends FrameLayout {
                     JSONObject option = options.optJSONObject(index);
                     ids.add(addOption(group, joinLines(string(option, "label"), string(option, "description"))));
                 }
-                if (other) ids.add(addOption(group, "其他回答"));
+                if (other) ids.add(addOption(group, text(R.string.answer_other)));
                 int chosen = draft.choice < 0 ? options.length() : draft.choice;
                 group.check(ids.get(chosen));
                 group.setOnCheckedChangeListener((buttons, selected) -> {
@@ -925,9 +928,9 @@ final class TranscriptView extends FrameLayout {
         } else if (question && "native".equals(resolution)) {
             resolution = "answered_native";
         }
-        String result = word(snapshot, "resolution", resolution, "等待状态更新");
+        String result = word(snapshot, "resolution", resolution, text(R.string.resolution_waiting));
         return item.optBoolean("uncertain")
-                ? result + "，" + word(snapshot, "resolution", "uncertain", "结果未知")
+                ? text(R.string.pair, result, word(snapshot, "resolution", "uncertain", text(R.string.resolution_uncertain)))
                 : result;
     }
 
@@ -962,7 +965,7 @@ final class TranscriptView extends FrameLayout {
 
         Consumer<Boolean> showCode = open -> {
             content.setText(open ? value : preview);
-            showDisclosure(toggle, open, "代码", "代码块");
+            showDisclosure(toggle, open, true, text(R.string.code_block));
             sticky.setExpanded(open);
         };
         String key = showingKey;
@@ -1001,10 +1004,10 @@ final class TranscriptView extends FrameLayout {
         return toggle;
     }
 
-    private void showDisclosure(Button toggle, boolean open, String label, String subject) {
-        String action = open ? "收起" : "展开";
-        toggle.setText(action + label);
-        toggle.setContentDescription(action + subject);
+    private void showDisclosure(Button toggle, boolean open, boolean code, String subject) {
+        toggle.setText(text(code ? open ? R.string.code_collapse : R.string.code_expand
+                : open ? R.string.collapse : R.string.expand));
+        toggle.setContentDescription(text(open ? R.string.collapse_subject : R.string.expand_subject, subject));
         ui.endIcon(toggle, open ? OperatorUi.Icon.CHEVRON_UP : OperatorUi.Icon.CHEVRON_DOWN, ui.accent);
         toggle.setCompoundDrawablePadding(ui.dp(2));
     }

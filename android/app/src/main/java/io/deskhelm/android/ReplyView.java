@@ -1,5 +1,6 @@
 package io.deskhelm.android;
 
+import static io.deskhelm.android.Language.text;
 import static io.deskhelm.android.OperatorUi.WRAP;
 
 import android.content.ActivityNotFoundException;
@@ -207,7 +208,7 @@ final class ReplyView {
             try {
                 view.getContext().startActivity(intent);
             } catch (ActivityNotFoundException | SecurityException exception) {
-                Toast.makeText(view.getContext(), "没有应用可以打开此链接。", Toast.LENGTH_SHORT).show();
+                Toast.makeText(view.getContext(), text(R.string.link_no_app), Toast.LENGTH_SHORT).show();
             }
         }
     }

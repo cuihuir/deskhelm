@@ -1,5 +1,6 @@
 package io.deskhelm.android;
 
+import static io.deskhelm.android.Language.text;
 import static io.deskhelm.android.OperatorUi.array;
 import static io.deskhelm.android.OperatorUi.first;
 import static io.deskhelm.android.OperatorUi.string;
@@ -40,6 +41,9 @@ final class SessionAlerts {
     // Session key -> its latest finished turn.
     private final Map<String, String> turns = new HashMap<>();
     private String scope = "";
+    private String language = Language.code();
+    // Set while notifications already shown are only worded again.
+    private boolean rewording;
 
     SessionAlerts(Context context) {
         this.context = context.getApplicationContext();
@@ -48,27 +52,32 @@ final class SessionAlerts {
         manager.cancelAll();
     }
 
+    /** Channels made in another language take the new names; before the first use there are none. */
+    static void renameChannels(Context context) {
+        if (context.getSystemService(NotificationManager.class).getNotificationChannel(WATCH) != null) channels(context);
+    }
+
     static void channels(Context context) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        NotificationChannel watch = new NotificationChannel(WATCH, "后台连接", NotificationManager.IMPORTANCE_LOW);
+        NotificationChannel watch = new NotificationChannel(WATCH, text(R.string.channel_watch), NotificationManager.IMPORTANCE_LOW);
         watch.setShowBadge(false);
         manager.createNotificationChannel(watch);
         manager.createNotificationChannel(
-                new NotificationChannel(NEEDS, "等待批准或回答", NotificationManager.IMPORTANCE_HIGH));
+                new NotificationChannel(NEEDS, text(R.string.channel_needs), NotificationManager.IMPORTANCE_HIGH));
         manager.createNotificationChannel(
-                new NotificationChannel(DONE, "一轮结束", NotificationManager.IMPORTANCE_DEFAULT));
+                new NotificationChannel(DONE, text(R.string.channel_done), NotificationManager.IMPORTANCE_DEFAULT));
     }
 
     static Notification watching(Context context, String text, Intent stop) {
         return new Notification.Builder(context, WATCH)
                 .setSmallIcon(R.drawable.notification)
-                .setContentTitle("会话通知已开启")
+                .setContentTitle(text(R.string.watch_title))
                 .setGroup(WATCH)
                 .setContentText(text)
                 .setOngoing(true)
                 .setShowWhen(false)
                 .setContentIntent(PendingIntent.getActivity(context, 0, open(context), PendingIntent.FLAG_IMMUTABLE))
-                .addAction(new Notification.Action.Builder(null, "关闭通知",
+                .addAction(new Notification.Action.Builder(null, text(R.string.watch_stop),
                         PendingIntent.getService(context, 0, stop, PendingIntent.FLAG_IMMUTABLE)).build())
                 .build();
     }
@@ -94,6 +103,8 @@ final class SessionAlerts {
             clear();
             scope = next;
         }
+        rewording = !language.equals(Language.code());
+        language = Language.code();
         Map<String, String> wanted = new HashMap<>();
         Set<String> present = new HashSet<>();
         Set<String> tickets = new HashSet<>();
@@ -109,14 +120,14 @@ final class SessionAlerts {
                 String id = string(ticket, "approval_id");
                 approval |= !"input".equals(string(ticket, "kind"));
                 tickets.add(id);
-                if (known.add(id) && !seen) ticket(host, snapshot, session, ticket);
+                if ((known.add(id) || again(id)) && !seen) ticket(host, snapshot, session, ticket);
                 if (!seen) wanted.put(id, key);
             }
             String attention = "attention:" + key;
             if (session.optBoolean("attention") && !approval) {
                 tickets.add(attention);
-                if (known.add(attention) && !seen) {
-                    post(attention, key, needs(host, session, attention, "等待批准", "请在电脑的 Agent 界面里处理。").build());
+                if ((known.add(attention) || again(attention)) && !seen) {
+                    post(attention, key, needs(host, session, attention, text(R.string.waiting_approval), text(R.string.alert_in_agent)).build());
                 }
                 if (!seen) wanted.put(attention, key);
             }
@@ -129,10 +140,10 @@ final class SessionAlerts {
             // A session met for the first time only sets where to start from.
             String before = turns.get(key);
             if (before == null || seen || !busy) turns.put(key, last);
-            if (before != null && !before.equals(last) && !last.isEmpty() && !busy && !seen
+            if ((before != null && !before.equals(last) || again(tag)) && !last.isEmpty() && !busy && !seen
                     && !"interrupted".equals(string(turn, "status"))) {
                 boolean failed = "failed".equals(string(turn, "status"));
-                post(tag, key, builder(host, DONE, session, tag, failed ? "这一轮失败" : "这一轮已完成",
+                post(tag, key, builder(host, DONE, session, tag, failed ? text(R.string.alert_turn_failed) : text(R.string.alert_turn_done),
                         string(session, "preview")).build());
             }
             if (posted.containsKey(tag) && !busy && !seen) wanted.put(tag, key);
@@ -146,6 +157,11 @@ final class SessionAlerts {
             manager.cancel(tag, ALERT_ID);
             tags.remove();
         }
+        rewording = false;
+    }
+
+    private boolean again(String tag) {
+        return rewording && posted.containsKey(tag);
     }
 
     /** Says how a decision taken on a notification went, unless its request has already left. */
@@ -161,7 +177,7 @@ final class SessionAlerts {
     private void ticket(String host, JSONObject snapshot, JSONObject session, JSONObject ticket) {
         boolean input = "input".equals(string(ticket, "kind"));
         String id = string(ticket, "approval_id");
-        Notification.Builder builder = needs(host, session, id, input ? "Agent 在提问" : "等待批准",
+        Notification.Builder builder = needs(host, session, id, input ? text(R.string.question_open) : text(R.string.waiting_approval),
                 MainActivity.ticketDetail(snapshot, session, ticket));
         if (!input) actions(builder, host, snapshot, session, ticket);
         post(id, string(session, "key"), builder.build());
@@ -176,7 +192,7 @@ final class SessionAlerts {
                     .putExtra("kind", kind).putExtra("host", host).putExtra("epoch", string(snapshot, "epoch"))
                     .putExtra("key", string(session, "key")).putExtra("approval", id);
             Notification.Action.Builder action = new Notification.Action.Builder(null,
-                    "approve".equals(kind) ? "批准一次" : "拒绝",
+                    "approve".equals(kind) ? text(R.string.approve_once) : text(R.string.reject),
                     PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
             if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true);
             builder.addAction(action.build());
@@ -202,11 +218,12 @@ final class SessionAlerts {
                 .setSubText(MainActivity.sessionAgent(session))
                 // Android folds ungrouped ones together, which would hide the buttons.
                 .setGroup(tag)
-                .setContentText(first(text, "点开查看"))
-                .setStyle(new Notification.BigTextStyle().bigText(first(text, "点开查看")))
+                .setContentText(first(text, text(R.string.alert_open)))
+                .setStyle(new Notification.BigTextStyle().bigText(first(text, text(R.string.alert_open))))
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setPublicVersion(hidden)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(rewording)
                 .setContentIntent(PendingIntent.getActivity(context, 0, tap,
                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
     }

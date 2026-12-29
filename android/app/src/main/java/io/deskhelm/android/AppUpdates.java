@@ -14,16 +14,14 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import java.io.FileInputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -48,11 +46,13 @@ public final class AppUpdates extends Application {
     private boolean reviewed;
     private boolean deferred;
     private String installedVersion = "";
-    private List<String> installedNotes = Collections.emptyList();
+    private ReleaseNotes installedNotes = ReleaseNotes.NONE;
     private boolean showInstalledNotes;
     private boolean pausedWithDraft;
     private int checking;
-    private String status = "";
+    // A string resource and its values, or 0; worded when it is shown.
+    private int status;
+    private Object[] statusValues = {};
 
     static AppUpdates get(Context context) {
         return (AppUpdates) context.getApplicationContext();
@@ -60,22 +60,26 @@ public final class AppUpdates extends Application {
 
     @Override public void onCreate() {
         super.onCreate();
+        Language.refresh(this);
         prefs = getSharedPreferences("app_updates", Context.MODE_PRIVATE);
         try {
             PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
             installedVersion = info.versionName;
-            try (InputStream in = getAssets().open(ReleaseNotes.ASSET)) {
-                installedNotes = ReleaseNotes.read(in, installedVersion);
-            }
-            showInstalledNotes = info.lastUpdateTime > info.firstInstallTime && !installedNotes.isEmpty()
+            installedNotes = ReleaseNotes.load(getAssets()::open, installedVersion);
+            showInstalledNotes = info.lastUpdateTime > info.firstInstallTime && !installedNotes().isEmpty()
                     && !installedVersion.equals(prefs.getString("notes_seen", ""));
-        } catch (IOException | PackageManager.NameNotFoundException ignored) {
+        } catch (PackageManager.NameNotFoundException ignored) {
             // Checking for an update does not depend on local release notes.
         }
     }
 
+    @Override public void onConfigurationChanged(Configuration next) {
+        super.onConfigurationChanged(next);
+        Language.refresh(this);
+    }
+
     String installedVersion() { return installedVersion; }
-    List<String> installedNotes() { return installedNotes; }
+    List<String> installedNotes() { return installedNotes.in(Language.code()); }
 
     boolean enabled() { return prefs.getBoolean("auto", true); }
     boolean busy() { return busy; }
@@ -91,8 +95,8 @@ public final class AppUpdates extends Application {
     }
 
     String status() {
-        if (!status.isEmpty()) return status;
-        return enabled() ? "每 12 小时检查 GitHub 正式版，有新版时自动下载并尝试安装。" : "自动更新已关闭。";
+        if (status != 0) return Language.text(status, statusValues);
+        return Language.text(enabled() ? R.string.updates_auto_on : R.string.updates_auto_off);
     }
 
     void setEnabled(boolean enabled) {
@@ -108,7 +112,7 @@ public final class AppUpdates extends Application {
             deferred = false;
             fetching = showProgress = false;
             busy = false;
-            setStatus("");
+            setStatus(0);
         } else if (enabled) {
             prefs.edit().remove("checked").apply();
             check(false, null);
@@ -169,8 +173,9 @@ public final class AppUpdates extends Application {
         check(true, null);
     }
 
-    private void setStatus(String text) {
+    private void setStatus(int text, Object... values) {
         status = text;
+        statusValues = values;
         if (foreground != null) foreground.refreshUpdates();
     }
 
@@ -192,24 +197,25 @@ public final class AppUpdates extends Application {
         busy = true;
         ready = null;
         prefs.edit().putLong("checked", now).apply();
-        setStatus("正在检查 GitHub 正式版…");
+        setStatus(R.string.update_checking);
         worker.execute(() -> {
             ReleaseApk result = null;
-            String message = "已是最新版本。";
+            int message = R.string.update_latest;
             try {
                 result = ReleaseApk.latest(this, (version, bytes, size) -> main.post(() -> {
                     if (generation != checking || !fetching) return;
                     received = bytes;
                     total = size;
-                    setStatus(bytes == size ? "正在验证安装包…" : "正在下载 DeskHelm " + version);
+                    if (bytes == size) setStatus(R.string.update_verifying);
+                    else setStatus(R.string.update_downloading, version);
                 }));
             } catch (SecurityException mismatch) {
-                message = "签名与当前应用不同，无法覆盖安装。";
+                message = R.string.update_wrong_signature;
             } catch (Exception failed) {
-                message = "无法获取或验证更新，请稍后重试。";
+                message = R.string.update_failed;
             }
             ReleaseApk apk = result;
-            String text = message;
+            int text = message;
             main.post(() -> {
                 if (generation == checking) {
                     fetching = busy = false;
@@ -220,7 +226,7 @@ public final class AppUpdates extends Application {
                         manual = false;
                         setStatus(text);
                     } else {
-                        setStatus("已验证版本 " + apk.version + "，等待安装。");
+                        setStatus(R.string.update_ready, apk.version);
                         advance();
                     }
                 }
@@ -238,7 +244,7 @@ public final class AppUpdates extends Application {
     private void advance() {
         if (deferred || busy || (!manual && !enabled()) || (confirmation == null && ready == null)) return;
         if (!safe()) {
-            setStatus("已暂缓更新。请先处理草稿或待提交的操作，再检查更新。");
+            setStatus(R.string.update_paused);
             return;
         }
         if (confirmation != null) {
@@ -248,10 +254,10 @@ public final class AppUpdates extends Application {
             try {
                 foreground.startActivity(prompt);
                 busy = true;
-                setStatus("请在系统安装页面确认更新。");
+                setStatus(R.string.update_confirm);
             } catch (RuntimeException unavailable) {
                 abandon(getPackageManager().getPackageInstaller(), prefs.getInt("session", -1));
-                finishUpdate("无法打开系统安装页面，请稍后重试。");
+                finishUpdate(R.string.update_no_installer);
             }
             return;
         }
@@ -259,10 +265,10 @@ public final class AppUpdates extends Application {
         if (needsPermission || (manual && !reviewed)) {
             if (foreground == null || foreground.showingUpdateDialog()) return;
             if (reviewed) {
-                deferInstall("未获得安装权限，请点「安装更新」重新授权。");
+                deferInstall(R.string.update_permission_missing);
                 return;
             }
-            if (needsPermission) setStatus("系统需要允许 DeskHelm 安装应用。");
+            if (needsPermission) setStatus(R.string.update_permission_needed);
             foreground.offerUpdate(ready, needsPermission, () -> {
                 reviewed = true;
                 if (!needsPermission) {
@@ -273,15 +279,15 @@ public final class AppUpdates extends Application {
                     if (foreground != null) foreground.startActivity(new Intent(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
                 } catch (RuntimeException unavailable) {
-                    finishUpdate("请在系统设置中允许 DeskHelm 安装应用。");
+                    finishUpdate(R.string.update_permission_settings);
                 }
-            }, () -> deferInstall("安装包已验证，可稍后点「安装更新」。"));
+            }, () -> deferInstall(R.string.update_later));
             return;
         }
         if (foreground == null && Build.VERSION.SDK_INT < 31) return;
         busy = true;
         showProgress = manual;
-        setStatus("正在安装 " + ready.version + "…");
+        setStatus(R.string.update_installing, ready.version);
         ReleaseApk apk = ready;
         int generation = checking;
         boolean previewed = reviewed;
@@ -316,7 +322,7 @@ public final class AppUpdates extends Application {
         } catch (Exception failed) {
             if (id != -1) abandon(installer, id);
             main.post(() -> {
-                if (generation == checking) finishUpdate("无法准备更新，请检查可用空间并重试。");
+                if (generation == checking) finishUpdate(R.string.update_prepare_failed);
             });
         }
     }
@@ -326,7 +332,7 @@ public final class AppUpdates extends Application {
             abandon(installer, id);
             if (generation == checking) {
                 busy = showProgress = false;
-                setStatus("已暂缓更新，请先处理草稿或待提交的操作。");
+                setStatus(R.string.update_paused_short);
             }
             return;
         }
@@ -339,7 +345,7 @@ public final class AppUpdates extends Application {
             session.commit(result.getIntentSender());
         } catch (Exception failed) {
             abandon(installer, id);
-            finishUpdate("系统未接受更新，请检查安装权限。");
+            finishUpdate(R.string.update_refused);
         }
     }
 
@@ -351,9 +357,9 @@ public final class AppUpdates extends Application {
         }
     }
 
-    private void deferInstall(String text) {
+    private void deferInstall(int text) {
         if (ready == null || !ready.file.isFile()) {
-            finishUpdate("安装包不可用，请重新检查更新。");
+            finishUpdate(R.string.update_package_missing);
             return;
         }
         prefs.edit().remove("session").putBoolean("waiting", false).apply();
@@ -363,7 +369,7 @@ public final class AppUpdates extends Application {
         setStatus(text);
     }
 
-    private void finishUpdate(String text) {
+    private void finishUpdate(int text) {
         deferred = false;
         prefs.edit().remove("session").putBoolean("waiting", false).apply();
         busy = showProgress = false;
@@ -383,17 +389,17 @@ public final class AppUpdates extends Application {
             if (confirmation != null) {
                 busy = showProgress = false;
                 prefs.edit().putBoolean("waiting", true).apply();
-                setStatus("等待系统安装确认。");
+                setStatus(R.string.update_waiting_confirm);
                 advance();
                 return;
             }
         }
         if (code == PackageInstaller.STATUS_SUCCESS) {
-            finishUpdate("已更新。");
+            finishUpdate(R.string.update_done);
         } else if (code == PackageInstaller.STATUS_FAILURE_ABORTED) {
-            deferInstall("系统取消或拒绝了安装。可点「安装更新」重试，或从 GitHub 下载 APK 覆盖安装。");
+            deferInstall(R.string.update_aborted);
         } else {
-            deferInstall("系统未能安装更新，可点「安装更新」重试。");
+            deferInstall(R.string.update_install_failed);
         }
     }
 

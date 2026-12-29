@@ -1,5 +1,7 @@
 package io.deskhelm.android;
 
+import static io.deskhelm.android.Language.text;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -126,36 +128,24 @@ final class SessionSettings {
 
     String accessLabel() {
         switch (access) {
-            case "default": return "默认审批";
-            case "read-only": return "只读";
-            case "workspace": return "工作区";
-            case "full": return "完全访问";
-            case "pending": return "等待确认";
-            default: return "权限未知";
+            case "default": return text(R.string.access_default);
+            case "read-only": return text(R.string.access_read_only);
+            case "workspace": return text(R.string.access_workspace);
+            case "full": return text(R.string.access_full);
+            case "pending": return text(R.string.access_pending);
+            default: return text(R.string.access_unknown);
         }
-    }
-
-    String choiceLabel() {
-        if (currentModel.isEmpty()) return "模型与推理强度";
-        String name = currentModel;
-        for (Model model : models) {
-            if (currentModel.equals(model.id)) {
-                name = model.name;
-                break;
-            }
-        }
-        return currentEffort.isEmpty() ? name : name + " · 推理" + effortLabel(currentEffort);
     }
 
     static String effortLabel(String effort) {
         switch (effort) {
-            case "minimal": return "极低";
-            case "none": return "无";
-            case "low": return "低";
-            case "medium": return "中";
-            case "high": return "高";
-            case "xhigh": return "很高";
-            case "max": return "最高";
+            case "minimal": return text(R.string.effort_minimal);
+            case "none": return text(R.string.effort_none);
+            case "low": return text(R.string.effort_low);
+            case "medium": return text(R.string.effort_medium);
+            case "high": return text(R.string.effort_high);
+            case "xhigh": return text(R.string.effort_xhigh);
+            case "max": return text(R.string.effort_max);
             default: return effort;
         }
     }

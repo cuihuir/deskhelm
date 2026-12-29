@@ -1,5 +1,6 @@
 package io.deskhelm.android;
 
+import static io.deskhelm.android.Language.text;
 import static io.deskhelm.android.OperatorUi.MATCH;
 import static io.deskhelm.android.OperatorUi.WRAP;
 
@@ -149,8 +150,8 @@ public final class PairingScannerActivity extends Activity implements SurfaceHol
         root.setBackgroundColor(ui.background);
         LinearLayout toolbar = ui.row();
         ui.pad(toolbar, 16, 6, 12, 6);
-        toolbar.addView(ui.heading("扫描配对二维码", 20), new LinearLayout.LayoutParams(0, WRAP, 1));
-        Button cancel = ui.button("取消", false);
+        toolbar.addView(ui.heading(text(R.string.scan_pairing_code), 20), new LinearLayout.LayoutParams(0, WRAP, 1));
+        Button cancel = ui.button(text(R.string.cancel), false);
         cancel.setOnClickListener(view -> {
             stopCamera();
             finish();
@@ -173,7 +174,7 @@ public final class PairingScannerActivity extends Activity implements SurfaceHol
         area.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
                 fitPreview(previewFrame, right - left, bottom - top));
 
-        hint = ui.label("将主机显示的二维码对准取景框。", 15, ui.secondary);
+        hint = ui.label(text(R.string.scanner_hint), 15, ui.secondary);
         hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.pad(hint, 16, 12, 16, 12);
         ui.add(root, hint, 0);
@@ -364,7 +365,7 @@ public final class PairingScannerActivity extends Activity implements SurfaceHol
                 } else if (!invalidShown) {
                     invalidShown = true;
                     main.post(() -> {
-                        if (scan == this) hint.setText("请扫描主机显示的 DeskHelm 配对二维码。");
+                        if (scan == this) hint.setText(text(R.string.scanner_wrong_code));
                     });
                 }
             } catch (ReaderException ignored) {

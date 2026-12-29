@@ -13,7 +13,6 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
-import java.util.List;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -28,7 +27,7 @@ final class ReleaseApk {
     final String sha256;
     final long size;
     final File file;
-    final List<String> notes;
+    final ReleaseNotes notes;
 
     private ReleaseApk(File file, String version, String sha256, long size) {
         this.file = file;

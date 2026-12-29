@@ -19,6 +19,7 @@ public final class PairingChecks {
         hostProfiles();
         launchDirectoryPaths();
         sessionImages();
+        requestLanguage();
         relayTlsPolicy();
         System.out.println("Android pairing contract checks passed");
     }
@@ -164,6 +165,19 @@ public final class PairingChecks {
                 check(OperatorWire.imageType(connection).equals(mime) && accepted, "图片类型：" + mime);
             } catch (java.io.IOException invalid) {
                 check(!accepted, "图片类型：" + mime);
+            }
+        }
+    }
+
+    private static void requestLanguage() throws Exception {
+        OperatorWire.Endpoint direct = OperatorWire.parseEntry("http://127.0.0.1:8766/?token=" + CODE);
+        PairingEndpoint paired = new PairingEndpoint(LAN, "192.168.0.1", 8767, PIN);
+        for (String language : new String[]{"zh", "en"}) {
+            OperatorWire.language = language;
+            for (var connection : new java.net.HttpURLConnection[]{direct.open("/api/events", 5000),
+                    direct.open("/api/control", 5000), paired.open("/api/pair", 5000)}) {
+                check(language.equals(connection.getRequestProperty("Accept-Language")), "request language " + language);
+                connection.disconnect();
             }
         }
     }

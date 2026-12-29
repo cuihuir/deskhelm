@@ -1,5 +1,6 @@
 package io.deskhelm.android;
 
+import static io.deskhelm.android.Language.text;
 import static io.deskhelm.android.OperatorUi.MATCH;
 import static io.deskhelm.android.OperatorUi.WRAP;
 
@@ -87,10 +88,10 @@ final class ModelPicker {
 
     private View renderModels() {
         content.removeAllViews();
-        View close = header("选择模型", false);
+        View close = header(text(R.string.model_choose), false);
         if (!data.available || data.models.isEmpty()) {
             String message = !data.available || data.modelsUnavailable
-                    ? "暂时无法读取模型列表。" : "没有可切换的模型。";
+                    ? text(R.string.model_list_unavailable) : text(R.string.model_list_empty);
             TextView status = ui.label(message, 14, ui.text);
             ui.pad(status, 8, 8, 8, 8);
             ui.add(content, status, 0);
@@ -114,7 +115,7 @@ final class ModelPicker {
             if (inUse) current = row;
         }
         ui.divider(content, 4);
-        Button reset = ui.button("恢复 Agent 默认设置", false);
+        Button reset = ui.button(text(R.string.model_reset), false);
         reset.setTextSize(13);
         reset.setTextColor(ui.secondary);
         reset.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
@@ -130,14 +131,14 @@ final class ModelPicker {
         View back = header(model.name, true);
         boolean showGauge = allowEffort && !model.efforts.isEmpty();
         LinearLayout actions = ui.row();
-        Button confirm = ui.button("应用", false);
+        Button confirm = ui.button(text(R.string.model_apply), false);
         confirm.setBackground(ui.touch(0, 0, 6));
         ui.pad(confirm, 10, 4, 10, 4);
         if (showGauge) {
             String current = model.id.equals(data.currentModel) ? data.currentEffort : "";
             LinearLayout labels = ui.row();
             ui.pad(labels, 8, 0, 8, 0);
-            TextView caption = ui.label("推理强度", 13, ui.secondary);
+            TextView caption = ui.label(text(R.string.effort), 13, ui.secondary);
             labels.addView(caption, new LinearLayout.LayoutParams(0, WRAP, 1));
             TextView level = ui.label("", 13, ui.accent);
             level.setGravity(Gravity.END);
@@ -158,7 +159,7 @@ final class ModelPicker {
                 public void onStopTrackingTouch(SeekBar bar) {}
             });
             content.addView(gauge, new LinearLayout.LayoutParams(MATCH, ui.dp(48)));
-            Button useDefault = ui.button("使用默认强度", false);
+            Button useDefault = ui.button(text(R.string.effort_use_default), false);
             useDefault.setTextSize(13);
             useDefault.setTextColor(ui.secondary);
             useDefault.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
@@ -175,8 +176,8 @@ final class ModelPicker {
         button.setMarginStart(ui.dp(8));
         actions.addView(confirm, button);
         TextView scope = ui.label(data.savedByAgent
-                ? "与终端里的 /model、/effort 相同：作用于整个会话，并由 Agent 保存为新会话的默认设置。只能在空闲时切换。"
-                : "用于 DeskHelm 和语音的后续指令", 12, ui.secondary);
+                ? text(R.string.model_scope_saved)
+                : text(R.string.model_scope_next), 12, ui.secondary);
         ui.pad(scope, 8, 0, 8, 0);
         ui.add(content, scope, 2);
         ui.divider(content, 8);
@@ -189,8 +190,8 @@ final class ModelPicker {
     private View header(String name, boolean back) {
         if (Build.VERSION.SDK_INT >= 28) scroll.setAccessibilityPaneTitle(name);
         LinearLayout row = ui.row();
-        ImageView action = back ? ui.iconButton(OperatorUi.Icon.BACK, "返回模型列表", 0, ui.secondary)
-                : ui.iconButton(OperatorUi.Icon.CLOSE, "关闭模型菜单", 0, ui.secondary);
+        ImageView action = back ? ui.iconButton(OperatorUi.Icon.BACK, text(R.string.model_back), 0, ui.secondary)
+                : ui.iconButton(OperatorUi.Icon.CLOSE, text(R.string.model_close), 0, ui.secondary);
         action.setScaleType(ImageView.ScaleType.FIT_CENTER);
         ui.pad(action, 15, 15, 15, 15);
         if (back) {
@@ -286,7 +287,7 @@ final class ModelPicker {
             setMin(0);
             setMax(efforts.size());
             setKeyProgressIncrement(1);
-            setContentDescription("推理强度");
+            setContentDescription(text(R.string.effort));
             setBackground(ui.touch(0, 0, 8));
             paint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12, getResources().getDisplayMetrics()));
             paint.setTextAlign(Paint.Align.CENTER);
@@ -297,11 +298,11 @@ final class ModelPicker {
         }
 
         void describe(TextView level) {
-            String value = getProgress() == 0 ? "默认" : SessionSettings.effortLabel(effort());
+            String value = getProgress() == 0 ? text(R.string.effort_default) : SessionSettings.effortLabel(effort());
             level.setText(value);
             level.setTextColor(getProgress() == 0 ? ui.secondary : ui.accent);
             if (Build.VERSION.SDK_INT >= 30) setStateDescription(value);
-            else setContentDescription("推理强度 · " + value);
+            else setContentDescription(text(R.string.effort_value, value));
             invalidate();
         }
 
