@@ -203,7 +203,7 @@ def check_english_notifications(codex):
     channels = shell("dumpsys notification --noredact")
     check("通知类别随语言更名", "Needs approval or an answer" in channels and "等待批准或回答" not in channels)
     leave_settings()
-    shell("input keyevent HOME")
+    home()
     W.emit_ticket(codex, "n-english", "rm -rf dist", "approval")
     record = alerts().get(alert("rm -rf dist"), "")
     check("英文通知和操作", all(word in record for word in ("Waiting for approval", "Approve once", "Reject"))
@@ -293,7 +293,7 @@ def check_english_screens(codex):
     shot("en-access-confirm")
     tap("Cancel")
     codex.emit(F.TURN_STARTED, {"turn_ref": "e1"})
-    check("英文工作中提示", hint("Working. Messages queue until the turn ends"))
+    check("英文工作中提示", hint("Working. Queues until the turn ends"))
     codex.emit(F.AGENT, {"agent_ref": "e1", "status": "running"}, {"name": "Tests", "task": "Find the failing test"})
     find("subagent", part=True)
     typed("later one")
@@ -411,15 +411,25 @@ def shade(want):
     raise AssertionError(f"通知栏没有：{want}")
 
 
+def home():
+    """Leaves the app and waits until Android has stopped it, which can take some seconds."""
+    shell("input keyevent HOME")
+    end = time.monotonic() + 15
+    while time.monotonic() < end:
+        time.sleep(1)
+        record = re.search(r"Hist [^\n]*io\.deskhelm\.android/\.MainActivity.*? state=(\w+)",
+                           shell("dumpsys activity activities"), re.S)
+        if not record or record[1] == "STOPPED":
+            break
+    time.sleep(1)
+
+
 def check_notifications(codex, claude):
     def turn(name, text):
         codex.emit(F.TURN_STARTED, {"turn_ref": name})
         codex.emit(F.MESSAGE, {"message_ref": name + "-m", "role": "assistant", "phase": "complete"}, {"text": text})
         codex.emit(F.TURN_TERMINAL, {**DONE, "turn_ref": name})
 
-    def home():
-        shell("input keyevent HOME")
-        time.sleep(1)
 
     home()
     turn("quiet", "no watcher")

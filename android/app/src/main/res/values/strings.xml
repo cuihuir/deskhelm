@@ -172,7 +172,7 @@
     <string name="prompt">Prompt</string>
     <string name="prompt_hint">Enter a prompt</string>
     <string name="prompt_hint_starting">Starting. Messages will queue</string>
-    <string name="prompt_hint_working">Working. Messages queue until the turn ends</string>
+    <string name="prompt_hint_working">Working. Queues until the turn ends</string>
     <string name="prompt_hint_reconnecting">Reconnecting. Cannot send yet</string>
     <string name="send">Send</string>
     <string name="send_queued">Send to queue</string>

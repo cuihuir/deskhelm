@@ -2385,6 +2385,8 @@ public final class MainActivity extends Activity {
     private RadioGroup choices() {
         RadioGroup group = new RadioGroup(this);
         group.setOrientation(LinearLayout.HORIZONTAL);
+        // A label that wraps on a narrow phone stays inside its choice.
+        group.setBaselineAligned(false);
         group.setBackground(ui.shape(ui.surface, 0, 12));
         ui.pad(group, 3, 3, 3, 3);
         return group;
