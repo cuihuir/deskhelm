@@ -441,10 +441,16 @@ func (m *Manager) settings() []fyne.CanvasObject {
 	toggle := widget.NewCheck(label, nil)
 	toggle.SetChecked(m.autostart == "on")
 	toggle.OnChanged = func(on bool) {
+		// The state is read once the change has ended, never beside it.
+		var result struct {
+			Autostart string `json:"autostart"`
+		}
 		m.act("正在更改登录自启", func() error {
-			return m.backend.Call("autostart", map[string]any{"enabled": on}, nil)
-		}, nil)
-		m.readAutostart()
+			return m.backend.Call("autostart", map[string]any{"enabled": on}, &result)
+		}, func() {
+			m.autostart = result.Autostart
+			m.render()
+		})
 	}
 	usable := m.autostart == "on" || m.autostart == "off"
 	switch {

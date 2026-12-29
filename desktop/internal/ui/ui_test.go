@@ -327,6 +327,29 @@ func TestFeaturesTheSystemLacksAreNotOffered(t *testing.T) {
 	}
 }
 
+func TestLoginStartupShowsTheStateTheChangeLeft(t *testing.T) {
+	m, backend := start(t, "")
+	backend.answers["autostart"] = map[string]string{"autostart": "off"}
+	fyne.DoAndWait(func() { m.open(pageSettings) })
+	toggle := func() *widget.Check {
+		for _, object := range test.LaidOutObjects(m.content) {
+			if check, ok := object.(*widget.Check); ok {
+				return check
+			}
+		}
+		return nil
+	}
+	eventually(t, "a usable toggle", func() bool { return toggle() != nil && !toggle().Disabled() })
+	backend.mu.Lock()
+	backend.answers["autostart"] = map[string]string{"autostart": "on"}
+	backend.mu.Unlock()
+	fyne.DoAndWait(func() { toggle().SetChecked(true) })
+	eventually(t, "the toggle on", func() bool { return m.busy == "" && m.autostart == "on" && toggle().Checked })
+	if backend.called(`autostart {"enabled":true}`) != 1 {
+		t.Error("the change was not sent once: ", backend.calls)
+	}
+}
+
 func TestQRKeepsItsQuietZoneAndModules(t *testing.T) {
 	const text = "deskhelm://pair?v=1&host=192.168.1.2&port=8767&pin=ab&code=cd"
 	picture, err := qrImage(text)
