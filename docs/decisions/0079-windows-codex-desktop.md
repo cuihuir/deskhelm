@@ -1,6 +1,6 @@
 # ADR 0079：Windows 后台与 Codex Desktop 同时使用
 
-2026-12-29，方向已采纳。第 1 步已实现，其余未实现。落实 [ADR 0068](0068-desktop-control-center-and-go.md)，
+2026-12-29，方向已采纳。第 1、3 步已实现，其余未实现。落实 [ADR 0068](0068-desktop-control-center-and-go.md)，
 依据见 Wine 实测（本地研究记录，2026-12-29）。
 
 ## 背景
@@ -28,8 +28,24 @@ Codex Desktop 打开的线程只允许一个写者，第二个 app-server 会被
 4. 安装包，以及让从开始菜单启动的应用使用代理的方式；可完整撤销。
 5. Windows 实机验收。
 
+## 第 3 步：连接服务与管理器
+
+- 首个 Windows 版本包含本机 Web、局域网配对、设备列表与撤销、暂停与恢复、启动与停止、会话列表。
+  公网网关、目录授权与新建会话、终端菜单、原生终端发现暂不提供。后台在状态的 `unsupported` 中列出
+  （`deskhelm_cli.features`），对应请求返回 `unsupported`，管理器隐藏或说明，不提供后再失败。
+- 管理器仍以 JSON 行经 stdio 驱动 `_manager`，后者经本机端点连接独立的连接服务。请求循环和
+  `Management` 规则只有一份。HMAC 证明取代 `SO_PEERCRED`，服务由状态目录中的锁文件保证唯一。
+- Windows 没有 `openssl` 命令。`deskhelm-cert`（Go 标准库）生成并校验同样的自签 P-256 叶证书，私钥只经
+  管道传递。它位于安装目录，或由 `DESKHELM_CERT` 指定。Android 仍固定叶证书的 SHA-256。
+- 私有状态在 `%LOCALAPPDATA%\DeskHelm`，由用户目录的访问控制保护，仍拒绝符号链接和重解析点。
+  监听端口使用 `SO_EXCLUSIVEADDRUSE`。局域网地址只取已连接的以太网和无线网卡，多个时仍由用户选择。
+- 管理器按自身位置找 `python\python.exe`（`--deskhelm` 或 `DESKHELM_PYTHON` 可覆盖），不打开控制台窗口，
+  每个用户只运行一个实例。登录时启动默认关闭，只写 HKCU Run 中自己的 `DeskHelm` 值，
+  其他程序写入的同名值保持原样。它只把管理器打开到托盘，不启动监听。
+
 ## 未决与风险
 
 - 未找到 `CODEX_CLI_PATH` 的公开承诺，应用更新可能使其失效。届时须退回“仅发现”，不影响桌面应用。
 - 用户级环境变量会影响所有读取它的 Codex 入口，也可能与用户已有的值冲突，须在实机比较其他方式。
 - Wine 不能证明沙盒、命令输出、AppX 启动、休眠和文件访问控制，均须实机验证。
+- 第 3 步只在 Wine 中验证。托盘、登录启动的实际效果、多网卡筛选和防火墙提示须实机验证。

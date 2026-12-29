@@ -6,7 +6,7 @@
 | 平台 | 状态 |
 | --- | --- |
 | Linux | 可用，需要已安装同版本的 DeskHelm |
-| Windows | 可编译和打开，后台尚未支持，不能管理任何内容 |
+| Windows | 仅在 Wine 中验证，安装包未完成。不含公网网关、目录授权、新建会话和终端发现（ADR 0079） |
 
 ## 构建
 
@@ -30,6 +30,12 @@ CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc \
   go build -ldflags -H=windowsgui -o build/deskhelm-desktop.exe .
 ```
 
+Windows 的局域网证书由 `deskhelm-cert` 生成，只用标准库，不需要 C 编译器：
+
+```bash
+GOOS=windows GOARCH=amd64 go build -o build/deskhelm-cert.exe ./cmd/deskhelm-cert
+```
+
 中文使用系统字体。Linux 若显示方块，请安装中文字体，例如 `google-noto-sans-cjk-vf-fonts`。
 
 ## 运行
@@ -44,6 +50,10 @@ build/deskhelm-desktop
 关闭窗口后管理器留在托盘，可从托盘重新打开、打开本机 Web、暂停或恢复远程访问，或退出。桌面没有托盘时，关闭窗口即退出管理器。
 两种情况下连接服务都继续运行。GNOME 需要 AppIndicator 扩展才有托盘。同一个 Bridge 只运行一个管理器，
 再次启动会显示已有窗口。
+
+Windows 上程序使用自身目录下的 `python\python.exe` 和 `deskhelm-cert.exe`。
+`--deskhelm` 或 `DESKHELM_PYTHON` 指定其他解释器，`DESKHELM_CERT` 指定其他证书工具。
+**设置**中的登录时启动只写当前用户 Run 项里自己的值，以 `--background` 启动到托盘，不启动连接服务。
 
 若提示连接服务是旧版本，在终端运行 `deskhelm`，输入 `q` 停止后重新启动。
 
@@ -62,9 +72,11 @@ build/deskhelm-desktop --install     # 重复执行即更新
 ```bash
 go vet ./...
 go test ./...
-cd .. && uv run --locked python -m unittest tests.test_serve_manage tests.test_serve tests.test_serve_reopen
+cd .. && uv run --locked python -m unittest tests.test_serve_manage tests.test_serve tests.test_serve_reopen \
+  tests.test_serve_endpoint
 ```
 
+`GOOS=windows` 的 `go vet ./...` 需要与交叉编译相同的 `CGO_ENABLED` 和 `CC`。
 界面测试使用 Fyne 的测试驱动，不打开窗口。检查真实窗口时使用 Xvfb，并把 `HOME`、`XDG_CONFIG_HOME`、
 `XDG_STATE_HOME` 和 `XDG_RUNTIME_DIR` 指向临时目录，避免接触正在使用的 DeskHelm。
 

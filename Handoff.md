@@ -8,6 +8,18 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
 
+### Windows connection service (branch `dev/windows-serve`, unmerged)
+
+ADR 0079 step 3 is implemented and verified under Wine only: loopback Web,
+LAN pairing, devices, pause and start/stop through `_manager`, the
+`deskhelm-cert` command, and the manager's Windows backend, single instance
+and login startup. Gateways, directory grants, launches and terminal
+discovery answer `unsupported` there. Remaining: merge with step 2
+(`deskhelm_protocol/local.py`, `AGENTS.md`, ADR 0079 and `desktop/` will
+conflict), the installer (step 4) and acceptance on real Windows, including
+the tray, `--background` and the LAN address chooser. The Fyne UI tests
+still fail intermittently under load, as on the base commit.
+
 [DeskHelm v0.9.2](https://github.com/cuihuir/deskhelm/releases/tag/v0.9.2)
 is GitHub Latest at `fd4ff4c` (Android code 9). The signed APK carries the
 short list in `android/app/src/main/assets/update-notes.txt`. The first
