@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import os
 from pathlib import Path
 import signal
@@ -29,8 +28,14 @@ def _request(path: Path, command: bytes, *, timeout: float | None = None) -> boo
         return True
 
 
+# Native terminal discovery reads Linux process and terminal state.
+SUPPORTED = sys.platform.startswith("linux")
+
+
 def running() -> bool:
     """A socket left behind by a dead collector is not a running service."""
+    if not SUPPORTED:
+        return False
     try:
         return _request(runtime_directory() / "discovery.sock", b"?", timeout=0.5)
     except (OSError, RuntimeError):
@@ -38,6 +43,8 @@ def running() -> bool:
 
 
 def manage(*, stop: bool = False, quiet: bool = False) -> int:
+    import fcntl
+
     runtime = runtime_directory()
     path = runtime / "discovery.sock"
     try:

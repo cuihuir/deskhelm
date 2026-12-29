@@ -11,6 +11,7 @@ import stat
 from deskhelm_web.directories import Directory, LaunchDirectories
 from deskhelm_web.preferences import save_preference, web_port_path
 
+from .features import missing
 from .pair import _number
 
 _PAGE = 10
@@ -64,6 +65,8 @@ class RootMenu:
         self.notice = ""
         if self.explicit:
             self.roots = LaunchDirectories(projects, roots).grants
+        elif "roots" in missing():
+            self.roots = {}
         else:
             self.roots, self.notice = _load(self.path)
         self.home = Path.home().resolve()

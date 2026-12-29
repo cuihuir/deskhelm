@@ -13,7 +13,9 @@ import ssl
 from threading import BoundedSemaphore, Event, Lock
 from typing import Any
 
-from .http import normalize_web_port
+from deskhelm_protocol.paths import state_directory
+
+from .http import ExclusiveServer, normalize_web_port
 from .lan_credentials import LanCredentials, PAIR_CODE_LIFETIME_SECONDS as PAIR_CODE_LIFETIME_SECONDS
 from .server import WebSurface
 
@@ -60,10 +62,7 @@ def normalize_public_port(port: int) -> int:
 
 
 def _state_home() -> Path:
-    directory = Path(os.environ.get("XDG_STATE_HOME") or ".")
-    if not directory.is_absolute():
-        directory = Path.home() / ".local" / "state"
-    return directory / "deskhelm" / "lan"
+    return state_directory() / "lan"
 
 
 def _shutdown(connection: socket.socket) -> None:
@@ -73,7 +72,7 @@ def _shutdown(connection: socket.socket) -> None:
         pass
 
 
-class _TlsServer(ThreadingHTTPServer):
+class _TlsServer(ExclusiveServer):
     request_queue_size = _MAX_CONNECTIONS
 
     def __init__(

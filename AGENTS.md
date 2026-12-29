@@ -766,6 +766,18 @@ Run these from the Agent project directory; every Bridge command takes
   and `tests.test_serve_reopen`, then `go vet ./...` and `go test ./...` in
   `desktop/`. Check the real window on a virtual display with isolated `HOME`
   and `XDG_*` directories (`desktop/README.md`, ADR 0077).
+- On Windows (ADR 0079) the connection service offers loopback Web, LAN
+  pairing, devices, pause and start/stop only. `deskhelm_cli.features` lists
+  what the system lacks; the backend reports it as `unsupported` and the
+  manager hides or explains it. Keep one request loop and one `Management`;
+  the service is reached through `deskhelm_protocol.local`. The LAN leaf
+  comes from `deskhelm-cert` (`desktop/cmd/deskhelm-cert`, `DESKHELM_CERT`)
+  with the key on pipes only. State lives under `%LOCALAPPDATA%\DeskHelm`;
+  still refuse symlinks and reparse points. Start child processes with
+  `sys.executable -m`. The manager runs `python\python.exe` beside itself
+  (`DESKHELM_PYTHON`), one instance per user, and owns login startup: only
+  its own HKCU Run value, off by default, a foreign value preserved. Run
+  `tests.test_serve_endpoint`, and cross-build and vet with `GOOS=windows`.
 - `deskhelm web [--port 8766] [--allow-remote]`: serve the page. Open the
   printed `http://127.0.0.1:8766/?token=…` link once per browser.
 - `deskhelm settings [--socket PATH]`: save the next Web port for this

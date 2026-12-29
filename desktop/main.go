@@ -21,6 +21,7 @@ func main() {
 	version := flag.Bool("version", false, "print the version")
 	install := flag.Bool("install", false, "copy this program to ~/.local/bin and add it to the application menu")
 	uninstall := flag.Bool("uninstall", false, "remove what --install added")
+	background := flag.Bool("background", false, "start in the tray without a window, where a tray shows icons")
 	flag.Parse()
 	if *version {
 		fmt.Println(ui.Version)
@@ -46,7 +47,11 @@ func main() {
 	if elsewhere {
 		return // The manager already running shows its window.
 	}
-	ui.New(app.NewWithID(desktop.ID), control.Open(options), control.PlatformNotice, session).Run()
+	backend := control.Open(options)
+	if startup := desktop.LoginStartup(options.Socket); startup != nil {
+		backend = control.WithStartup(backend, startup)
+	}
+	ui.New(app.NewWithID(desktop.ID), backend, control.PlatformNotice, session).Run(*background)
 }
 
 func exitOn(err error) {

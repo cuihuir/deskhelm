@@ -21,6 +21,7 @@ from deskhelm_host.bridge_process import bridge_protocol
 from deskhelm_protocol.paths import default_socket_path
 
 from . import discovery, startup
+from .features import missing
 from .pair import lan_choice
 from .serve_control import _open, attach, ensure_local
 from .serve_manage import REPLY_LIMIT, REQUEST_LIMIT, ManageError, product_version, reply
@@ -81,15 +82,18 @@ class Manager:
 
     def _local(self, service: str, message: str, connections: dict | None = None) -> dict:
         state = {"version": product_version(), "socket": str(self.path), "service": service, "message": message,
-                 "connections": connections}
+                 "connections": connections, "unsupported": list(missing())}
         if connections is not None:
             return {**state, "bridge": connections["bridge"], "discovery": connections["discovery"]}
         return {**state, "bridge": bridge_protocol(self.path) == "v2",
-                "discovery": discovery.running() if self.default else None}
+                "discovery": discovery.running() if self.default and discovery.SUPPORTED else None}
 
     def _autostart_state(self) -> str:
         if not self.default:
             return "other_bridge"
+        if not discovery.SUPPORTED:
+            # No systemd user unit: there the manager owns its own login entry.
+            return "unavailable"
         try:
             return "on" if startup.enabled() else "off"
         except (OSError, RuntimeError, subprocess.SubprocessError):
@@ -100,6 +104,8 @@ class Manager:
             return {"autostart": self._autostart_state()}
         if type(enabled) is not bool or not self.default:
             raise ManageError("invalid_request", "登录自启仅适用于默认 Bridge。")
+        if not discovery.SUPPORTED:
+            raise ManageError("unsupported", "这个系统上的登录自启由管理器设置。")
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             startup._configure(enabled)
         return {"autostart": self._autostart_state()}

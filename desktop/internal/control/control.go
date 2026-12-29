@@ -40,6 +40,22 @@ type State struct {
 	Bridge      bool         `json:"bridge"`
 	Discovery   *bool        `json:"discovery"` // nil: not used by this Bridge
 	Connections *Connections `json:"connections"`
+	// Unsupported names what this system's DeskHelm lacks: relays, roots,
+	// discovery or terminal. The window never offers those.
+	Unsupported []string `json:"unsupported"`
+}
+
+// Lacks reports whether the backend said this feature is absent here.
+func (s *State) Lacks(feature string) bool {
+	if s == nil {
+		return false
+	}
+	for _, name := range s.Unsupported {
+		if name == feature {
+			return true
+		}
+	}
+	return false
 }
 
 type Connections struct {

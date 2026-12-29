@@ -13,6 +13,7 @@ from threading import Event, Thread
 from deskhelm_web.lan import LanSurface
 from deskhelm_web.preferences import save_preference, web_port_path
 
+from .features import missing
 from .link import SshTunnel, _MAX_RETRY_SECONDS, _POLL_SECONDS, relay_launchers, saved_relay
 from .pair import _number
 
@@ -88,9 +89,10 @@ class RelayMenu:
         self.forwards: dict[str, Forward] = {}
         self.errors: dict[str, str] = {}
         self.addresses: dict[str, str] = {}
-        self.choices, self.notice = _load(self.path)
+        absent = "relays" in missing()
+        self.choices, self.notice = ({}, "") if absent else _load(self.path)
         self.unreadable = bool(self.notice)
-        self.launchers = relay_launchers()
+        self.launchers = {} if absent else relay_launchers()
         self.selected: str | None = None
         self.paused = False
         self.interrupted: set[str] = set()

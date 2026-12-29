@@ -272,6 +272,84 @@ func TestUnsupportedPlatformShowsEveryPageWithoutUsableActions(t *testing.T) {
 	}
 }
 
+func TestFeaturesTheSystemLacksAreNotOffered(t *testing.T) {
+	m, backend := start(t, "")
+	state := running()
+	state.Unsupported = []string{"relays", "roots", "discovery", "terminal"}
+	state.Connections.Relays, state.Connections.Roots = nil, nil
+	state.Connections.Sessions = control.SessionCounts{}
+	backend.answers["state"] = state
+	backend.answers["sessions"] = control.Sessions{Connected: true}
+	backend.answers["autostart"] = map[string]string{"autostart": "foreign", "scope": "manager"}
+	fyne.DoAndWait(func() {
+		m.apply(state, nil, nil)
+		if m.nav[pageRoots].Visible() {
+			t.Error("the directory page is offered")
+		}
+		if step := nextStep(state, nil, ""); step.step != stepOpen || strings.Contains(step.detail, "文件夹") || strings.Contains(step.detail, "终端") {
+			t.Error("the next step needs something absent: ", step)
+		}
+		for _, absent := range []string{"公网网关", "仅发现", "终端"} {
+			if shows(m, absent) {
+				t.Errorf("the overview mentions %q", absent)
+			}
+		}
+		m.open(pageConnections)
+		if shows(m, "公网网关") || shows(m, "deskhelm relay") || find(m, "配对手机") == nil {
+			t.Error("the connections page offers a gateway or lost pairing")
+		}
+		m.open(pageRoots)
+		if find(m, "添加文件夹") != nil || !shows(m, "暂不支持") {
+			t.Error("the directory page offers a grant")
+		}
+		m.open(pageSessions)
+	})
+	eventually(t, "sessions", func() bool { return shows(m, "通过 DeskHelm 启动") })
+	fyne.DoAndWait(func() {
+		if shows(m, "仅发现") || shows(m, "工作目录") {
+			t.Error("the session page mentions discovery or directories")
+		}
+		m.open(pageSettings)
+	})
+	eventually(t, "login startup", func() bool { return shows(m, "指向其他程序") })
+	fyne.DoAndWait(func() {
+		for _, object := range test.LaidOutObjects(m.content) {
+			if check, ok := object.(*widget.Check); ok && (!check.Disabled() || !strings.Contains(check.Text, "托盘")) {
+				t.Errorf("someone else's login entry can be changed: %q", check.Text)
+			}
+		}
+		if shows(m, "systemd") {
+			t.Error("the settings mention systemd")
+		}
+	})
+	if backend.called("relay_") != 0 || backend.called("root_") != 0 {
+		t.Error("asked for an absent feature: ", backend.calls)
+	}
+}
+
+func TestLoginStartupShowsTheStateTheChangeLeft(t *testing.T) {
+	m, backend := start(t, "")
+	backend.answers["autostart"] = map[string]string{"autostart": "off"}
+	fyne.DoAndWait(func() { m.open(pageSettings) })
+	toggle := func() *widget.Check {
+		for _, object := range test.LaidOutObjects(m.content) {
+			if check, ok := object.(*widget.Check); ok {
+				return check
+			}
+		}
+		return nil
+	}
+	eventually(t, "a usable toggle", func() bool { return toggle() != nil && !toggle().Disabled() })
+	backend.mu.Lock()
+	backend.answers["autostart"] = map[string]string{"autostart": "on"}
+	backend.mu.Unlock()
+	fyne.DoAndWait(func() { toggle().SetChecked(true) })
+	eventually(t, "the toggle on", func() bool { return m.busy == "" && m.autostart == "on" && toggle().Checked })
+	if backend.called(`autostart {"enabled":true}`) != 1 {
+		t.Error("the change was not sent once: ", backend.calls)
+	}
+}
+
 func TestQRKeepsItsQuietZoneAndModules(t *testing.T) {
 	const text = "deskhelm://pair?v=1&host=192.168.1.2&port=8767&pin=ab&code=cd"
 	picture, err := qrImage(text)

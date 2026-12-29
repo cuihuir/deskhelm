@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 
+from deskhelm_protocol import local
 from deskhelm_protocol.paths import default_socket_path
 from deskhelm_web.directories import launch_arguments
 from deskhelm_web.lan import LanSurface, PAIR_CODE_LIFETIME_SECONDS, normalize_lan_host
@@ -35,6 +36,10 @@ PAIR_CONTROLS = menu(*PAIR_ACTIONS)
 
 
 def _lan_addresses() -> dict[str, str]:
+    if local.WINDOWS:
+        from .windows_net import lan_addresses
+
+        return lan_addresses()
     try:
         raw = subprocess.check_output(
             ["ip", "-j", "-4", "route", "show"], stderr=subprocess.DEVNULL, timeout=3,

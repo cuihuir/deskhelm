@@ -18,6 +18,7 @@ from deskhelm_client.texts import activity_text, presence_only
 from deskhelm_web.lan import LanSurface, PAIR_CODE_LIFETIME_SECONDS
 
 from . import discovery
+from .features import missing
 
 if TYPE_CHECKING:
     from .serve import _Console
@@ -27,6 +28,7 @@ REPLY_LIMIT = 128 * 1024
 MAX_CLIENTS = 4
 _MAX_SESSIONS = 64
 _MAX_TEXT = 160
+_FEATURES = {"relay_connect": "relays", "relay_disable": "relays", "root_add": "roots", "root_remove": "roots"}
 
 
 class ManageError(Exception):
@@ -152,6 +154,8 @@ class Management:
             raise ManageError("unknown_method", "连接服务不支持这个操作，请重新启动连接服务。")
         if not isinstance(params, dict):
             raise ManageError("invalid_request", "请求无效。")
+        if _FEATURES.get(request["method"]) in missing():
+            raise ManageError("unsupported", "这个系统上的 DeskHelm 暂不支持这个操作。")
         return method(client, params)
 
     # State -------------------------------------------------------------
@@ -168,7 +172,7 @@ class Management:
         return {
             "version": product_version(),
             "bridge": any(surface.client.connected for surface in surfaces),
-            "discovery": discovery.running() if console.default_bridge else None,
+            "discovery": discovery.running() if console.default_bridge and discovery.SUPPORTED else None,
             # The sign-in token stays out of the status, which is polled.
             "web": self._listener_view(console.web, console.status["web"]),
             "lan": self._listener_view(console.lan, console.status["lan"]),
@@ -180,6 +184,7 @@ class Management:
             "roots_locked": directories.explicit,
             "roots_notice": directories.notice,
             "sessions": {"controllable": len(sessions) - observed, "observed": observed},
+            "unsupported": list(missing()),
         }
 
     @staticmethod

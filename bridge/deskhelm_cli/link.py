@@ -33,6 +33,8 @@ _SSH_USER = "deskhelm-relay"
 _CONFIG_FD = "_DESKHELM_SERVE_RELAY_FD"
 RELAY_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}")
 _MAX_RELAYS = 32
+# Windows has no SIGHUP.
+_STOP_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)]
 
 
 def relay_launcher() -> Path:
@@ -200,7 +202,7 @@ def _stop_signals() -> Iterator[Event]:
     def request_stop(signum: int, frame: object) -> None:
         stop.set()
 
-    previous = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    previous = {sig: signal.signal(sig, request_stop) for sig in _STOP_SIGNALS}
     try:
         yield stop
     finally:
