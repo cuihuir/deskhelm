@@ -97,7 +97,7 @@ def _check(host, ssh_port, port, identity, known):
             with closing(SshTunnel(host, ssh_port, port, web.port, identity, known)) as tunnel:
                 if not tunnel.connect():
                     raise RuntimeError(f'专用 SSH 或转发未获确认：检查 TCP {ssh_port}、公钥和 TCP {port} 占用')
-                print(f'转发已确认，检查公网 TCP {port}、TLS 1.3、证书和认证…', flush=True)
+                print(f'转发已确认，检查公网 TCP {port}、TLS 1.3、证书和认证…', file=sys.stderr, flush=True)
                 _probe(web, root)
 
 

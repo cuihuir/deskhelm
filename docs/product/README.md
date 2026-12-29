@@ -4,7 +4,7 @@ DeskHelm 让习惯在终端使用编码 Agent 的开发者，离开电脑后仍�
 
 Android 和 Web 都可以回答 Claude 提问。在 Android 上翻查看历史消息后，点击浮动向下箭头可回到最新消息。自 v0.9.0 起，运行 `deskhelm` 可补启动本机服务并打开连接管理，运行 `deskhelm init` 可选择登录自启。手机与工作站在同一局域网时可扫码连接，外网访问需先配置中继。[Linux 安装](../../README.md#install-on-linux) · [下载 Android APK](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk) · [Android 安装与配对](../../android/README.md#install-the-release)
 
-**下一阶段（规划，尚未交付）**：从原生终端扩展到厂商桌面应用。Windows 优先验证 Codex Desktop、Claude Desktop 的 Code 本地会话与 DeepSeek Harness。使用 [Go + Fyne 控制中心](../decisions/0068-desktop-control-center-and-go.md) 配置电脑和手机，保留现有 Linux 工作流。
+**目前进度**：Windows 预览版已接入 Codex 桌面应用，电脑和手机可以同时操作同一会话。Windows 与 Linux 共用 [Go + Fyne 桌面管理器](../decisions/0077-desktop-manager.md)。Claude Desktop 的 Code 本地会话、DeepSeek Harness 和官方中继仍在规划中。
 
 ## 为什么还需要 DeskHelm
 
@@ -37,7 +37,7 @@ Android 和 Web 都可以回答 Claude 提问。在 Android 上翻查看历史�
 
 Claude Code 前台会话空闲时可从 Web 或 Android 发送文字，回到电脑后继续在同一个终端输入。同一条会话应由一个 Claude 进程写入，退出当前进程后再用 `claude --resume <UUID>` 恢复。若 DeskHelm 确认有第二个进程正在写入同一 UUID，会暂停这条会话的远程输入和审批。若会话出现在「仅发现」里，可先复制交接命令，结束当前这一轮并退出 Claude，再在原项目目录运行。停止交接宿主后，可用原 UUID 回到终端。Grok 目前支持发现和显式启动，原生续聊仍待验收。[Claude 前台接入](../decisions/0057-claude-native-terminal-bridge.md) · [Claude 交接规则](../decisions/0056-claude-native-session-handoff.md) · [能力与验收记录](../architecture/native-session-control.md)
 
-桌面入口为 CLI、TUI 快捷入口和可选 Web。语音与未来的实体控制器消费同一份会话状态。自建公网中继已用真机验证，Tailscale 下的 Wi-Fi／蜂窝切换留待单独验收。未来若引入多 Agent 协作，群聊展示由用户发起、指名接收方且可取消的子任务；看见一条消息不会触发下一次调用。[协作边界](../architecture/mobile-native-sessions.md#后续协作插件的边界)
+桌面入口为桌面管理器、CLI、TUI 快捷入口和可选 Web。语音与未来的实体控制器消费同一份会话状态。自建公网中继已用真机验证，Tailscale 下的 Wi-Fi／蜂窝切换留待单独验收。未来若引入多 Agent 协作，群聊展示由用户发起、指名接收方且可取消的子任务；看见一条消息不会触发下一次调用。[协作边界](../architecture/mobile-native-sessions.md#后续协作插件的边界)
 
 用一次往返判断产品有没有做好：终端开始，手机接手，终端原生恢复，三次操作落在同一条厂商会话；围观、重连和回放增加的模型调用数为零。打开了多少客户端不影响这个结果。
 

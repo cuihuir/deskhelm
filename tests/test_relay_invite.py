@@ -38,6 +38,7 @@ class InviteTests(unittest.TestCase):
     def test_text_survives_wrapping_and_damage_is_refused_without_an_echo(self):
         text = INVITATION.encode()
         self.assertEqual(parse(f"  {text[:40]}\r\n{text[40:]}\n"), INVITATION)
+        self.assertEqual(parse(f"检查证书和认证…\n把下面整段粘贴：\n\n{text}\n（请勿公开）"), INVITATION)
         self.assertNotIn(str(INVITATION.seed), repr(INVITATION))
         with patch.object(relay_invite, "normalize_public_host"):
             private = replace(INVITATION, relay="192.168.1.2").encode()

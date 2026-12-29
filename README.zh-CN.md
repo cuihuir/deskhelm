@@ -4,7 +4,8 @@
 在电脑上开始工作，离开工位后用手机或浏览器继续同一条会话。</p>
 
 <p align="center">
-  <a href="#安装与试用"><strong>安装 Linux 版</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-Setup.exe"><strong>下载 Windows 版</strong></a> &nbsp;·&nbsp;
+  <a href="#linux"><strong>安装 Linux 版</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk"><strong>下载 Android 版</strong></a> &nbsp;·&nbsp;
   <a href="#连接手机或浏览器"><strong>连接与扫码</strong></a> &nbsp;·&nbsp;
   <a href="#试用-web-演示">试用演示</a> &nbsp;·&nbsp;
@@ -27,62 +28,98 @@ DeskHelm 是面向不同厂商编程 Agent 的跨平台会话控制中心。它�
 - **接着操作**：在手机上核对命令和代码改动、处理审批、回答问题或发出下一条指令。回到电脑后，原来的会话仍能继续。
 - **掌握连接**：Agent 在你的电脑上运行，完整历史和恢复由厂商负责。查看会话、翻阅改动和断线重连不会额外触发模型调用。
 
-**目前可用**：Linux 原生终端、Windows 上的 Codex 桌面应用（预览版）、Android App 和桌面 Web。支持局域网连接和[自建公网中继](deploy/relay/README.md)。[查看 Agent 支持范围](#agent-支持) · [了解会话如何同步](#会话如何同步)
+## 不在电脑前，也能把事情做完
 
-**规划中，尚未发布**：Claude Desktop 本地 Code 会话和 DeepSeek Harness 桌面端的接入、邀请制官方中继。WSL 按 Linux 独立使用。[产品方向](docs/product/README.md)
+这些都是真实界面，对话内容是演示。
 
-## 安装与试用
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/images/phone-approval.webp" alt="手机上的批准请求，显示命令 git push origin v1.4.0 和「批准一次」「拒绝」按钮。"><br><strong>批准这一步</strong><br>看清命令再点。电脑上先处理了，手机上的请求会自动关闭。</td>
+    <td width="33%" valign="top"><img src="docs/images/phone-image.webp" alt="手机会话中，Codex 的回复里直接显示界面截图。"><br><strong>直接看结果</strong><br>Agent 生成的图片就在回复里，点开可放大。</td>
+    <td width="33%" valign="top"><img src="docs/images/phone-subagents.webp" alt="手机上的子代理页，三个标签分别是检查测试、核对文档和安全审查。"><br><strong>跟进每个子代理</strong><br>左滑查看各自的任务、命令和回复。</td>
+  </tr>
+</table>
 
-在 Linux 工作站运行以下命令。安装位置是当前用户的 `~/.local/bin`。
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/web-subagents-dark.webp">
+    <img src="docs/images/web-subagents-light.webp" width="100%" alt="Web 页面左侧是 Codex、Grok 和 Claude 会话，中间是对话和图片，右侧是三个子代理。">
+  </picture><br>
+  <sub>Web 上，不同厂商的会话、对话和子代理在同一屏。</sub>
+</p>
+
+## 各平台能做什么
+
+| | Linux | Windows（预览版） |
+| --- | --- | --- |
+| 接入的 Agent | 终端里的 Codex、Claude Code、Grok | Codex 桌面应用（ChatGPT） |
+| 电脑和手机同时操作同一会话 | ✓ | ✓ |
+| 局域网扫码连接 | ✓ | ✓ |
+| 通过[自己的网关](#在外面连接)从外网连接 | ✓ | ✓ |
+| 从手机或 Web 新建会话 | ✓ | 暂不支持 |
+| 管理方式 | 终端菜单，或桌面管理器 | 桌面管理器 |
+
+手机使用 Android App，电脑浏览器使用本机 Web。[Agent 支持范围](#agent-支持) · [会话如何同步](#会话如何同步)
+
+**规划中，尚未发布**：Claude Desktop 本地 Code 会话和 DeepSeek Harness 桌面端的接入、邀请制官方中继。[产品方向](docs/product/README.md)
+
+## 安装
+
+先装电脑端，再在手机上安装签名版 [DeskHelm.apk](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk)（Android 8.0 及以上，外网连接需 Android 10 及以上）。[全部文件与校验值](https://github.com/cuihuir/deskhelm/releases/latest) · [Android 安装说明](android/README.md#install-the-release)
+
+### Windows
+
+需要 64 位 Windows 10 或更高版本和 Codex 桌面应用。目前只在 Windows 11 上实测。
+
+1. 运行 [DeskHelm-Setup.exe](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-Setup.exe)，不需要管理员权限。它没有代码签名，Windows 可能提示未知发布者，请先核对发布页的 SHA-256。
+2. 打开 DeskHelm，跟着概览页的按钮操作：启动连接服务、允许局域网连接、接入 Codex。允许局域网时，Windows 会请求一次管理员许可。
+3. 完全退出 Codex 再重新打开，打开一个会话。
+4. 在「连接」页点「配对手机」，用 App 扫码。
+
+接入只设置当前用户的 `CODEX_CLI_PATH`，不改动 Codex，可随时在设置中关闭。Codex 更新可能使接入失效，关闭接入后它会恢复原来的启动方式。
+
+### Linux
 
 ```sh
 curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.sh | bash
 ```
 
-从源码安装时，在仓库根目录运行 `bash install.sh`。手机安装签名版 [DeskHelm.apk](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk)，支持 Android 8.0 及以上。[发布包与校验值](https://github.com/cuihuir/deskhelm/releases/latest) · [Android 安装说明](android/README.md#install-the-release)
+程序安装在当前用户的 `~/.local/bin`。从源码安装时，在仓库根目录运行 `bash install.sh`。装好后运行 `deskhelm`，它会启动本机服务并打开[连接菜单](#连接手机或浏览器)，输入 `2` 即可扫码。WSL 按 Linux 使用。
 
-**安装后，直接运行 `deskhelm`**。它会补启动缺少的本机服务，然后打开[连接管理](#连接手机或浏览器)。输入 `2` 显示局域网配对二维码，输入 `0` 收起菜单，服务继续运行。
+### 桌面管理器
 
-### Windows 预览版
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop-dark.webp">
+    <img src="docs/images/desktop-light.webp" width="720" alt="DeskHelm 桌面管理器概览：本机服务、本机 Web、局域网、公网网关、会话和已配对设备。">
+  </picture><br>
+  <sub>示例数据。可在设置中选择亮色、暗色或跟随系统。</sub>
+</p>
 
-需要 64 位 Windows 10 或更高版本和 Codex 桌面应用（ChatGPT）。同一局域网内可直接连接，出门在外需要[自建网关](deploy/relay/README.md)。
-
-1. 下载并运行 [DeskHelm-Setup.exe](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-Setup.exe)。安装包没有代码签名，Windows 可能提示未知发布者，请先核对发布页的 SHA-256。
-2. 打开 DeskHelm，启动连接服务，允许局域网连接。Windows 会请求一次管理员许可。
-3. 点「接入 Codex」，完全退出 Codex 后重新打开，再打开一个会话。
-4. 在「连接」页配对手机。
-5. 需要外网连接时，在能管理网关的 Linux 电脑上运行 `deskhelm relay invite USER@IP --port 28769`，把输出的邀请粘贴到「连接」页，再用这个网关配对手机。邀请等同于密码，不要公开。
-
-电脑和手机可以同时使用同一会话。接入只设置当前用户的 `CODEX_CLI_PATH`，可在设置中关闭。Codex 更新可能使接入失效，届时请关闭接入，Codex 会恢复原来的启动方式。
-
-### Linux 桌面管理器（可选）
-
-图形界面与 Windows 版是同一套代码，支持亮色和暗色。先用上面的命令安装 DeskHelm，再下载 [DeskHelm-linux-x86_64.tar.gz](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-linux-x86_64.tar.gz)：
+用图形界面启动服务、配对手机、连接网关、查看会话列表和暂停远程访问。关闭窗口后留在托盘，手机仍可连接。Windows 安装包已包含它。Linux 上可以另外安装，与终端菜单共用同一套设置，下载 [DeskHelm-linux-x86_64.tar.gz](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-linux-x86_64.tar.gz) 后运行：
 
 ```sh
 tar -xzf DeskHelm-linux-x86_64.tar.gz
 DeskHelm/deskhelm-desktop --install
 ```
 
-之后从应用菜单打开 DeskHelm。升级时重复以上步骤。
+### 更新
+
+- **Windows**：管理器每 12 小时检查新版本，点「更新」后自动安装并重新打开，不会中断 Codex。0.13.0 需手动安装一次新版。
+- **Linux**：重新执行安装命令，等任务结束后重启电脑，再运行 `deskhelm` 并刷新浏览器。桌面管理器需重新下载安装。
+- **Android**：每 12 小时检查，校验后提示原地安装。可在「设置 → 关于 DeskHelm」手动检查或关闭。[更新说明](android/README.md#automatic-updates)
 
 ### 试用 Web 演示
 
-在一个终端运行 `deskhelm simulate`，另一个运行 `deskhelm`。打开总览里的 Web 链接，选中演示会话，发送 `approve`，即可核对模拟命令、批准并看到结果。这个演示无需 Agent 账号。
+在 Linux 的一个终端运行 `deskhelm simulate`，另一个运行 `deskhelm`。打开总览里的 Web 链接，选中演示会话，发送 `approve`，即可核对模拟命令、批准并看到结果。这个演示无需 Agent 账号。
 
-### 可选的登录自启
+### Linux 登录自启
 
-在电脑上运行 `deskhelm init`，输入编号并按回车。已安装过的用户也可以随时运行这条命令。
-
-| 编号 | 效果 |
-| --- | --- |
-| `1` | 创建并启用当前用户的 systemd 服务，立即启动本机 Bridge 和会话发现，以后登录时自动启动。 |
-| `2` | 关闭登录自启。当前服务和 Agent 会话继续运行。 |
-| `0` 或回车 | 保持原设置。首次安装默认不开启。 |
-
-自启不会弹出窗口，也不会开放 Web、局域网或公网中继。需要这些入口时运行 `deskhelm`。没有 systemd 用户服务也可以手动运行。只想启动本机服务可用 `deskhelm --background`。
+运行 `deskhelm init`，输入 `1` 启用、`2` 关闭，或直接回车保持原设置，默认不开启。自启只启动本机服务和会话发现，不会开放 Web、局域网或外网连接，需要时再运行 `deskhelm`。没有 systemd 时可手动运行 `deskhelm --background`。
 
 ## 接入自己的会话
+
+Windows 上接入 Codex 后，在桌面应用里打开的会话会自动出现在手机上。下面是 Linux 终端的用法。
 
 先安装相应厂商的 CLI，然后启用一次 Shell 集成。Bash 用户把 `zsh` 改成 `bash`。
 
@@ -90,7 +127,7 @@ DeskHelm/deskhelm-desktop --install
 deskhelm shell-init --install zsh
 ```
 
-交互安装时也会询问是否开启登录自启。打开新终端，进入项目目录，运行 `deskhelm`，输入 `0` 收起菜单，再启动 Codex 或 Claude。
+打开新终端，进入项目目录，运行 `deskhelm`，输入 `0` 收起菜单，再启动 Codex 或 Claude。
 
 ```sh
 codex
@@ -102,7 +139,7 @@ Claude Code 也可以在普通终端直接用 `deskhelm agent claude` 启动。�
 
 ## 连接手机或浏览器
 
-**第一次启动、关窗后找回菜单、重新显示二维码，都在 Linux 电脑上运行同一条命令。**
+**使用桌面管理器时，打开「连接」页点「配对手机」即可。** 在 Linux 终端里，第一次启动、找回菜单和重新显示二维码都是同一条命令。
 
 ```sh
 deskhelm
@@ -114,7 +151,7 @@ deskhelm
 | --- | --- |
 | 电脑浏览器登录 | `1` 回到 Web 总览，用这台电脑的浏览器打开完整登录链接。 |
 | 手机连同一 Wi-Fi | `2` 显示局域网二维码。在 Android App 点「扫描配对二维码」。 |
-| 手机从外网连接 | `3` 显示公网二维码。需先[配置自建中继](deploy/relay/README.md)，手机需 Android 10 或更新版本。 |
+| 手机从外网连接 | `3` 显示公网二维码。需先[准备网关](#在外面连接)。 |
 | 临时断开所有手机 | `8` 暂停或恢复远程访问，配对会保留。 |
 | 允许手机或 Web 新建会话 | `7` 在电脑上选择并确认工作目录。 |
 | 收起菜单，继续连接 | `0` 收起总览或二维码。也可以直接关闭这个终端窗口。 |
@@ -126,7 +163,33 @@ deskhelm
 
 每台电脑首次连接时单独扫码。同一地址和端口恢复服务后，已配对手机可直接重连。[切换电脑和草稿](android/README.md#browse-sessions-and-switch-computers)
 
+### 在外面连接
+
+<p align="center"><strong>手机</strong> &nbsp;—加密→&nbsp; <strong>你的网关</strong> &nbsp;←加密—&nbsp; <strong>你的电脑</strong></p>
+
+手机和电脑不在同一网络时，都连到你自己的一台公网 Linux 服务器，由它转发。会话内容在手机和电脑之间加密，服务器只能看到连接时间和流量。DeskHelm 目前不提供公共服务器。
+
+1. **部署网关**。在 Linux 电脑上运行 `deskhelm relay setup USER@服务器IP`，并在服务器防火墙放行提示的端口。[部署说明](deploy/relay/README.md)
+2. **连接电脑**。这台 Linux 电脑运行 `deskhelm`，输入 `3` 启用网关。要连接 Windows 电脑，先在这台 Linux 上生成邀请，再粘贴到 Windows 管理器的「公网网关」里：
+
+   ```sh
+   deskhelm relay invite USER@服务器IP --port 28769
+   ```
+
+3. **配对手机**。选择这个网关，用手机扫码。
+
+每台电脑使用不同的端口，并在防火墙放行。邀请含有私钥，等同于密码，只给一台电脑使用。
+
+### 手机通知
+
+<p align="center"><img src="docs/images/phone-notification.webp" width="420" alt="Android 通知：等待批准，审批 git push origin v1.4.1，带「批准一次」和「拒绝」按钮。"></p>
+
+在 App 的「设置 → 通知」中打开「会话通知」。等待批准、有提问或一轮结束时会提醒，可直接在通知上批准或拒绝，锁屏只显示状态。默认关闭。部分手机会限制后台应用，按设置里的图示放开即可。[通知说明](docs/decisions/0076-session-notifications.md)
+
 ### 从手机或 Web 新建会话
+
+这项功能目前只支持 Linux 电脑。
+
 
 1. 在 Linux 桌面安装 Kitty 和要使用的 Agent。运行 `deskhelm`，在总览输入 `7`。默认不开放任何目录。
 2. 如果项目放在 `~/project`，输入 `1` 选中它，再输入 `1` 确认。其他位置输入 `2`，按编号逐层浏览，选择当前目录后确认。第一个根目录在客户端显示为 `work`。
@@ -152,14 +215,9 @@ deskhelm
 
 在 Web 或 App 的「新建会话」中选择 Codex，在「访问权限」中选「完全访问」，创建时再次确认。此模式使用原生 `--yolo`，**所有已启用入口的已认证用户都能选择，包括公网中继用户**。Codex 可以用当前系统账号的权限联网、执行命令、修改工作目录以外的文件，无需逐次批准。新建操作不会改变已有会话，下次新建仍默认按需审批。[访问权限说明](docs/decisions/0069-codex-launch-access.md)
 
-### 更新
-
-先更新工作站，重新执行安装命令。等手头任务结束后重启电脑，让 Bridge 和宿主加载新版，再运行 `deskhelm` 并刷新浏览器。Android 每 12 小时检查正式版，校验后尝试原地安装，按系统提示确认。在「设置 → 关于 DeskHelm」可以手动检查、继续安装已下载的更新、查看本次更新或关闭自动更新。[更新说明](android/README.md#automatic-updates)
-
-### 找不到二维码或端口已占用
+### 找不到二维码或端口已占用（Linux）
 
 - **找不到窗口**。在任意终端重新运行 `deskhelm`，输入 `2` 或 `3`。收起菜单后服务继续运行。电脑重启后，再运行同一条命令即可启动。
-- **从 v0.7.0 或单独的入口切换**。先在原终端退出旧的 `serve`、`pair`、`relay` 或 `link`（输入 `q`），单独的 `web` 用 Ctrl+C。保留 Agent 终端，再运行 `deskhelm`。旧版进程首次需要这样切换一次。
 - **端口被其他程序占用**。总览会指出哪个入口失败，其他可用入口照常工作。要换端口，先用 `q` 停止当前连接服务，再运行 `deskhelm --web-port 8876 --lan-port 8877`。默认 Web 端口是 `8766`，局域网端口是 `8767`。更改局域网地址或端口后需要重新扫码。
 - **没有可用的局域网地址**。确认电脑和手机在同一网络，启动时加 `--host 192.168.1.20`，把示例地址换成电脑的 Wi-Fi 或以太网 IPv4。
 
@@ -190,19 +248,21 @@ Bridge 在内存里暂存近期活动。可恢复的完整对话由厂商保存�
 
 | Agent | 在 Android 或 Web 上可以做什么 |
 | --- | --- |
-| **Codex（Alpha）** | 发消息、看 diff、回答受支持的批准请求和提问。会话支持时，还可以传文件或照片，以及切换模型和推理强度。 |
+| **Codex（Alpha）** | Linux 终端和 Windows 桌面应用。发消息、看 diff、回答受支持的批准请求和提问。会话支持时，还可以传文件或照片，以及切换模型和推理强度。 |
 | **Claude Code** | 发文字、回答提问、处理一次性权限请求和中断当前轮次。空闲时还能切换模型和推理强度，Claude 会把选择保存为新会话的默认设置。前台终端会话也能接收文件和照片，Claude 读取时可能请求授权。斜杠命令仍在电脑上操作。 |
 | **Grok CLI（实验性）** | 通过 `deskhelm agent grok` 使用 ACP 适配器。同一会话的原生恢复仍待验证。 |
 
-更新电脑端并重启服务和会话后，手机和 Web 会自动加载会话图片，以及完整回复中引用的项目内 Markdown 图片缩略图。点开可放大查看。图片以厂商实际提供的内容为准，单张不超过 8 MiB，只在近期记录中可用，缓存空间不足时可能提前失效。外部 HTTPS 图片仍需点击才会加载。[图片处理规则](docs/decisions/0065-session-images.md)
+**子代理**：Claude 和 Codex 派出子代理时，点输入框上方的数量或左滑，可查看各自的回复和命令。这里只能查看。[子代理显示](docs/decisions/0074-subagent-view.md)
 
-Claude 调用 `AskUserQuestion` 时，打开对应会话，在「Agent 在提问」卡片里逐题作答。标有「可多选」的题可以勾选多项，也可以填写「其他回答」。点一次「提交回答」，Claude 就会继续这一轮。在电脑终端回答后，手机和 Web 上的表单也会关闭。升级前已打开的 Claude 会话，请先在原终端回答待处理的问题，再重启或恢复会话以加载新功能。[提问与回答](docs/decisions/0063-claude-operator-questions.md)
+**图片**：手机和 Web 会自动显示会话图片，以及回复中引用的项目内图片，点开可放大。单张不超过 8 MiB，只在近期记录中可用。外部图片需点击才会加载。[图片处理规则](docs/decisions/0065-session-images.md)
+
+Claude 调用 `AskUserQuestion` 时，打开对应会话，在「Agent 在提问」卡片里逐题作答。标有「可多选」的题可以勾选多项，也可以填写「其他回答」。点一次「提交回答」，Claude 就会继续这一轮。在电脑终端回答后，手机和 Web 上的表单也会关闭。[提问与回答](docs/decisions/0063-claude-operator-questions.md)
 
 Agent 工作时发出的消息会排队，等这一轮结束后发送。Codex 和 Claude Code 还可以点“立即发送”，把消息加入正在进行的这一轮；Claude Code 会在下一步工具执行完后读到。排队中的消息可以撤回，撤回后文字回到输入框。会话启动期间发出的消息也会先排队。如果 Agent 提了问题但没有停下来等回答，当前又没有任务在执行，消息会直接发送。[排队消息的工作方式](docs/decisions/0059-queued-prompts-and-send-now.md)
 
 **显示「正在重连」怎么办？** 保持原终端打开，等待连接恢复。此时手机和 Web 暂停发送，原 Bridge 在断线后最多保留两分钟的近期消息。确认是同一个会话后会自动恢复控制。Bridge 重启会清空这些内存记录。若上一条消息的发送结果不明，请先在终端确认，避免重复发送。
 
-**为什么会话显示「仅发现」？** 先在电脑上运行 `deskhelm`，再在[启用了 Shell 集成的终端](#接入自己的会话)启动 `codex` 或 `claude`，新会话就能在手机和 Web 上交互。已经独立运行的会话不会自动接入。想继续原来的 Claude 对话，可在对应条目展开「如何继续原对话？」。[Claude 手动交接](docs/decisions/0056-claude-native-session-handoff.md)
+**为什么会话显示「仅发现」？** 这只出现在 Linux 上。先在电脑上运行 `deskhelm`，再在[启用了 Shell 集成的终端](#接入自己的会话)启动 `codex` 或 `claude`，新会话就能在手机和 Web 上交互。已经独立运行的会话不会自动接入。想继续原来的 Claude 对话，可在对应条目展开「如何继续原对话？」。[Claude 手动交接](docs/decisions/0056-claude-native-session-handoff.md)
 
 ## 扩展设计
 

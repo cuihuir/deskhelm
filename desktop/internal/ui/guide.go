@@ -129,7 +129,7 @@ func (m *Manager) guideGateway() {
 	entry.Wrapping = fyne.TextWrapBreak
 	entry.SetPlaceHolder("粘贴 " + invitationPrefix + " 开头的整段文字")
 	entry.SetMinRowsVisible(3)
-	if text := strings.TrimSpace(m.app.Clipboard().Content()); strings.HasPrefix(text, invitationPrefix) {
+	if text := strings.TrimSpace(m.app.Clipboard().Content()); strings.Contains(text, invitationPrefix) {
 		entry.SetText(text)
 	}
 	body = append(body, section("粘贴邀请"), entry,

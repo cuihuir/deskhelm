@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
+import re
 import subprocess
 import sys
 from threading import Event, Thread
@@ -25,6 +26,7 @@ from .link import _MAX_RELAYS, RELAY_NAME
 
 PREFIX = "deskhelm-relay:1:"
 _MAX_TEXT = 1024
+_PASTED = re.compile(re.escape(PREFIX) + r"[A-Za-z0-9_-]+")
 _FILE = "gateway.json"
 _OPEN_SECONDS = 20
 _INVALID = "邀请无效或不完整，请重新复制整段内容。"
@@ -70,10 +72,12 @@ def _bytes(text: str) -> bytes:
 
 
 def parse(text: str) -> Invitation:
-    # Chat and mail programs break long lines.
+    # Chat and mail programs break long lines, and people copy a line too many.
     text = "".join(text.split()) if len(text) <= 4 * _MAX_TEXT else ""
-    if not text.startswith(PREFIX) or len(text) > _MAX_TEXT:
+    found = _PASTED.search(text)
+    if found is None or len(found[0]) > _MAX_TEXT:
         raise ValueError(_INVALID)
+    text = found[0]
     try:
         relay, ssh_port, port, seed, host_key, name = json.loads(_bytes(text[len(PREFIX):]))
         return Invitation(relay, ssh_port, port, _bytes(seed), _bytes(host_key), name)
