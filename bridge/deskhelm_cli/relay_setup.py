@@ -16,14 +16,14 @@ import sys
 from tempfile import TemporaryDirectory
 
 from deskhelm_web.lan import LanSurface, normalize_public_host, normalize_public_port
-from .link import SshTunnel, relay_launcher
+from .link import RELAY_NAME, SshTunnel, relay_launcher
 
 _FILES = Path(__file__).resolve().parents[2] / 'deploy/relay'
 _BASE = '/etc/deskhelm-relay'
 
 
 def named_launcher(name: str) -> Path:
-    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}', name):
+    if not RELAY_NAME.fullmatch(name):
         raise ValueError('网关名须为 1–40 位字母、数字、下划线或短横线，以字母或数字开头')
     return relay_launcher().parent / name / 'connect'
 
@@ -133,7 +133,7 @@ def _setup(args):
     _check(host, ssh_port, port, identity, known)
     _save(launcher, script, 0o700)
     suffix = f' --name {args.name}' if args.name else ''
-    print(f'验证通过：临时隧道已关闭。运行 deskhelm relay{suffix} 开始配对。')
+    print(f'验证通过：临时隧道已关闭。运行 deskhelm，输入 3 启用并配对，或用 deskhelm relay{suffix} 单独连接。')
 
 
 def main(argv):

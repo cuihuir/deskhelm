@@ -16,7 +16,7 @@ USAGE = """usage: deskhelm [options]
        deskhelm <command> [options]
 
 Start the local Bridge and session discovery, then open or reopen the connection
-menu for Web, Android LAN and the configured relay. Enter 0 to hide the menu.
+menu for Web, Android LAN and the enabled public gateways. Enter 0 to hide the menu.
 
 options:
   --background           start only the local Bridge and session discovery
@@ -25,7 +25,7 @@ options:
   --host IPv4            select the computer's Wi-Fi or Ethernet address
   --lan-port PORT        use this LAN port (default 8767)
   --no-lan               skip LAN pairing
-  --no-relay             skip the saved public relay
+  --no-relay             connect no public gateway for this run
   --launch-project ID=DIR  allow launches in this directory (repeatable)
   --launch-root ID=DIR     allow browsing and launches under this directory (repeatable)
 

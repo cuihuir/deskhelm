@@ -22,7 +22,7 @@ deskhelm relay setup USER@IP
 - 成功后临时转发关闭。运行 `deskhelm relay` 扫码，或下次新启 `deskhelm` 后选 `3`。
   运行中的菜单不会热加载。使用中的转发会占用端口，不要用 setup 检查在线路由。
 - 已有默认网关时，部署**另一台新 VPS** 用 `deskhelm relay setup USER@IP --name east`，
-  用 `deskhelm relay --name east` 单独连接。不同地址须分别配对。不要覆盖原配置。
+  运行 `deskhelm`，输入 `3` 启用它，可与默认网关同时连接。不同地址须分别配对。不要覆盖原配置。
 
 仅适用于可信工作站。[官方多租户服务提案](../../docs/decisions/0067-relay-trust-boundaries.md)。
 

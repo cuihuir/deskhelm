@@ -142,7 +142,7 @@ deskhelm
 <details>
 <summary>只用本地连接，或只为这次启动指定目录</summary>
 
-在启动时加 `--no-relay` 可跳过公网中继。只用电脑浏览器时加 `--no-lan --no-relay`。已运行的服务不会因再次打开菜单而更改参数，换参数前先用 `q` 停止。
+输入 `3` 可查看全部公网网关，逐个启用、停用或配对。选择会保存，以后运行 `deskhelm` 时自动连接已启用的网关。启动时加 `--no-relay` 则本次都不连接。只用电脑浏览器时加 `--no-lan --no-relay`。已运行的服务不会因再次打开菜单而更改参数，换参数前先用 `q` 停止。
 
 ```sh
 deskhelm --no-relay --launch-root work="$HOME/project"

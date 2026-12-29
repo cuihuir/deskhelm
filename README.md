@@ -177,7 +177,9 @@ Update the workstation first by rerunning the installer. Finish active work befo
 <details>
 <summary>Local connections and one-time directory grants</summary>
 
-Add `--no-relay` to skip the public relay or `--no-lan --no-relay` for Web alone.
+Enter `3` to list your public gateways, then enable, disable or pair each one. The
+choice is kept, and enabled gateways connect whenever you run `deskhelm`.
+Add `--no-relay` to connect none of them for one run or `--no-lan --no-relay` for Web alone.
 Reopening the menu preserves the running configuration. Stop it with `q` before changing flags.
 
 ```sh

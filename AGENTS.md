@@ -724,8 +724,9 @@ Run these from the Agent project directory; every Bridge command takes
   only this service. Menu `7` manages opt-in persistent roots. Recheck saved
   identities, invalidate stale launch catalogs on changes and keep outstanding
   receipts readable. Explicit launch flags override saved grants for one run.
-  Grants apply to every enabled listener. `--no-relay` skips the
-  saved launcher entirely. Keep authentication, TLS identities and receipts
+  Grants apply to every enabled listener. Menu `3` enables, disables
+  and pairs each saved gateway (ADR 0075). `--no-relay` skips the
+  saved launchers entirely. Keep authentication, TLS identities and receipts
   separate. List one action per line in a single column. Use at most two
   digits for connection and pairing actions. Keep `q` for exit. Select
   devices from a snapshot and confirm before revocation. Overlay expired
@@ -780,8 +781,8 @@ SDK and JDK (ADR 0050).
 
 `deskhelm relay setup USER@IPv4 [--name NAME]` 从工作站经已验证的管理 SSH
 部署新的可信自建网关。只传公开配置，保留已有身份和服务。使用隔离的临时
-HTTPS 端点检查转发、TLS 和 401。命名网关用 `deskhelm relay --name NAME`
-单独连接。运行 `tests.test_relay_setup` 和 `tests.test_public_link`；不要在日常
+HTTPS 端点检查转发、TLS 和 401。命名网关在 `deskhelm` 菜单
+`3` 启用，也可用 `deskhelm relay --name NAME` 单独连接。运行 `tests.test_relay_setup` 和 `tests.test_public_link`；不要在日常
 网关试装。官方服务隔离提案见 ADR 0067。
 
 `deskhelm relay` executes the workstation's saved `deskhelm/relay/connect`

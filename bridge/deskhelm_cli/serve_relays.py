@@ -1,0 +1,216 @@
+"""Saved public gateways: which ones connect with the menu, and their pages (ADR 0075)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import stat
+from threading import Event, Thread
+
+from deskhelm_web.lan import LanSurface
+from deskhelm_web.preferences import save_preference, web_port_path
+
+from .link import SshTunnel, _MAX_RETRY_SECONDS, _POLL_SECONDS, relay_launchers, saved_relay
+from .pair import _number
+
+_MAX_BYTES = 4096
+
+
+class Forward:
+    """Keep a slow SSH handshake or reconnect off the terminal input path."""
+
+    def __init__(self, web: LanSurface, tunnel: SshTunnel) -> None:
+        self.web = web
+        self.tunnel = tunnel
+        self.stop = Event()
+        self.ready = Event()
+        self.status = "正在连接"
+        self.worker = Thread(target=self._run, name="deskhelm-relay")
+        self.worker.start()
+
+    def _run(self) -> None:
+        delay = 1
+        while not self.stop.is_set():
+            try:
+                connected = self.tunnel.connect(self.stop)
+            except OSError:
+                connected = False
+            if connected:
+                delay = 1
+                self.ready.set()
+                while self.tunnel.connected and not self.stop.wait(_POLL_SECONDS):
+                    pass
+                self.ready.clear()
+                self.web.clear_pairing()
+            self.status = f"未连接，{delay} 秒后重试"
+            if self.stop.wait(delay):
+                return
+            delay = min(delay * 2, _MAX_RETRY_SECONDS)
+            self.status = "正在重连"
+
+    def close(self) -> None:
+        self.stop.set()
+        self.worker.join()
+        self.tunnel.close()
+        self.web.close()
+
+
+def _load(path: Path) -> tuple[dict[str, bool], str]:
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_size > _MAX_BYTES):
+                raise ValueError
+            saved = json.loads(handle.read(_MAX_BYTES + 1))
+        if not isinstance(saved, dict) or not all(type(value) is bool for value in saved.values()):
+            raise ValueError
+        return saved, ""
+    except FileNotFoundError:
+        return {}, ""
+    except (OSError, ValueError, RecursionError):
+        return {}, "无法安全读取网关选择，本次未自动连接公网。"
+
+
+class RelayMenu:
+    """Own the gateways' listeners. The key "" is the default gateway."""
+
+    def __init__(self, socket: Path, *, skip: bool, create: Callable[[str, int], LanSurface],
+                 failure: Callable[[Exception], str]) -> None:
+        self.socket = socket
+        self.path = web_port_path(socket).with_name("serve-relays.json")
+        self.create = create
+        self.failure = failure
+        self.skip = skip
+        self.forwards: dict[str, Forward] = {}
+        self.errors: dict[str, str] = {}
+        self.addresses: dict[str, str] = {}
+        self.choices, self.notice = _load(self.path)
+        self.unreadable = bool(self.notice)
+        self.launchers = relay_launchers()
+        self.selected: str | None = None
+
+    def enabled(self, name: str) -> bool:
+        # Until the user chooses, only the default gateway connects by itself.
+        return self.choices.get(name, not name and not self.unreadable)
+
+    def start(self) -> None:
+        if not self.skip:
+            for name in self.launchers:
+                if self.enabled(name):
+                    self._connect(name)
+
+    def _connect(self, name: str) -> None:
+        self.errors.pop(name, None)
+        try:
+            config = saved_relay(self.launchers[name])
+            if config is None:
+                raise RuntimeError("网关配置已移除")
+            self.addresses[name] = f"{config.relay}:{config.port}"
+            public = self.create(config.relay, config.port)
+            with ExitStack() as opening:
+                opening.callback(public.close)
+                public.start()
+                tunnel = SshTunnel(config.relay, config.ssh_port, config.port, public.port,
+                                   Path(config.identity), Path(config.known_hosts))
+                self.forwards[name] = Forward(public, tunnel)
+                opening.pop_all()
+        except (OSError, RuntimeError, ValueError) as error:
+            self.errors[name] = self.failure(error)
+
+    def _save(self, name: str, on: bool) -> None:
+        choices = {key: self.enabled(key) for key in self.launchers} | {name: on}
+        save_preference(self.path, json.dumps(choices))
+        self.choices, self.notice, self.unreadable = choices, "", False
+
+    def close(self) -> None:
+        # Signal every worker first, so slow handshakes end together.
+        for forward in self.forwards.values():
+            forward.stop.set()
+        with ExitStack() as closing:
+            for forward in self.forwards.values():
+                closing.callback(forward.close)
+        self.forwards.clear()
+
+    # Display -----------------------------------------------------------
+
+    def state(self, name: str) -> str:
+        forward = self.forwards.get(name)
+        if forward is not None:
+            return "已连接" if forward.ready.is_set() else forward.status
+        if name in self.errors:
+            return self.errors[name]
+        if not self.enabled(name):
+            return "已停用"
+        return "本次已跳过" if self.skip else "未连接"
+
+    def summary(self) -> str:
+        if self.notice:
+            return self.notice
+        if not self.launchers:
+            return "尚未配置"
+        on = [name for name in self.launchers if self.enabled(name) or name in self.forwards]
+        return "；".join(f"{name or '默认'} {self.state(name)}" for name in on) or f"{len(self.launchers)} 个，均已停用"
+
+    def listener(self) -> LanSurface | None:
+        """The selected gateway's listener, while the phone can reach it."""
+        forward = self.forwards.get(self.selected) if self.selected is not None else None
+        return forward.web if forward is not None and forward.ready.is_set() else None
+
+    def _title(self, name: str) -> str:
+        address = self.addresses.get(name)
+        return (name or "默认网关") + (f"  {address}" if address else "")
+
+    def show(self) -> None:
+        print("\033[2J\033[HDeskHelm  ·  公网网关\n")
+        if self.notice:
+            print(self.notice, end="\n\n")
+        name = self.selected
+        if name is not None:
+            print(f"{self._title(name)}  ·  {self.state(name)}\n")
+            if name in self.forwards:
+                if self.forwards[name].ready.is_set():
+                    print("  1  配对二维码")
+                print("  2  停用，断开经此网关连接的手机")
+            elif self.enabled(name):
+                print("  1  重试连接" if name in self.errors else "  1  连接")
+                print("  2  停用")
+            else:
+                print("  1  启用，以后运行 deskhelm 时自动连接")
+        elif self.launchers:
+            print("输入编号，启用、停用或配对。已配对的手机无需重新扫码。\n")
+            for number, name in enumerate(self.launchers, 10):
+                print(f" {number}  {self._title(name)}（{self.state(name)}）")
+        else:
+            print("尚未配置网关。用 deskhelm relay setup USER@公网IPv4 部署。")
+        print("  0  返回\n  q  停止服务")
+
+    def finished(self, command: str) -> str:
+        """Handle one line. Return "back" to leave, "pair" to show the QR, or nothing."""
+        name = self.selected
+        if name is None:
+            if command in ("", "0"):
+                return "back"
+            names = list(self.launchers)
+            if _number(command, 99) and 10 <= int(command) < 10 + len(names):
+                self.selected = names[int(command) - 10]
+        elif command in ("", "0"):
+            self.selected = None
+        elif command == "1":
+            if self.listener() is not None:
+                return "pair"
+            if name not in self.forwards:
+                if not self.enabled(name):
+                    self._save(name, True)
+                self._connect(name)
+        elif command == "2" and (name in self.forwards or self.enabled(name)):
+            self._save(name, False)
+            self.errors.pop(name, None)
+            forward = self.forwards.pop(name, None)
+            if forward is not None:
+                forward.close()
+        self.show()
+        return ""

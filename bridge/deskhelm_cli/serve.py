@@ -10,7 +10,6 @@ import json
 import os
 from pathlib import Path
 import sys
-from threading import Event, Thread
 
 from deskhelm_protocol.paths import default_socket_path
 from deskhelm_web.directories import Directory, LaunchDirectories, launch_arguments
@@ -20,12 +19,12 @@ from deskhelm_web.preferences import load_web_port, web_port_path
 from deskhelm_web.server import WebSurface
 
 from . import discovery
-from .link import SshTunnel, _MAX_RETRY_SECONDS, _POLL_SECONDS, saved_relay
 from .pair import DeviceMenu, PAIR_ACTIONS, PairingView, menu, start_lan
+from .serve_relays import RelayMenu
 from .serve_roots import RootMenu
 
-_PAGES = {"1": "web", "2": "lan", "3": "relay"}
-_PAGE_LABELS = ("Web 总览", "局域网配对", "公网配对")
+_PAGES = {"1": "web", "2": "lan", "3": "relays"}
+_PAGE_LABELS = ("Web 总览", "局域网配对", "公网网关")
 _PAIR_CONTROLS = menu(*_PAGE_LABELS, *PAIR_ACTIONS)
 _ERRORS = (OSError, RuntimeError, ValueError)
 
@@ -39,50 +38,13 @@ def _failure(error: Exception) -> str:
     return str(error)
 
 
-class _Forward:
-    """Keep a slow SSH handshake or reconnect off the terminal input path."""
-
-    def __init__(self, web: LanSurface, tunnel: SshTunnel) -> None:
-        self.web = web
-        self.tunnel = tunnel
-        self.stop = Event()
-        self.ready = Event()
-        self.status = "正在连接"
-        self.worker = Thread(target=self._run, name="deskhelm-relay")
-        self.worker.start()
-
-    def _run(self) -> None:
-        delay = 1
-        while not self.stop.is_set():
-            try:
-                connected = self.tunnel.connect(self.stop)
-            except OSError:
-                connected = False
-            if connected:
-                delay = 1
-                self.ready.set()
-                while self.tunnel.connected and not self.stop.wait(_POLL_SECONDS):
-                    pass
-                self.ready.clear()
-                self.web.clear_pairing()
-            self.status = f"未连接，{delay} 秒后重试"
-            if self.stop.wait(delay):
-                return
-            delay = min(delay * 2, _MAX_RETRY_SECONDS)
-            self.status = "正在重连"
-
-    def close(self) -> None:
-        self.stop.set()
-        self.worker.join()
-        self.tunnel.close()
-
-
 class _Console:
     def __init__(self) -> None:
         self.web: WebSurface | None = None
         self.lan: LanSurface | None = None
-        self.forward: _Forward | None = None
-        self.status = {"web": "未启动", "lan": "已跳过", "relay": "已跳过"}
+        self.relays: RelayMenu | None = None
+        self.relay_state = ""
+        self.status = {"web": "未启动", "lan": "已跳过"}
         self.page = "web"
         self.qr: PairingView | None = None
         self.devices: DeviceMenu | None = None
@@ -122,48 +84,40 @@ class _Console:
         except _ERRORS as error:
             self.status["web"] = _failure(error)
 
-        if not args.no_relay:
-            self._start_relay(args, stack)
-            if self.forward is not None:
-                self.status["relay"] = self.forward.status
+        self.relays = RelayMenu(path, skip=args.no_relay, failure=_failure,
+                                create=lambda host, port: self._public(args, host, port))
+        stack.callback(self.relays.close)
+        self.relays.start()
         if not self.directories.explicit and self.directories.roots:
             self._apply_roots(self.directories.roots)
 
     def _apply_roots(self, roots: dict[str, Directory]) -> None:
-        for surface in (self.web, self.lan, self.forward.web if self.forward else None):
+        public = [forward.web for forward in self.relays.forwards.values()] if self.relays else []
+        for surface in (self.web, self.lan, *public):
             if surface is not None:
                 surface.replace_launch_roots(roots)
 
-    def _start_relay(self, args: argparse.Namespace, stack: ExitStack) -> None:
-        path = args.socket
-        try:
-            config = saved_relay()
-            if config is None:
-                self.status["relay"] = "尚未配置"
-                return
-            public = LanSurface(path, host=config.relay, port=config.port, public=True,
-                                launch_projects=args.launch_project, launch_roots=args.launch_root)
-            with ExitStack() as relay:
-                public.start()
-                relay.callback(public.close)
-                tunnel = SshTunnel(config.relay, config.ssh_port, config.port, public.port,
-                                   Path(config.identity), Path(config.known_hosts))
-                self.forward = _Forward(public, tunnel)
-                relay.callback(self.forward.close)
-                stack.enter_context(relay.pop_all())
-        except _ERRORS as error:
-            self.status["relay"] = _failure(error)
+    def _public(self, args: argparse.Namespace, host: str, port: int) -> LanSurface:
+        public = LanSurface(args.socket, host=host, port=port, public=True,
+                            launch_projects=args.launch_project, launch_roots=args.launch_root)
+        if not self.directories.explicit and self.directories.roots:
+            public.replace_launch_roots(self.directories.roots)
+        return public
 
     def _listener(self) -> LanSurface | None:
         if self.page == "lan":
             return self.lan
-        if self.page == "relay" and self.forward is not None:
-            return self.forward.web
+        if self.page == "relay" and self.relays is not None:
+            return self.relays.listener()
         return None
 
     def _show(self) -> None:
         listener = self._listener()
-        if listener is None or (self.page == "relay" and self.forward is not None and not self.forward.ready.is_set()):
+        if self.page in ("relay", "relays") and listener is None and self.relays is not None:
+            # A gateway that dropped its connection shows its state, not a dead QR.
+            self.page = "relays"
+            self.relays.show()
+        elif listener is None:
             print("\033[2J\033[HDeskHelm  ·  连接管理\n")
             if self.default_bridge:
                 status = "运行中" if discovery.running() else "未响应，重新运行 deskhelm 可恢复"
@@ -172,7 +126,7 @@ class _Console:
             print(self.status["web"], end="\n\n")
             print("  1  Web 总览")
             print(f"  2  局域网配对（{self.status['lan']}）")
-            print(f"  3  公网配对（{self.status['relay']}）")
+            print(f"  3  公网网关（{self.relays.summary() if self.relays else '已跳过'}）")
             print("     已认证用户可将支持切换的 Codex 或受管 Claude 会话设为完全访问，不受工作目录授权限制。")
             count = len(self.directories.roots) if self.directories else 0
             print(f"  7  工作目录（{'已授权 ' + str(count) + ' 个' if count else '未授权，选择后可新建会话'}）")
@@ -182,7 +136,7 @@ class _Console:
             print("  q  退出并停止连接服务")
             if self.directories and self.directories.notice:
                 print(self.directories.notice)
-            if any("占用" in value or "already running" in value for value in self.status.values()):
+            if any("占用" in value or "already running" in value for value in (*self.status.values(), *(self.relays.errors.values() if self.relays else ()))):
                 print("旧版或单独运行的入口请先在原终端退出，再用 q 停止本次服务并重新启动。")
             print("\n输入编号后按回车。随时运行 deskhelm 回到这里。")
         else:
@@ -192,7 +146,7 @@ class _Console:
 
     @property
     def in_submenu(self) -> bool:
-        return self.devices is not None or self.editing
+        return self.devices is not None or self.editing or self.page == "relays"
 
     def detach(self) -> None:
         self.editing = False
@@ -220,11 +174,18 @@ class _Console:
             if self.devices.finished(command):
                 self._switch(self.page)
                 return
+        elif self.page == "relays" and self.relays is not None:
+            action = self.relays.finished(command)
+            if action:
+                self._switch("relay" if action == "pair" else "web")
+                return
         elif command == "7" and self.directories is not None:
             self.detach()
             self.editing = True
             self.directories.show()
         elif command in _PAGES or not command:
+            if command == "3" and self.relays is not None:
+                self.relays.selected = None
             self._switch(_PAGES.get(command, self.page))
             return
         elif listener is not None and command == "6":
@@ -241,11 +202,12 @@ class _Console:
         print("> ", end="", flush=True)
 
     def tick(self) -> None:
-        if self.forward is not None:
-            status = "已连接" if self.forward.ready.is_set() else self.forward.status
-            if status != self.status["relay"]:
-                self.status["relay"] = status
-                if not self.in_submenu and (self.page != "lan" or self.lan is None):
+        if self.relays is not None:
+            state = json.dumps([self.relays.state(name) for name in self.relays.launchers])
+            if state != self.relay_state:
+                self.relay_state = state
+                lost = self.page == "relay" and self.relays.listener() is None
+                if lost or self.page == "relays" or (not self.in_submenu and self.qr is None):
                     self._switch(self.page)
         if self.qr is not None:
             self.qr.update()
@@ -254,8 +216,8 @@ class _Console:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="deskhelm", description="Start the local Bridge and session discovery, then open or reopen "
-        "Web, Android LAN and the configured public relay. A custom socket starts only its own Bridge. "
-        "Use 7 to manage shared working directories, 0 to detach, q to stop. "
+        "Web, Android LAN and the enabled public gateways. A custom socket starts only its own Bridge. "
+        "Use 3 to enable, disable or pair gateways, 7 to manage shared working directories, 0 to detach, q to stop. "
         "Explicit grants override saved directories for this run.")
     parser.add_argument("--socket", type=Path, default=default_socket_path(), help="Bridge socket")
     parser.add_argument("--web-port", type=int, help="override the saved loopback Web port")
@@ -263,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     lan = parser.add_mutually_exclusive_group()
     lan.add_argument("--host", help="Wi-Fi or Ethernet IPv4 for LAN only (override the saved choice)")
     lan.add_argument("--no-lan", action="store_true", help="skip Android LAN pairing")
-    parser.add_argument("--no-relay", action="store_true", help="skip the saved public relay")
+    parser.add_argument("--no-relay", action="store_true", help="connect no public gateway for this run")
     launch_arguments(parser)
     args = parser.parse_args(argv)
     if not (sys.stdin.isatty() and sys.stdout.isatty()):

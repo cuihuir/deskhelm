@@ -119,7 +119,7 @@ screen, press Ctrl+C or close the terminal to detach. A fresh attachment
 clears unredeemed codes and unfinished confirmations. Exit old
 individual listeners before switching. A failed listener is reported on
 the overview, leaving other listeners up. Enter `1` for the Web overview,
-`2` for LAN pairing, `3` for public pairing, or `q` to stop these listeners
+`2` for LAN pairing, `3` to enable, disable or pair each saved gateway, or `q` to stop these listeners
 and leave the Bridge and Agent terminals running. On a QR screen, `4` shows
 the URI, `5` manages devices by number and `6` or Enter refreshes the code.
 Switching views clears the old code. Use `--no-relay` or

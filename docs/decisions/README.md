@@ -227,3 +227,6 @@ keeps bounded image snapshots outside the Bridge and authorizes each preview aga
 
 [0074 · 只读查看子代理](0074-subagent-view.md)
 子代理各有独立的有界窗口，不影响主会话的状态和窗口。
+
+[0075 · 在连接菜单管理多个网关](0075-gateway-menu.md)
+一个连接服务同时持有多个公网网关，各自启用或停用并记住选择。

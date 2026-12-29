@@ -178,8 +178,8 @@ def _manage(listener: socket.socket, peer: socket.socket, args: argparse.Namespa
     with ExitStack() as services:
         _, console.screen = _receive(peer)
         console.start(args, services)
-        if not (console.web or console.lan or console.forward):
-            reasons = "\n".join(f"{name}: {reason}" for name, reason in console.status.items())
+        if not (console.web or console.lan or console.relays.forwards):
+            reasons = "\n".join(f"{name}: {reason}" for name, reason in (*console.status.items(), ("relay", console.relays.summary())))
             _finish(peer, reasons + "\n如果旧版或独立入口仍在运行，请先在原终端退出，再运行 deskhelm。",
                     error=True)
             return

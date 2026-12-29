@@ -43,12 +43,12 @@ class ServeTests(unittest.TestCase):
                               web_port=0, lan_port=0, launch_project=[f"one={self.root}"],
                               launch_root=[f"work={self.projects}"])
 
-    def _launcher(self):
-        script = relay_launcher()
-        script.parent.mkdir(parents=True)
+    def _launcher(self, name="", host="8.8.8.8"):
+        script = relay_launcher().parent / name / "connect"
+        script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text(
             '#!/bin/sh\nset -eu\ncd "$XDG_CONFIG_HOME"\n'
-            f'exec {shlex.quote(sys.executable)} -m deskhelm_cli link --relay 8.8.8.8 --port 8443 '
+            f'exec {shlex.quote(sys.executable)} -m deskhelm_cli link --relay {host} --port 8443 '
             '--ssh-port 2222 --identity "test identity" --known-hosts test-hosts '
             '--launch-root ignored=/ --socket /ignored.sock\n'
         )
@@ -63,7 +63,7 @@ class ServeTests(unittest.TestCase):
         self.assertEqual(config.identity, str(self.root / "config" / "test identity"))
         self.assertEqual(config.known_hosts, str(self.root / "config" / "test-hosts"))
         script.chmod(0o722)
-        with self.assertRaisesRegex(RuntimeError, "permissions"):
+        with self.assertRaisesRegex(RuntimeError, "权限"):
             saved_relay()
         script.chmod(0o700)
         script.write_text("#!/bin/sh\nexit 0\n")
@@ -101,18 +101,20 @@ class ServeTests(unittest.TestCase):
             self.assertFalse(web_port_path(self.root / "other.sock").with_name("lan-host").exists())
 
     def test_inaccessible_lan_and_invalid_relay_leave_web_available(self):
+        self._launcher()
         console = _Console()
         with ExitStack() as stack, patch("deskhelm_cli.pair._lan_addresses", return_value={}), \
-                patch("deskhelm_cli.serve.saved_relay", side_effect=RuntimeError("invalid launcher")):
+                patch("deskhelm_cli.serve_relays.saved_relay", side_effect=RuntimeError("invalid launcher")):
             console.start(self.args, stack)
             self.assertIn("--host", console.status["lan"])
-            self.assertEqual(console.status["relay"], "invalid launcher")
+            self.assertEqual(console.relays.state(""), "invalid launcher")
             self.assertTrue(console.web.serving)
         self.assertFalse(console.web.serving)
 
     def test_busy_web_port_preserves_other_listeners_and_skips_disabled_launcher(self):
+        self._launcher()
         with socket.socket() as occupied, ExitStack() as stack, \
-                patch("deskhelm_cli.serve.saved_relay") as load, patch("deskhelm_cli.serve.start_lan") as lan:
+                patch("deskhelm_cli.serve_relays.saved_relay") as load, patch("deskhelm_cli.serve.start_lan") as lan:
             occupied.bind(("127.0.0.1", 0))
             occupied.listen()
             self.args.web_port = occupied.getsockname()[1]
@@ -138,11 +140,12 @@ class ServeTests(unittest.TestCase):
         tunnel.connect.return_value = True
         with patch("deskhelm_cli.pair.normalize_lan_host", side_effect=str), \
                 patch("deskhelm_web.lan.normalize_lan_host", side_effect=str), \
-                patch("deskhelm_cli.serve.SshTunnel", return_value=tunnel), \
+                patch("deskhelm_cli.serve_relays.SshTunnel", return_value=tunnel), \
                 patch("deskhelm_cli.pair._display"), redirect_stdout(io.StringIO()), ExitStack() as stack:
             console.start(self.args, stack)
-            self.assertTrue(console.forward.ready.wait(2))
-            public = console.forward.web
+            forward = console.relays.forwards[""]
+            self.assertTrue(forward.ready.wait(2))
+            public = forward.web
             listeners = (console.web, console.lan, public)
             epochs = set()
             for listener in listeners:
@@ -164,19 +167,81 @@ class ServeTests(unittest.TestCase):
                 self.assertTrue(listener.serving)
             console._command("2")
             lan_code = parse_qs(urlsplit(console.qr.uri).query)["code"][0]
-            console._command("3")
+            for command in ("3", "10", "1"):
+                console._command(command)
             self.assertIsNone(console.lan._credentials.enroll(lan_code))
             relay_code = parse_qs(urlsplit(console.qr.uri).query)["code"][0]
             tunnel.connect.return_value = False
             tunnel.connected = False
             deadline = time.monotonic() + 2
-            while console.forward.status == "正在连接" and time.monotonic() < deadline:
+            while forward.status == "正在连接" and time.monotonic() < deadline:
                 time.sleep(0.02)
-            self.assertFalse(console.forward.ready.is_set())
+            self.assertFalse(forward.ready.is_set())
             self.assertIsNone(public._credentials.enroll(relay_code))
             self.assertTrue(console.web.serving and console.lan.serving)
         tunnel.close.assert_called_once()
         self.assertFalse(any(listener.serving for listener in listeners))
+
+    @unittest.skipUnless(shutil.which("openssl") and ssl.HAS_TLSv1_3, "OpenSSL with TLS 1.3 is required")
+    def test_gateways_are_enabled_one_by_one_and_the_choice_is_kept(self):
+        self._launcher()
+        self._launcher("east", "9.9.9.9")
+        (relay_launcher().parent / "bad name").mkdir()
+        self.args.no_lan = True
+        self.args.launch_project = self.args.launch_root = []
+        tunnels = []
+
+        def tunnel(*_):
+            tunnels.append(Mock(connected=True))
+            tunnels[-1].connect.return_value = True
+            return tunnels[-1]
+
+        def run(skip=False):
+            self.args.no_relay = skip
+            console = _Console()
+            console.start(self.args, stack)
+            return console
+
+        def enter(console, *commands):
+            with redirect_stdout(io.StringIO()) as output:
+                for command in commands:
+                    console._command(command)
+            return output.getvalue()
+
+        with patch("deskhelm_cli.serve_relays.SshTunnel", side_effect=tunnel), patch("deskhelm_cli.pair._display"):
+            with ExitStack() as stack:
+                console = run()
+                # As before this menu, only the default gateway connects by itself.
+                self.assertEqual(list(console.relays.forwards), [""])
+                default = console.relays.forwards[""]
+                self.assertTrue(default.ready.wait(2))
+                self.assertIn("已停用", enter(console, "3"))
+                enter(console, "11", "1")
+                east = console.relays.forwards["east"]
+                self.assertTrue(east.ready.wait(2) and default.ready.is_set())
+                enter(console, "1")
+                self.assertIn("host=9.9.9.9", console.qr.uri)
+                enter(console, "3", "10", "2")
+                self.assertFalse(default.web.serving)
+                self.assertTrue(east.web.serving and east.ready.is_set())
+                tunnels[0].close.assert_called_once()
+                self.assertTrue(console.in_submenu)
+                enter(console, "0", "0")
+                self.assertFalse(console.in_submenu)
+                self.assertIn("east 已连接", console.relays.summary())
+            self.assertFalse(east.web.serving)
+            path = web_port_path(self.socket).with_name("serve-relays.json")
+            self.assertEqual((json.loads(path.read_text()), path.stat().st_mode & 0o777), ({"": False, "east": True}, 0o600))
+            with ExitStack() as stack:
+                self.assertEqual(list(run().relays.forwards), ["east"])
+            with ExitStack() as stack:
+                skipped = run(skip=True)
+                self.assertFalse(skipped.relays.forwards)
+                self.assertIn("本次已跳过", skipped.relays.summary())
+            path.write_text("[]")
+            with ExitStack() as stack:
+                # An unreadable choice never opens a public gateway.
+                self.assertFalse(run().relays.forwards)
 
     def test_numbered_menu_and_two_digit_device_selection_need_no_typed_ids(self):
         console = _Console()
@@ -210,7 +275,7 @@ class ServeTests(unittest.TestCase):
 
     def test_connection_menus_have_one_choice_per_line_and_quit_last(self):
         self.assertEqual(_PAIR_CONTROLS.splitlines(), [
-            "  1  Web 总览", "  2  局域网配对", "  3  公网配对", "  4  配对链接",
+            "  1  Web 总览", "  2  局域网配对", "  3  公网网关", "  4  配对链接",
             "  5  管理设备", "  6  刷新二维码", "  q  退出",
         ])
         self.assertEqual(len(PAIR_CONTROLS.splitlines()), 4)
@@ -293,7 +358,7 @@ class ServeTests(unittest.TestCase):
                 if select.select([master], [], [], 0.1)[0]:
                     output += os.read(master, 4096)
             self.assertTrue(b"http://127.0.0.1:" in output and "尚未配置".encode() in output)
-            for label in ("1  Web 总览", "2  局域网配对", "3  公网配对", "q  退出"):
+            for label in ("1  Web 总览", "2  局域网配对", "3  公网网关", "q  退出"):
                 self.assertTrue(label.encode() in output)
             os.write(master, b"q\n")
             self.assertEqual(process.wait(timeout=5), 0)

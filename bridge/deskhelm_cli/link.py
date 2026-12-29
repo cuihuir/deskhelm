@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import os
+import re
 from pathlib import Path
 import select
 import signal
@@ -30,6 +31,8 @@ _STARTUP_SECONDS = 12
 _MAX_RETRY_SECONDS = 30
 _SSH_USER = "deskhelm-relay"
 _CONFIG_FD = "_DESKHELM_SERVE_RELAY_FD"
+RELAY_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}")
+_MAX_RELAYS = 32
 
 
 def relay_launcher() -> Path:
@@ -37,6 +40,21 @@ def relay_launcher() -> Path:
     if not config_home.is_absolute():
         config_home = Path.home() / ".config"
     return config_home / "deskhelm" / "relay" / "connect"
+
+
+def relay_launchers() -> dict[str, Path]:
+    """The configured gateways by name; the default one is named ""."""
+    default = relay_launcher()
+    found = {"": default} if default.exists() else {}
+    try:
+        names = sorted(entry.name for entry in default.parent.iterdir() if RELAY_NAME.fullmatch(entry.name))
+    except (FileNotFoundError, NotADirectoryError):
+        names = []
+    for name in names:
+        launcher = default.parent / name / "connect"
+        if len(found) < _MAX_RELAYS and launcher.is_file():
+            found[name] = launcher
+    return found
 
 
 @dataclass(frozen=True)
@@ -48,19 +66,19 @@ class RelayConfig:
     known_hosts: str
 
 
-def saved_relay() -> RelayConfig | None:
+def saved_relay(launcher: Path | None = None) -> RelayConfig | None:
     """Let the existing launcher resolve its options, without parsing shell code.
 
     Only the endpoint and file names cross this private socket. The caller
     controls the Bridge and directory grants, even if the launcher sets them.
     """
-    launcher = relay_launcher()
+    launcher = launcher or relay_launcher()
     try:
         info = launcher.stat()
     except FileNotFoundError:
         return None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-        raise RuntimeError("check owner and permissions of deskhelm/relay/connect")
+        raise RuntimeError("请检查网关 connect 文件的所有者和权限")
     reader, writer = socket.socketpair(type=socket.SOCK_SEQPACKET)
     with reader, writer:
         fd = writer.fileno()
@@ -71,7 +89,7 @@ def saved_relay() -> RelayConfig | None:
             reader.setblocking(False)
             return RelayConfig(*json.loads(reader.recv(16384)))
         except (OSError, subprocess.SubprocessError, TypeError, ValueError):
-            raise RuntimeError("check that deskhelm/relay/connect runs this installation's deskhelm link") from None
+            raise RuntimeError("网关 connect 文件未能运行本机的 deskhelm link") from None
 
 
 def _send_configuration(fd: str, args: argparse.Namespace) -> None:
