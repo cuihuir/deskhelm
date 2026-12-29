@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from argparse import Namespace
 import json
+import os
 from pathlib import Path
+import signal
 import socket
 from threading import Event, Thread
+import time
 import unittest
 from unittest.mock import Mock, patch
 
-from deskhelm_cli import serve_control
+from deskhelm_cli import codex_desktop, serve_control
 from deskhelm_cli.manager import Manager
 from deskhelm_cli.serve_control import _Lines, _endpoint, _host
 from deskhelm_cli.serve_manage import REPLY_LIMIT, REQUEST_LIMIT
@@ -49,6 +52,18 @@ class LineTests(unittest.TestCase):
         self.raw.close()
         self.assertEqual(_Lines(self.lines._peer).recv(REQUEST_LIMIT + 1)[:1], b"x")
         self.assertEqual(self.lines.recv(REQUEST_LIMIT + 1), b"")
+
+
+def host_processes(bridge: Path) -> list[int]:
+    found = []
+    for entry in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            argv = entry.read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if b"deskhelm_codex_adapter.desktop_host" in argv and os.fsencode(bridge) in argv:
+            found.append(int(entry.parent.name))
+    return found
 
 
 class EndpointServiceTests(_Isolated):
@@ -138,6 +153,25 @@ class EndpointServiceTests(_Isolated):
         self.call("start")
         self.assertEqual(self.call("state")["service"], "running")
         self.assertNotEqual(json.loads(endpoint.read_text())["port"], stale)
+
+    def test_the_codex_host_starts_with_the_service_and_is_found_by_its_lock(self):
+        with patch.object(codex_desktop, "supported", return_value=True), \
+                patch("deskhelm_cli.discovery.SUPPORTED", False), \
+                patch.object(serve_control, "default_socket_path", return_value=self.path):
+            self.manager.default = True
+            self.assertEqual(self.call("state")["codex_host"], False)
+            with patch.object(codex_desktop.subprocess, "Popen", wraps=codex_desktop.subprocess.Popen) as spawned:
+                self.call("start")
+                self.call("start")
+                processes = [c for c in spawned.call_args_list if "deskhelm_codex_adapter.desktop_host" in c.args[0]]
+                self.assertEqual(len(processes), 1)
+            self.assertEqual(self.call("state")["codex_host"], True)
+            for pid in host_processes(self.path):
+                os.kill(pid, signal.SIGTERM)
+            deadline = time.monotonic() + 5
+            while codex_desktop.running() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(self.call("state")["codex_host"], False)
 
     def test_absent_features_are_reported_and_refused_not_offered(self):
         for module in ("manager", "serve_manage", "serve_roots", "serve_relays"):

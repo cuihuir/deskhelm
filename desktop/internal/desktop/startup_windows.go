@@ -18,13 +18,14 @@ func LoginStartup(socket string) *Startup {
 	if err != nil {
 		return nil
 	}
-	return &Startup{socket: socket, command: `"` + program + `" --background`, entry: runRegistry{}}
+	return &Startup{socket: socket, command: `"` + program + `" --background`, entry: userValue{runKey, runValue}}
 }
 
-type runRegistry struct{}
+// userValue is one string value of this user's registry.
+type userValue struct{ key, name string }
 
-func (runRegistry) Read() (string, bool, error) {
-	key, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE)
+func (v userValue) Read() (string, bool, error) {
+	key, err := registry.OpenKey(registry.CURRENT_USER, v.key, registry.QUERY_VALUE)
 	if errors.Is(err, registry.ErrNotExist) {
 		return "", false, nil
 	}
@@ -32,7 +33,7 @@ func (runRegistry) Read() (string, bool, error) {
 		return "", false, err
 	}
 	defer key.Close()
-	command, _, err := key.GetStringValue(runValue)
+	command, _, err := key.GetStringValue(v.name)
 	switch {
 	case errors.Is(err, registry.ErrNotExist):
 		return "", false, nil
@@ -42,20 +43,20 @@ func (runRegistry) Read() (string, bool, error) {
 	return command, err == nil, err
 }
 
-func (runRegistry) Write(command string) error {
-	key, _, err := registry.CreateKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
+func (v userValue) Write(command string) error {
+	key, _, err := registry.CreateKey(registry.CURRENT_USER, v.key, registry.SET_VALUE)
 	if err != nil {
 		return err
 	}
 	defer key.Close()
-	return key.SetStringValue(runValue, command)
+	return key.SetStringValue(v.name, command)
 }
 
-func (runRegistry) Remove() error {
-	key, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
+func (v userValue) Remove() error {
+	key, err := registry.OpenKey(registry.CURRENT_USER, v.key, registry.SET_VALUE)
 	if err != nil {
 		return err
 	}
 	defer key.Close()
-	return key.DeleteValue(runValue)
+	return key.DeleteValue(v.name)
 }

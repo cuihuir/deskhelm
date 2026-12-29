@@ -136,6 +136,8 @@ func TestPrimaryActionFollowsTheMissingStep(t *testing.T) {
 		{stepRepair, func(s *control.State) { s.Service, s.Connections = "failed", nil }},
 		{stepRepair, func(s *control.State) { s.Bridge = false }},
 		{stepRepair, func(s *control.State) { s.Discovery = &off }},
+		{stepRepair, func(s *control.State) { s.CodexHost, s.CodexLink = &off, "off" }},
+		{stepCodex, func(s *control.State) { s.CodexLink = "off" }},
 		{stepResume, func(s *control.State) { s.Connections.Paused, s.Connections.LAN.Devices = true, nil }},
 		{stepPhone, func(s *control.State) { s.Connections.LAN.Devices = nil }},
 		{stepLaunch, func(s *control.State) { s.Connections.Sessions = control.SessionCounts{Observed: 3} }},
@@ -468,6 +470,28 @@ func TestRemoteAccessIsPausedFromTheTrayAndResumedInTheWindow(t *testing.T) {
 	})
 	tap(t, m, "恢复远程访问")
 	eventually(t, "resumed", func() bool { return backend.called("remote_resume") == 1 })
+}
+
+func TestCodexIsLinkedOnceAndTheUserIsToldToReopenIt(t *testing.T) {
+	m, backend := start(t, "")
+	link := func(value string) {
+		state := running()
+		state.CodexLink = value
+		m.apply(state, nil, nil)
+	}
+	fyne.DoAndWait(func() { link("off") })
+	tap(t, m, "接入 Codex")
+	eventually(t, "told to reopen", func() bool {
+		return backend.called(`codex_link {"enabled":true}`) == 1 && m.window.Canvas().Overlays().Top() != nil
+	})
+	fyne.DoAndWait(func() {
+		link("foreign")
+		m.page = pageSettings
+		m.render()
+		if !shows(m, "已指向其他程序") {
+			t.Error("another program's setting is not explained")
+		}
+	})
 }
 
 func TestMenuIconMatchesTheWebPage(t *testing.T) {

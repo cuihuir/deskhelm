@@ -10,6 +10,7 @@ const (
 	stepStart
 	stepRepair
 	stepResume
+	stepCodex
 	stepPhone
 	stepLaunch
 	stepOpen
@@ -49,12 +50,18 @@ func nextStep(state *control.State, failure error, platform string) next {
 		return next{stepRepair, "本机 Bridge 未连接", "会话暂时无法查看或操作。", "修复连接"}
 	case state.Discovery != nil && !*state.Discovery:
 		return next{stepRepair, "会话发现未运行", "新打开的会话不会出现在列表中。", "修复连接"}
+	case state.CodexHost != nil && !*state.CodexHost:
+		return next{stepRepair, "Codex 接入服务未运行", "手机暂时看不到 Codex 桌面应用的会话，Codex 本身不受影响。", "修复连接"}
+	case state.CodexLink == "off":
+		return next{stepCodex, "接入 Codex 桌面应用", "接入后，手机可以查看和操作 Codex 里打开的会话。", "接入 Codex"}
 	case state.Connections.Paused && state.Lacks("terminal"):
 		return next{stepResume, "远程访问已暂停", "手机无法连接。本机 Web 和正在运行的会话不受影响。", "恢复远程访问"}
 	case state.Connections.Paused:
 		return next{stepResume, "远程访问已暂停", "手机无法连接。本机 Web、终端和正在运行的会话不受影响。", "恢复远程访问"}
 	case deviceCount(state.Connections) == 0:
 		return next{stepPhone, "还没有已配对的手机", "用 DeskHelm 手机应用扫码配对。", "连接手机"}
+	case state.Connections.Sessions.Controllable == 0 && state.CodexLink == "on":
+		return next{stepOpen, "还没有打开的 Codex 会话", "在 Codex 里打开或新建一个会话。如果刚接入，请先退出并重新打开 Codex。", "打开本机 Web"}
 	case state.Connections.Sessions.Controllable == 0 && state.Lacks("roots"):
 		return next{stepOpen, "没有可接管的会话", "通过 DeskHelm 启动的 Agent 会出现在这里。", "打开本机 Web"}
 	case state.Connections.Sessions.Controllable == 0 && len(state.Connections.Roots) == 0:

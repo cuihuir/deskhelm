@@ -31,7 +31,7 @@ from deskhelm_protocol import local
 from deskhelm_protocol.local import LocalListener, connect_local, lock_file
 from deskhelm_protocol.paths import default_socket_path, runtime_directory
 
-from . import discovery
+from . import codex_desktop, discovery
 from .link import _POLL_SECONDS, _stop_signals
 from .pair import _choose_host, _pairing_screen
 from .serve_manage import REQUEST_LIMIT, Management
@@ -268,6 +268,8 @@ def ensure_local(path: Path) -> bool:
         return discovery.manage(quiet=True) == 0
     # Native terminal discovery belongs only to the user's default Bridge.
     ensure_bridge(path)
+    if path == default_socket_path() and codex_desktop.supported():
+        codex_desktop.ensure(path)
     return True
 
 

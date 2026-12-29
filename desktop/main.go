@@ -51,6 +51,9 @@ func main() {
 	if startup := desktop.LoginStartup(options.Socket); startup != nil {
 		backend = control.WithStartup(backend, startup)
 	}
+	if link := desktop.CodexApp(options.Socket); link != nil {
+		backend = control.WithCodex(backend, link)
+	}
 	ui.New(app.NewWithID(desktop.ID), backend, control.PlatformNotice, session).Run(*background)
 }
 

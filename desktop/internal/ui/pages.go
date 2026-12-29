@@ -163,6 +163,8 @@ func (m *Manager) take(step step) {
 		m.startService(nil)
 	case stepResume:
 		m.toggleRemote()
+	case stepCodex:
+		m.linkCodex(true)
 	case stepPhone:
 		m.open(pageConnections)
 	case stepLaunch:
@@ -433,6 +435,33 @@ func (m *Manager) readAutostart() {
 	}()
 }
 
+// linkCodex needs no confirmation: the same setting undoes it.
+func (m *Manager) linkCodex(on bool) {
+	message := "请完全退出 Codex 再重新打开。之后在 Codex 里打开的会话会出现在手机上。"
+	if !on {
+		message = "请完全退出 Codex 再重新打开，它会恢复原来的启动方式。"
+	}
+	m.act("正在更改 Codex 接入", func() error {
+		return m.backend.Call("codex_link", map[string]any{"enabled": on}, nil)
+	}, func() {
+		dialog.ShowInformation("重新打开 Codex 后生效", message, m.window)
+	})
+}
+
+func (m *Manager) codexCard() fyne.CanvasObject {
+	detail := "让 Codex 经 DeskHelm 启动，手机和电脑可以同时使用同一会话。只设置当前用户的 CODEX_CLI_PATH，不改动 Codex。"
+	toggle := widget.NewCheck("接入 Codex 桌面应用", nil)
+	toggle.SetChecked(m.state.CodexLink == "on")
+	toggle.OnChanged = m.linkCodex
+	if m.state.CodexLink == "foreign" {
+		detail = "环境变量 CODEX_CLI_PATH 已指向其他程序，这里不会修改它。"
+	}
+	if m.state.CodexLink == "foreign" || m.busy != "" {
+		toggle.Disable()
+	}
+	return card(container.NewVBox(toggle, muted(detail)))
+}
+
 func (m *Manager) settings() []fyne.CanvasObject {
 	label, detail := "登录后启动本机服务", "只启动 Bridge 和会话发现。手机连接仍需打开 DeskHelm 启动连接服务。"
 	if m.startupScope == "manager" {
@@ -474,7 +503,11 @@ func (m *Manager) settings() []fyne.CanvasObject {
 	} else if m.state != nil && m.state.Version != "" {
 		backend = m.state.Version
 	}
-	body := []fyne.CanvasObject{section("启动"), card(container.NewVBox(toggle, muted(detail)))}
+	var body []fyne.CanvasObject
+	if m.state != nil && m.state.CodexLink != "" {
+		body = append(body, section("Codex"), m.codexCard())
+	}
+	body = append(body, section("启动"), card(container.NewVBox(toggle, muted(detail))))
 	if m.platform == "" {
 		body = append(body, section("关闭窗口"),
 			card(muted("关闭窗口后管理器留在托盘，没有托盘时退出。两种情况下手机都仍可连接。要断开手机，请在概览中停止连接服务。")))

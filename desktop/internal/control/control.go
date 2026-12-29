@@ -40,6 +40,10 @@ type State struct {
 	Bridge      bool         `json:"bridge"`
 	Discovery   *bool        `json:"discovery"` // nil: not used by this Bridge
 	Connections *Connections `json:"connections"`
+	// CodexHost shares the Codex desktop app's threads; nil: not used here.
+	CodexHost *bool `json:"codex_host"`
+	// CodexLink is on, off or foreign, and empty where the app cannot be linked.
+	CodexLink string `json:"-"`
 	// Unsupported names what this system's DeskHelm lacks: relays, roots,
 	// discovery or terminal. The window never offers those.
 	Unsupported []string `json:"unsupported"`

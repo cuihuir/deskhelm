@@ -20,7 +20,7 @@ import time
 from deskhelm_host.bridge_process import bridge_protocol
 from deskhelm_protocol.paths import default_socket_path
 
-from . import discovery, startup
+from . import codex_desktop, discovery, startup
 from .features import missing
 from .pair import lan_choice
 from .serve_control import _open, attach, ensure_local
@@ -82,7 +82,8 @@ class Manager:
 
     def _local(self, service: str, message: str, connections: dict | None = None) -> dict:
         state = {"version": product_version(), "socket": str(self.path), "service": service, "message": message,
-                 "connections": connections, "unsupported": list(missing())}
+                 "connections": connections, "unsupported": list(missing()),
+                 "codex_host": codex_desktop.running() if self.default and codex_desktop.supported() else None}
         if connections is not None:
             return {**state, "bridge": connections["bridge"], "discovery": connections["discovery"]}
         return {**state, "bridge": bridge_protocol(self.path) == "v2",
