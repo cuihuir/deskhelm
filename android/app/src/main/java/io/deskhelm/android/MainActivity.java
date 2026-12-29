@@ -106,6 +106,8 @@ public final class MainActivity extends Activity {
     private static final String NOTIFY_DENIED = "系统未允许通知。在系统设置中允许后回到这里，会自动开启。";
     private static final String NOTIFY_BLOCKED = "系统没有让后台连接启动。请在系统的应用信息中允许 DeskHelm 自启动和后台运行，再重新打开应用。";
     private Button notifySettings;
+    private Button notifyGuide;
+    private AlertDialog guide;
     private Button checkUpdates;
     private AlertDialog updateDialog;
     private AlertDialog progressDialog;
@@ -753,7 +755,9 @@ public final class MainActivity extends Activity {
         super.onStart();
         started = true;
         model.activity = this;
+        boolean watched = SessionWatch.enabled(this);
         SessionWatch.resume(this);
+        if (!watched && SessionWatch.enabled(this)) showBackgroundGuide();
         model.client.resume();
         render();
         model.announce();
@@ -786,6 +790,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (guide != null) guide.dismiss();
         handler.removeCallbacks(expire);
         if (updateDialog != null) updateDialog.dismiss();
         if (progressDialog != null) progressDialog.dismiss();
@@ -1038,11 +1043,15 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == NOTIFICATION_PERMISSION) {
             boolean granted = SessionWatch.allowed(this);
-            if (granted) SessionWatch.setEnabled(this, true);
+            if (granted) {
+                SessionWatch.setEnabled(this, true);
+                showBackgroundGuide();
+            }
             if (notifySwitch != null) {
                 notifySwitch.setChecked(granted);
                 notifyHint.setText(granted ? NOTIFY_HINT : NOTIFY_DENIED);
                 notifySettings.setVisibility(granted ? View.GONE : View.VISIBLE);
+                notifyGuide.setVisibility(granted ? View.VISIBLE : View.GONE);
             }
             return;
         }
@@ -2300,6 +2309,11 @@ public final class MainActivity extends Activity {
         if (!current) secondaryBody.addView(ui.divider());
     }
 
+    private void showBackgroundGuide() {
+        if (guide != null && guide.isShowing()) return;
+        guide = BackgroundGuide.show(dialog(), ui);
+    }
+
     private AlertDialog.Builder dialog() {
         return new AlertDialog.Builder(this, ui.dark
                 ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert);
@@ -2408,12 +2422,18 @@ public final class MainActivity extends Activity {
         notifySettings.setOnClickListener(ignored -> startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
         ui.add(secondaryBody, notifySettings, 4);
+        notifyGuide = ui.button("收不到提醒？查看后台设置", false);
+        notifyGuide.setVisibility(watching && !denied ? View.VISIBLE : View.GONE);
+        notifyGuide.setOnClickListener(ignored -> showBackgroundGuide());
+        ui.add(secondaryBody, notifyGuide, 8);
         notifySwitch.setOnCheckedChangeListener((button, on) -> {
             if (on == SessionWatch.enabled(this)) return;
             if (!on || SessionWatch.allowed(this)) {
                 SessionWatch.setEnabled(this, on);
                 notifyHint.setText(on ? NOTIFY_HINT : NOTIFY_OFF);
                 notifySettings.setVisibility(View.GONE);
+                notifyGuide.setVisibility(on ? View.VISIBLE : View.GONE);
+                if (on) showBackgroundGuide();
             } else if (Build.VERSION.SDK_INT >= 33) {
                 // The switch turns on once the permission is there.
                 button.setChecked(false);
