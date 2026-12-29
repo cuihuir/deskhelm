@@ -14,7 +14,28 @@ const (
 )
 
 // palette carries the colors of the DeskHelm web page, with rounder controls.
-type palette struct{ fyne.Theme }
+type palette struct {
+	fyne.Theme
+	appearance string
+}
+
+const (
+	appearanceKey    = "appearance"
+	appearanceSystem = "system"
+	appearanceLight  = "light"
+	appearanceDark   = "dark"
+)
+
+// variant is the user's choice, or the system's where they made none.
+func (p palette) variant(system fyne.ThemeVariant) fyne.ThemeVariant {
+	switch p.appearance {
+	case appearanceLight:
+		return theme.VariantLight
+	case appearanceDark:
+		return theme.VariantDark
+	}
+	return system
+}
 
 func rgb(value uint32) color.Color {
 	return color.NRGBA{R: uint8(value >> 16), G: uint8(value >> 8), B: uint8(value), A: 0xff}
@@ -55,6 +76,7 @@ var darkColors = map[fyne.ThemeColorName]color.Color{
 }
 
 func (p palette) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
+	variant = p.variant(variant)
 	colors := darkColors
 	if variant == theme.VariantLight {
 		colors = lightColors

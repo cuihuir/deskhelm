@@ -105,6 +105,8 @@ def _send_configuration(fd: str, args: argparse.Namespace) -> None:
 class SshTunnel:
     """Own one SSH connection and require a positive forward reply before use."""
 
+    reason = ""
+
     def __init__(
         self, relay: str, ssh_port: int, public_port: int, local_port: int,
         identity: Path, known_hosts: Path,

@@ -27,6 +27,9 @@ const (
 	hiddenRefresh = 5
 )
 
+// How other goroutines reach the UI. Tests replace them.
+var do, doAndWait = fyne.Do, fyne.DoAndWait
+
 type page int
 
 const (
@@ -68,7 +71,7 @@ type Manager struct {
 
 func New(app fyne.App, backend control.Backend, platform string, desktop Desktop) *Manager {
 	m := &Manager{app: app, backend: backend, platform: platform, desktop: desktop, stop: make(chan struct{})}
-	app.Settings().SetTheme(palette{theme.DefaultTheme()})
+	app.Settings().SetTheme(palette{theme.DefaultTheme(), app.Preferences().String(appearanceKey)})
 	app.SetIcon(appIcon)
 	m.window = app.NewWindow("DeskHelm")
 	m.content = container.NewStack()
@@ -125,7 +128,7 @@ func (m *Manager) refreshLoop() {
 	ticker := time.NewTicker(refreshInterval)
 	defer ticker.Stop()
 	for count := 0; ; count++ {
-		fyne.DoAndWait(func() {
+		doAndWait(func() {
 			if !m.hidden || count%hiddenRefresh == 0 {
 				m.refreshSoon()
 			}
@@ -147,11 +150,14 @@ func (m *Manager) refreshSoon() {
 	wantSessions := m.page == pageSessions
 	go func() {
 		state, sessions, err := m.read(wantSessions)
-		fyne.Do(func() {
+		do(func() {
 			m.loading = false
 			// An action that began meanwhile reads the state when it ends.
 			if m.busy == "" {
 				m.apply(state, sessions, err)
+			}
+			if m.page == pageSessions && !wantSessions {
+				m.refreshSoon() // The page was opened during this read.
 			}
 		})
 	}()
@@ -200,7 +206,7 @@ func (m *Manager) act(label string, work func() error, done func()) {
 	go func() {
 		err := work()
 		state, sessions, readErr := m.read(wantSessions)
-		fyne.Do(func() {
+		do(func() {
 			m.busy = ""
 			m.state, m.sessions, m.failure = state, sessions, readErr
 			var refused *control.Error

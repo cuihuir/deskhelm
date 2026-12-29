@@ -823,6 +823,11 @@ service and existing proxies separate. Run `tests.test_public_link` with
 the root uv project and `sh android/tests/check-pairing.sh` with the Android
 SDK and JDK (ADR 0050).
 
+Windows holds gateway tunnels with `deskhelm-tunnel` and imports them from a
+pasted `deskhelm relay invite` text (ADR 0080). An invitation holds a private
+key: never log, echo or commit one, and never pass it on a command line. Run
+`tests.test_relay_invite` and `go test -race ./internal/tunnel` in `desktop/`.
+
 `deskhelm relay setup USER@IPv4 [--name NAME]` 从工作站经已验证的管理 SSH
 部署新的可信自建网关。只传公开配置，保留已有身份和服务。使用隔离的临时
 HTTPS 端点检查转发、TLS 和 401。命名网关在 `deskhelm` 菜单

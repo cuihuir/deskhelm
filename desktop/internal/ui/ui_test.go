@@ -12,6 +12,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"rsc.io/qr"
 
@@ -65,6 +66,18 @@ func running() *control.State {
 	}}
 }
 
+// Fyne's test driver runs what other goroutines hand to the UI at once, beside
+// the test itself. The app's own driver queues it, as this lock does.
+func init() {
+	var ui sync.Mutex
+	queue := func(work func()) {
+		ui.Lock()
+		defer ui.Unlock()
+		work()
+	}
+	do, doAndWait = queue, queue
+}
+
 type fakeDesktop struct{ tray bool }
 
 func (f *fakeDesktop) Activated() <-chan struct{} { return nil }
@@ -85,7 +98,7 @@ func eventually(t *testing.T, what string, ready func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		ok := false
-		fyne.DoAndWait(func() { ok = ready() })
+		doAndWait(func() { ok = ready() })
 		if ok {
 			return
 		}
@@ -117,7 +130,7 @@ func shows(m *Manager, text string) bool {
 
 func tap(t *testing.T, m *Manager, label string) {
 	t.Helper()
-	fyne.DoAndWait(func() {
+	doAndWait(func() {
 		button := find(m, label)
 		if button == nil || button.Disabled() {
 			t.Fatal("no usable button: ", label)
@@ -158,7 +171,7 @@ func TestPrimaryActionFollowsTheMissingStep(t *testing.T) {
 
 func TestDestructiveActionsNeedConfirmation(t *testing.T) {
 	m, backend := start(t, "")
-	fyne.DoAndWait(func() { m.open(pageConnections) })
+	doAndWait(func() { m.open(pageConnections) })
 	eventually(t, "idle", func() bool { return !m.loading })
 	tap(t, m, "撤销")
 	if backend.called("device_revoke") != 0 {
@@ -170,7 +183,7 @@ func TestDestructiveActionsNeedConfirmation(t *testing.T) {
 	}
 	eventually(t, "dialog closed", func() bool { return m.window.Canvas().Overlays().Top() == nil })
 	tap(t, m, "撤销")
-	fyne.DoAndWait(func() {
+	doAndWait(func() {
 		// The dialog's button has the row button's label.
 		for _, object := range test.LaidOutObjects(m.window.Canvas().Overlays().Top()) {
 			if button, ok := object.(*widget.Button); ok && button.Text == "撤销" {
@@ -188,17 +201,17 @@ func TestPairingEndsWhenThePageIsLeft(t *testing.T) {
 	m, backend := start(t, "")
 	backend.answers["pair_issue"] = control.Pairing{URI: "deskhelm://pair?v=1&code=sample", Address: "192.168.1.2:8767", ExpiresIn: 120}
 	backend.answers["pair_status"] = map[string]string{"state": "pending"}
-	fyne.DoAndWait(func() { m.open(pageConnections) })
+	doAndWait(func() { m.open(pageConnections) })
 	eventually(t, "idle", func() bool { return !m.loading })
 	tap(t, m, "配对手机")
 	eventually(t, "code", func() bool { return m.pairing != nil && shows(m, "秒后失效") })
-	fyne.DoAndWait(func() { m.open(pageOverview) })
+	doAndWait(func() { m.open(pageOverview) })
 	eventually(t, "cleared", func() bool { return m.pairing == nil && backend.called("pair_clear") == 1 })
 
 	backend.mu.Lock()
 	backend.answers["pair_status"] = map[string]string{"state": "used"}
 	backend.mu.Unlock()
-	fyne.DoAndWait(func() { m.open(pageConnections) })
+	doAndWait(func() { m.open(pageConnections) })
 	eventually(t, "idle", func() bool { return !m.loading })
 	tap(t, m, "配对手机")
 	eventually(t, "paired", func() bool { return shows(m, "配对成功") })
@@ -208,7 +221,7 @@ func TestSeveralLANAddressesAreChosenInTheWindow(t *testing.T) {
 	m, backend := start(t, "")
 	backend.errors["start"] = &control.Error{Code: "choose_lan", Message: "选择", Addresses: []control.Address{
 		{Address: "192.168.1.2", Interface: "eth0"}, {Address: "10.0.0.2", Interface: "wlan0"}}}
-	fyne.DoAndWait(func() { m.startService(nil) })
+	doAndWait(func() { m.startService(nil) })
 	eventually(t, "choice", func() bool { return m.window.Canvas().Overlays().Top() != nil })
 	backend.mu.Lock()
 	delete(backend.errors, "start")
@@ -219,8 +232,8 @@ func TestSeveralLANAddressesAreChosenInTheWindow(t *testing.T) {
 
 func TestClosingTwiceShowsOneNoticeAndKeepsTheService(t *testing.T) {
 	m, backend := start(t, "")
-	fyne.DoAndWait(func() { m.close(); m.close() })
-	fyne.DoAndWait(func() {
+	doAndWait(func() { m.close(); m.close() })
+	doAndWait(func() {
 		if count := len(m.window.Canvas().Overlays().List()); count != 1 {
 			t.Fatal("notices: ", count)
 		}
@@ -242,7 +255,7 @@ func TestClosingTwiceShowsOneNoticeAndKeepsTheService(t *testing.T) {
 func TestRefusalIsShownAndNothingIsRetried(t *testing.T) {
 	m, backend := start(t, "")
 	backend.errors["root_remove"] = &control.Error{Code: "stale", Message: "目录列表已变更，请重新选择。"}
-	fyne.DoAndWait(func() { m.call("移除", "root_remove", nil) })
+	doAndWait(func() { m.call("移除", "root_remove", nil) })
 	eventually(t, "notice", func() bool { return shows(m, "目录列表已变更") })
 	if backend.called("root_remove") != 1 {
 		t.Fatal("the action was repeated")
@@ -252,7 +265,7 @@ func TestRefusalIsShownAndNothingIsRetried(t *testing.T) {
 func TestUnsupportedPlatformShowsEveryPageWithoutUsableActions(t *testing.T) {
 	m, backend := start(t, "Windows 后台尚未支持")
 	for target := pageOverview; target <= pageSettings; target++ {
-		fyne.DoAndWait(func() {
+		doAndWait(func() {
 			m.open(target)
 			if !shows(m, "Windows 后台尚未支持") {
 				t.Errorf("page %d does not say so", target)
@@ -284,7 +297,7 @@ func TestFeaturesTheSystemLacksAreNotOffered(t *testing.T) {
 	backend.answers["state"] = state
 	backend.answers["sessions"] = control.Sessions{Connected: true}
 	backend.answers["autostart"] = map[string]string{"autostart": "foreign", "scope": "manager"}
-	fyne.DoAndWait(func() {
+	doAndWait(func() {
 		m.apply(state, nil, nil)
 		if m.nav[pageRoots].Visible() {
 			t.Error("the directory page is offered")
@@ -308,14 +321,14 @@ func TestFeaturesTheSystemLacksAreNotOffered(t *testing.T) {
 		m.open(pageSessions)
 	})
 	eventually(t, "sessions", func() bool { return shows(m, "通过 DeskHelm 启动") })
-	fyne.DoAndWait(func() {
+	doAndWait(func() {
 		if shows(m, "仅发现") || shows(m, "工作目录") {
 			t.Error("the session page mentions discovery or directories")
 		}
 		m.open(pageSettings)
 	})
 	eventually(t, "login startup", func() bool { return shows(m, "指向其他程序") })
-	fyne.DoAndWait(func() {
+	doAndWait(func() {
 		for _, object := range test.LaidOutObjects(m.content) {
 			if check, ok := object.(*widget.Check); ok && (!check.Disabled() || !strings.Contains(check.Text, "托盘")) {
 				t.Errorf("someone else's login entry can be changed: %q", check.Text)
@@ -333,7 +346,7 @@ func TestFeaturesTheSystemLacksAreNotOffered(t *testing.T) {
 func TestLoginStartupShowsTheStateTheChangeLeft(t *testing.T) {
 	m, backend := start(t, "")
 	backend.answers["autostart"] = map[string]string{"autostart": "off"}
-	fyne.DoAndWait(func() { m.open(pageSettings) })
+	doAndWait(func() { m.open(pageSettings) })
 	toggle := func() *widget.Check {
 		for _, object := range test.LaidOutObjects(m.content) {
 			if check, ok := object.(*widget.Check); ok {
@@ -346,7 +359,7 @@ func TestLoginStartupShowsTheStateTheChangeLeft(t *testing.T) {
 	backend.mu.Lock()
 	backend.answers["autostart"] = map[string]string{"autostart": "on"}
 	backend.mu.Unlock()
-	fyne.DoAndWait(func() { toggle().SetChecked(true) })
+	doAndWait(func() { toggle().SetChecked(true) })
 	eventually(t, "the toggle on", func() bool { return m.busy == "" && m.autostart == "on" && toggle().Checked })
 	if backend.called(`autostart {"enabled":true}`) != 1 {
 		t.Error("the change was not sent once: ", backend.calls)
@@ -375,7 +388,7 @@ func TestQRKeepsItsQuietZoneAndModules(t *testing.T) {
 
 func TestRailIsNarrowAndOpensPagesByPointerAndKeyboard(t *testing.T) {
 	m, _ := start(t, "")
-	fyne.DoAndWait(func() {
+	doAndWait(func() {
 		if width := rail(m.nav).MinSize().Width; width != railWidth {
 			t.Error("rail width: ", width)
 		}
@@ -395,15 +408,15 @@ func TestClosingWithATrayHidesAndEndsThePairingCode(t *testing.T) {
 	m.desktop = &fakeDesktop{tray: true}
 	backend.answers["pair_issue"] = control.Pairing{URI: "deskhelm://pair?v=1&code=sample", Address: "192.168.1.2:8767", ExpiresIn: 120}
 	backend.answers["pair_status"] = map[string]string{"state": "pending"}
-	fyne.DoAndWait(func() { m.open(pageConnections) })
+	doAndWait(func() { m.open(pageConnections) })
 	eventually(t, "idle", func() bool { return !m.loading })
 	tap(t, m, "配对手机")
 	eventually(t, "code", func() bool { return m.pairing != nil })
-	fyne.DoAndWait(func() { m.close(); m.close() })
+	doAndWait(func() { m.close(); m.close() })
 	tap(t, m, "知道了")
 	eventually(t, "hidden", func() bool { return m.hidden && m.pairing == nil && backend.called("pair_clear") == 1 })
-	fyne.DoAndWait(m.show)
-	fyne.DoAndWait(func() {
+	doAndWait(m.show)
+	doAndWait(func() {
 		if m.hidden || m.ended || shows(m, "秒后失效") {
 			t.Error("the window did not come back clean")
 		}
@@ -423,7 +436,7 @@ func TestClosingWithATrayHidesAndEndsThePairingCode(t *testing.T) {
 func TestTrayMenuFollowsTheService(t *testing.T) {
 	m, backend := start(t, "")
 	backend.errors["web_sign_in"] = errors.New("连接服务已断开")
-	fyne.DoAndWait(func() {
+	doAndWait(func() {
 		items := m.trayMenu(m.trayStatus()).Items
 		if !strings.Contains(items[0].Label, "运行中") || items[3].Disabled || !items[len(items)-1].IsQuit {
 			t.Error("unexpected menu for a running service")
@@ -432,7 +445,7 @@ func TestTrayMenuFollowsTheService(t *testing.T) {
 		items[3].Action()
 	})
 	eventually(t, "the refusal in the window", func() bool { return !m.hidden && shows(m, "连接服务已断开") })
-	fyne.DoAndWait(func() {
+	doAndWait(func() {
 		m.apply(&control.State{Service: "stopped"}, nil, nil)
 		if items := m.trayMenu(m.trayStatus()).Items; !items[3].Disabled || !strings.Contains(items[0].Label, "未运行") {
 			t.Error("offered Web without a service")
@@ -442,12 +455,12 @@ func TestTrayMenuFollowsTheService(t *testing.T) {
 
 func TestRemoteAccessIsPausedFromTheTrayAndResumedInTheWindow(t *testing.T) {
 	m, backend := start(t, "")
-	fyne.DoAndWait(func() {
+	doAndWait(func() {
 		m.hide()
 		m.trayMenu(m.trayStatus()).Items[4].Action()
 	})
 	eventually(t, "paused", func() bool { return m.busy == "" && backend.called("remote_pause") == 1 })
-	fyne.DoAndWait(func() {
+	doAndWait(func() {
 		if !m.hidden {
 			t.Error("pausing opened the window")
 		}
@@ -461,7 +474,7 @@ func TestRemoteAccessIsPausedFromTheTrayAndResumedInTheWindow(t *testing.T) {
 		m.open(pageConnections)
 	})
 	eventually(t, "idle", func() bool { return !m.loading })
-	fyne.DoAndWait(func() {
+	doAndWait(func() {
 		state := running()
 		state.Connections.Paused = true
 		m.apply(state, nil, nil)
@@ -476,7 +489,7 @@ func TestRemoteAccessIsPausedFromTheTrayAndResumedInTheWindow(t *testing.T) {
 func TestARefusedFirewallChangeStillStartsTheService(t *testing.T) {
 	m, backend := start(t, "")
 	backend.errors["lan_allow"] = errors.New("refused")
-	fyne.DoAndWait(func() {
+	doAndWait(func() {
 		m.apply(&control.State{Service: "stopped", LANBlocked: true}, nil, nil)
 		m.startService(nil)
 	})
@@ -490,17 +503,81 @@ func TestCodexIsLinkedOnceAndTheUserIsToldToReopenIt(t *testing.T) {
 		state.CodexLink = value
 		m.apply(state, nil, nil)
 	}
-	fyne.DoAndWait(func() { link("off") })
+	doAndWait(func() { link("off") })
 	tap(t, m, "接入 Codex")
 	eventually(t, "told to reopen", func() bool {
 		return backend.called(`codex_link {"enabled":true}`) == 1 && m.window.Canvas().Overlays().Top() != nil
 	})
-	fyne.DoAndWait(func() {
+	doAndWait(func() {
 		link("foreign")
 		m.page = pageSettings
 		m.render()
 		if !shows(m, "已指向其他程序") {
 			t.Error("another program's setting is not explained")
+		}
+	})
+}
+
+func TestAPastedInvitationIsSentOnceAndItsGatewayCanBeRemoved(t *testing.T) {
+	m, backend := start(t, "")
+	doAndWait(func() { m.open(pageConnections) })
+	eventually(t, "idle", func() bool { return !m.loading })
+	tap(t, m, "粘贴邀请")
+	doAndWait(func() {
+		for _, object := range test.LaidOutObjects(m.window.Canvas().Overlays().Top()) {
+			if entry, ok := object.(*widget.Entry); ok {
+				entry.SetText("deskhelm-relay:1:sample")
+			}
+		}
+	})
+	tap(t, m, "连接")
+	eventually(t, "added", func() bool {
+		return m.busy == "" && backend.called(`relay_add {"invitation":"deskhelm-relay:1:sample"}`) == 1
+	})
+	tap(t, m, "移除")
+	if backend.called("relay_remove") != 0 {
+		t.Fatal("removed without confirmation")
+	}
+	doAndWait(func() {
+		state := running()
+		state.Unsupported = []string{"invites"}
+		m.apply(state, nil, nil)
+		if find(m, "粘贴邀请") != nil {
+			t.Error("offered an invitation where launchers are used")
+		}
+	})
+}
+
+func TestTheChosenAppearanceOverridesTheSystemAndIsKept(t *testing.T) {
+	m, _ := start(t, "")
+	choose := func(name string) {
+		m.page = pageSettings
+		m.render()
+		for _, object := range test.LaidOutObjects(m.content) {
+			if group, ok := object.(*widget.RadioGroup); ok {
+				group.SetSelected(name)
+				return
+			}
+		}
+		t.Fatal("no appearance choice")
+	}
+	doAndWait(func() {
+		for name, want := range map[string]color.Color{"亮色": lightColors[colorCard], "暗色": darkColors[colorCard]} {
+			choose(name)
+			for _, system := range []fyne.ThemeVariant{theme.VariantLight, theme.VariantDark} {
+				if got := m.app.Settings().Theme().Color(colorCard, system); got != want {
+					t.Errorf("%s with system %v: %v", name, system, got)
+				}
+			}
+		}
+		choose("暗色")
+		again := New(m.app, m.backend, "", &fakeDesktop{})
+		if again.app.Settings().Theme().Color(colorCard, theme.VariantLight) != darkColors[colorCard] {
+			t.Error("the choice was forgotten")
+		}
+		choose("跟随系统")
+		if m.app.Settings().Theme().Color(colorCard, theme.VariantLight) != lightColors[colorCard] {
+			t.Error("the system is not followed")
 		}
 	})
 }

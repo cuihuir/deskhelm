@@ -46,7 +46,7 @@ type State struct {
 	CodexLink string `json:"-"`
 	// LANBlocked: the system firewall keeps phones out until the user allows it.
 	LANBlocked bool `json:"-"`
-	// Unsupported names what this system's DeskHelm lacks: relays, roots,
+	// Unsupported names what this system's DeskHelm lacks: invites, roots,
 	// discovery or terminal. The window never offers those.
 	Unsupported []string `json:"unsupported"`
 }

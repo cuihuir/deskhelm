@@ -15,7 +15,8 @@ import zipfile
 
 PYTHON_ZIP = "python-3.13.15-embed-amd64.zip"
 PYTHON_SHA256 = "d1f04d990aee1253d8569e8e5104e30fa9f5fa830899f14843448872d936a2cf"
-COMMANDS = {"deskhelm-desktop.exe": ".", "deskhelm-codex.exe": "./cmd/deskhelm-codex", "deskhelm-cert.exe": "./cmd/deskhelm-cert"}
+COMMANDS = {"deskhelm-desktop.exe": ".", "deskhelm-codex.exe": "./cmd/deskhelm-codex", "deskhelm-cert.exe": "./cmd/deskhelm-cert",
+            "deskhelm-tunnel.exe": "./cmd/deskhelm-tunnel"}
 # Linux terminal, voice and dashboard parts have no use on Windows.
 LEFT_OUT = {"deskhelm_acp_adapter", "deskhelm_claude_adapter", "deskhelm_dashboard", "deskhelm_voice", "deskhelm_voice_host"}
 

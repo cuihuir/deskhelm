@@ -145,6 +145,10 @@ def _relay(rest: list[str]) -> int:
         from .relay_setup import main as setup
 
         return setup(rest[1:])
+    if rest[:1] == ["invite"]:
+        from .relay_setup import invite
+
+        return invite(rest[1:])
     from .link import relay_launcher
 
     parser = argparse.ArgumentParser(prog="deskhelm relay",

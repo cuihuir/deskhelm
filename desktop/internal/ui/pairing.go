@@ -66,7 +66,7 @@ func (m *Manager) watchPairing(current *pairing) {
 		}
 		err := m.backend.Call("pair_status", nil, &status)
 		done := false
-		fyne.DoAndWait(func() {
+		doAndWait(func() {
 			if m.pairing != current {
 				done = true
 				return

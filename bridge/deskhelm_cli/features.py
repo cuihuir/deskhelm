@@ -8,8 +8,10 @@ from __future__ import annotations
 
 from deskhelm_protocol import local
 
-_WINDOWS = ("relays", "roots", "discovery", "terminal")
+_WINDOWS = ("roots", "discovery", "terminal")
+# Linux sets gateways up with OpenSSH and a launcher (ADR 0075).
+_LINUX = ("invites",)
 
 
 def missing() -> tuple[str, ...]:
-    return _WINDOWS if local.WINDOWS else ()
+    return _WINDOWS if local.WINDOWS else _LINUX

@@ -1,6 +1,7 @@
 """通过工作站已信任的管理 SSH 安装并验证专用中继。"""
 
 import argparse
+import base64
 from contextlib import closing
 import hashlib
 import http.client
@@ -16,6 +17,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from deskhelm_web.lan import LanSurface, normalize_public_host, normalize_public_port
+from .relay_invite import Invitation
 from .link import RELAY_NAME, SshTunnel, relay_launcher
 
 _FILES = Path(__file__).resolve().parents[2] / 'deploy/relay'
@@ -45,22 +47,30 @@ def _output(*command) -> str:
     return subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout
 
 
+def _admin(target, admin_port):
+    ssh = ['ssh', '-o', 'StrictHostKeyChecking=yes', '-o', 'ForwardAgent=no', '-o',
+           'ClearAllForwardings=yes', '-o', 'ConnectTimeout=10', '-p', str(admin_port)]
+    return ssh, [] if target.startswith('root@') else ['sudo', '--']
+
+
+def _host_key(ssh, target):
+    key = _output(*ssh, '-T', '--', target, f'cut -d" " -f1,2 {_BASE}/ssh_host_ed25519_key.pub').strip()
+    if not re.fullmatch(r'ssh-ed25519 [A-Za-z0-9+/]{68}', key):
+        raise RuntimeError('管理 SSH 未返回唯一的网关 Ed25519 公钥')
+    return key
+
+
 def _install(target, admin_port, ssh_port, port, identity):
     config = _output(_FILES / 'render-config', str(ssh_port), f'{_BASE}/ssh_host_ed25519_key',
                      f'{_BASE}/authorized_keys')
     authorized = _output(_FILES / 'authorized-key', str(port), identity.with_suffix('.pub'))
     service = (_FILES / 'deskhelm-relay.service').read_text()
     script = (_FILES / 'setup.sh').read_text()
-    ssh = ['ssh', '-o', 'StrictHostKeyChecking=yes', '-o', 'ForwardAgent=no', '-o',
-           'ClearAllForwardings=yes', '-o', 'ConnectTimeout=10', '-p', str(admin_port)]
-    prefix = [] if target.startswith('root@') else ['sudo', '--']
+    ssh, prefix = _admin(target, admin_port)
     command = shlex.join([*prefix, '/bin/bash', '-c', script, 'deskhelm-setup',
                           str(ssh_port), str(port), config, authorized, service])
     subprocess.run([*ssh, '-tt', '--', target, command], check=True, timeout=180)
-    key = _output(*ssh, '-T', '--', target, f'cut -d" " -f1,2 {_BASE}/ssh_host_ed25519_key.pub').strip()
-    if not re.fullmatch(r'ssh-ed25519 [A-Za-z0-9+/]{68}', key):
-        raise RuntimeError('管理 SSH 未返回唯一的网关 Ed25519 公钥')
-    return key
+    return _host_key(ssh, target)
 
 
 def _probe(web, root):
@@ -152,5 +162,66 @@ def main(argv):
     except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
         print(f'部署检查失败：{error}', file=sys.stderr)
         print(f'公网不通时请检查安全组和防火墙 TCP {args.ssh_port}/{args.port}，修复后重跑。', file=sys.stderr)
+        return 1
+    return 0
+
+
+def _seed(identity: Path) -> bytes:
+    """The private seed of an unencrypted Ed25519 key that ssh-keygen wrote."""
+    lines = identity.read_text().split()
+    data = base64.b64decode(''.join(lines[4:-4]))
+    marker = b'\0\0\0\x0bssh-ed25519\0\0\0 '
+    head, first, rest = data.partition(marker)
+    public, private = rest[:32], rest[32:].partition(marker)[2]
+    if (not head.startswith(b'openssh-key-v1\0\0\0\0\x04none') or not first or private[:32] != public
+            or private[32:36] != b'\0\0\0@' or private[68:100] != public):
+        raise RuntimeError('无法读取新生成的密钥')
+    return private[36:68]
+
+
+def _invite(args):
+    user, _, ip = args.target.partition('@')
+    if not re.fullmatch('[a-zA-Z_][a-zA-Z0-9_-]*', user) or not RELAY_NAME.fullmatch(args.name):
+        raise ValueError('需要 USER@公网IPv4，名称须为 1–40 位字母、数字、下划线或短横线')
+    host = normalize_public_host(ip)
+    ssh_port, port = normalize_public_port(args.ssh_port), normalize_public_port(args.port)
+    if not 1 <= args.admin_port <= 65535 or len({args.admin_port, ssh_port, port}) != 3:
+        raise ValueError('管理 SSH、网关 SSH 和公网路由需要三个不同的有效端口')
+    with TemporaryDirectory() as scratch:
+        identity, known = Path(scratch) / 'key', Path(scratch) / 'known_hosts'
+        _output('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'deskhelm', '-f', identity)
+        authorized = _output(_FILES / 'authorized-key', str(port), identity.with_suffix('.pub'))
+        ssh, prefix = _admin(args.target, args.admin_port)
+        host_key = _host_key(ssh, args.target)
+        print('通过已信任的管理 SSH 为这份邀请授权一个端口…', file=sys.stderr, flush=True)
+        script = (_FILES / 'invite.sh').read_text()
+        command = shlex.join([*prefix, '/bin/bash', '-c', script, 'deskhelm-invite', str(ssh_port), str(port), authorized])
+        subprocess.run([*ssh, '-tt', '--', args.target, command], check=True, timeout=180, stdout=sys.stderr)
+        known.write_text(f'[{host}]:{ssh_port} {host_key}\n')
+        invitation = Invitation(host, ssh_port, port, _seed(identity),
+                                base64.b64decode(host_key.split()[1])[-32:], args.name)
+        try:
+            _check(host, ssh_port, port, identity, known)
+        except (OSError, RuntimeError, http.client.HTTPException) as error:
+            print(f'授权已添加，但公网检查未通过：{error}\n请放行 TCP {ssh_port} 和 {port}，邀请仍然有效。', file=sys.stderr)
+    print('把下面整段粘贴到 Windows 上 DeskHelm 的「连接」页。它等同于密码，只给一台电脑使用，不要公开。\n', file=sys.stderr)
+    print(invitation.encode())
+
+
+def invite(argv):
+    parser = argparse.ArgumentParser(prog='deskhelm relay invite', description='在已有网关上为另一台电脑授权一个公网端口')
+    parser.add_argument('target', metavar='USER@IPv4')
+    parser.add_argument('--port', type=int, required=True, help='分配给这台电脑的公网 HTTPS 端口，不能与其他电脑共用')
+    parser.add_argument('--admin-port', type=int, default=22, help='管理 SSH 端口（22）')
+    parser.add_argument('--ssh-port', type=int, default=28767, help='专用 SSH 端口（28767）')
+    parser.add_argument('--name', default='gateway', help='在对方电脑上显示的名称')
+    args = parser.parse_args(argv)
+    try:
+        _invite(args)
+    except subprocess.SubprocessError:
+        print('未能授权，请检查上方提示、管理 SSH 主机信任和 sudo 权限。', file=sys.stderr)
+        return 1
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f'未能生成邀请：{error}', file=sys.stderr)
         return 1
     return 0

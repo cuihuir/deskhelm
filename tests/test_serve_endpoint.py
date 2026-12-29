@@ -21,7 +21,7 @@ from deskhelm_cli.windows_net import Adapter, choose
 from deskhelm_protocol import local
 from tests.test_serve_manage import _Isolated
 
-_WINDOWS = ("relays", "roots", "discovery", "terminal")
+_WINDOWS = ("roots", "discovery", "terminal")
 
 
 class LineTests(unittest.TestCase):
@@ -182,8 +182,7 @@ class EndpointServiceTests(_Isolated):
         self.assertEqual(state["unsupported"], list(_WINDOWS))
         connections = state["connections"]
         self.assertEqual((connections["unsupported"], connections["relays"], connections["roots"]), (list(_WINDOWS), [], []))
-        for method, params in (("relay_connect", {"name": ""}), ("relay_disable", {"name": ""}),
-                               ("root_add", {"path": str(self.project)}), ("root_remove", {"name": "work", "key": "1:1"})):
+        for method, params in (("root_add", {"path": str(self.project)}), ("root_remove", {"name": "work", "key": "1:1"})):
             self.assertEqual(self.call(method, check=False, **params), "unsupported")
         self.assertEqual(self.call("status")["roots"], [])
         self.call("remote_pause")

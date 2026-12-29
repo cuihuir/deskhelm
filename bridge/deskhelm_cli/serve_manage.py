@@ -28,7 +28,7 @@ REPLY_LIMIT = 128 * 1024
 MAX_CLIENTS = 4
 _MAX_SESSIONS = 64
 _MAX_TEXT = 160
-_FEATURES = {"relay_connect": "relays", "relay_disable": "relays", "root_add": "roots", "root_remove": "roots"}
+_FEATURES = {"relay_add": "invites", "relay_remove": "invites", "root_add": "roots", "root_remove": "roots"}
 
 
 class ManageError(Exception):
@@ -93,6 +93,8 @@ class Management:
             "web_sign_in": lambda client, params: self._web_sign_in(),
             "relay_connect": self._relay_connect,
             "relay_disable": self._relay_disable,
+            "relay_add": self._relay_add,
+            "relay_remove": self._relay_remove,
             "pair_issue": self._pair_issue,
             "pair_status": self._pair_status,
             "pair_clear": self._pair_clear,
@@ -251,6 +253,13 @@ class Management:
         name = _text(params, "name")
         self.console.relays.disable(name)
         return self._relay_view(name)
+
+    def _relay_add(self, client: socket.socket, params: dict) -> dict[str, Any]:
+        return self._relay_view(self.console.relays.add(_text(params, "invitation")))
+
+    def _relay_remove(self, client: socket.socket, params: dict) -> dict[str, Any]:
+        self.console.relays.remove(_text(params, "name"))
+        return {}
 
     def _remote_pause(self, client: socket.socket, params: dict) -> dict[str, Any]:
         self.remote_changed = True

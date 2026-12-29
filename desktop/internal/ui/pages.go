@@ -226,10 +226,16 @@ func (m *Manager) connections() []fyne.CanvasObject {
 		return body
 	}
 	body = append(body, section("公网网关"))
+	invites := !m.state.Lacks("invites")
+	if invites {
+		body = append(body, container.NewHBox(m.button("粘贴邀请", normal, m.pasteInvitation)))
+	}
 	if live.RelaysNotice != "" {
 		body = append(body, warning(live.RelaysNotice))
 	}
-	if len(live.Relays) == 0 {
+	if len(live.Relays) == 0 && invites {
+		body = append(body, muted("粘贴自建网关的邀请后，出门在外也能连接。邀请在 Linux 上用 deskhelm relay invite 生成。"))
+	} else if len(live.Relays) == 0 {
 		body = append(body, muted("尚未配置网关。自建网关可在终端用 deskhelm relay setup USER@公网IPv4 部署。"))
 	}
 	for _, relay := range live.Relays {
@@ -237,6 +243,22 @@ func (m *Manager) connections() []fyne.CanvasObject {
 		body = append(body, card(rows...))
 	}
 	return body
+}
+
+func (m *Manager) pasteInvitation() {
+	entry := widget.NewMultiLineEntry()
+	entry.Wrapping = fyne.TextWrapBreak
+	entry.SetPlaceHolder("deskhelm-relay:1:…")
+	entry.SetMinRowsVisible(5)
+	hint := muted("邀请等同于密码，只能给一台电脑使用。连接后，已配对的手机可以从外网访问这台电脑。")
+	view := dialog.NewCustomConfirm("粘贴网关邀请", "连接", "取消", container.NewBorder(hint, nil, nil, nil, entry), func(ok bool) {
+		if ok {
+			m.call("正在添加网关", "relay_add", map[string]any{"invitation": entry.Text})
+		}
+	}, m.window)
+	view.Resize(fyne.NewSize(520, 300))
+	view.Show()
+	m.window.Canvas().Focus(entry)
 }
 
 func relayName(name string) string {
@@ -274,6 +296,13 @@ func (m *Manager) relayRow(relay control.Relay) fyne.CanvasObject {
 			enable.Disable()
 		}
 		actions = append(actions, enable)
+	}
+	if !m.state.Lacks("invites") {
+		actions = append(actions, m.button("移除", normal, func() {
+			m.confirm("移除"+name+"？", "经此网关连接的手机会断开，这台电脑保存的密钥会删除。以后需要重新粘贴邀请。", "移除", true, func() {
+				m.call("正在移除"+name, "relay_remove", params)
+			})
+		}))
 	}
 	title := name
 	if relay.Address != "" {
@@ -425,7 +454,7 @@ func (m *Manager) readAutostart() {
 			Scope     string `json:"scope"`
 		}
 		err := m.backend.Call("autostart", nil, &result)
-		fyne.Do(func() {
+		do(func() {
 			if err != nil {
 				result.Autostart = "unavailable"
 			}
@@ -462,6 +491,29 @@ func (m *Manager) codexCard() fyne.CanvasObject {
 		toggle.Disable()
 	}
 	return card(container.NewVBox(toggle, muted(detail)))
+}
+
+func (m *Manager) appearanceCard() fyne.CanvasObject {
+	names := []string{"跟随系统", "亮色", "暗色"}
+	values := []string{appearanceSystem, appearanceLight, appearanceDark}
+	choice := widget.NewRadioGroup(names, nil)
+	choice.Horizontal, choice.Required = true, true
+	choice.Selected = names[0]
+	for index, value := range values {
+		if value == m.app.Preferences().String(appearanceKey) {
+			choice.Selected = names[index]
+		}
+	}
+	choice.OnChanged = func(name string) {
+		for index := range names {
+			if names[index] == name {
+				m.app.Preferences().SetString(appearanceKey, values[index])
+				m.app.Settings().SetTheme(palette{theme.DefaultTheme(), values[index]})
+				m.render()
+			}
+		}
+	}
+	return card(choice)
 }
 
 func (m *Manager) settings() []fyne.CanvasObject {
@@ -505,7 +557,7 @@ func (m *Manager) settings() []fyne.CanvasObject {
 	} else if m.state != nil && m.state.Version != "" {
 		backend = m.state.Version
 	}
-	var body []fyne.CanvasObject
+	body := []fyne.CanvasObject{section("外观"), m.appearanceCard()}
 	if m.state != nil && m.state.CodexLink != "" {
 		body = append(body, section("Codex"), m.codexCard())
 	}

@@ -242,3 +242,6 @@ keeps bounded image snapshots outside the Bridge and authorizes each preview aga
 
 [0079 · Windows 后台与 Codex Desktop](0079-windows-codex-desktop.md)
 沿用 Python 后台，用 Go 代理与桌面应用共用同一会话，本机连接改为带双向验证的回环端口。
+
+[0080 · 内置 SSH 客户端与网关邀请](0080-gateway-invitations.md)
+Windows 粘贴一段邀请即可连接自建网关，隧道由自带的 Go 程序保持。

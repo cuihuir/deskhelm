@@ -23,7 +23,7 @@ printf '%s' "$service" > "$stage/unit"
 if [[ -e $base || -L $base || -e $file || -L $file ]]; then
   [[ ! -L $base && ! -L $file && -f $base/setup-v1 && -f $key ]] &&
     cmp -s "$stage/unit" "$file" && cmp -s "$stage/sshd_config" "$base/sshd_config" &&
-    cmp -s "$stage/authorized_keys" "$base/authorized_keys" || fail '已有其他安装或配置有变化，不覆盖'
+    grep -Fxq -- "$(cat "$stage/authorized_keys")" "$base/authorized_keys" || fail '已有其他安装或配置有变化，不覆盖'
 else
   [[ $(systemctl show -p LoadState --value "$unit") == not-found ]] || fail '已有同名服务'
   if getent passwd "$login" >/dev/null || getent group "$login" >/dev/null; then fail '已有同名用户或组'; fi

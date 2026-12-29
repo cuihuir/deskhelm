@@ -70,7 +70,7 @@ func (m *Manager) updateTray() {
 		return
 	}
 	if m.tray == nil {
-		systray.SetOnTapped(func() { fyne.Do(m.show) })
+		systray.SetOnTapped(func() { do(m.show) })
 	}
 	m.tray = &status
 	app.SetSystemTrayMenu(m.trayMenu(status))
@@ -82,7 +82,7 @@ func (m *Manager) watchActivation() {
 		case <-m.stop:
 			return
 		case <-m.desktop.Activated():
-			fyne.Do(m.show)
+			do(m.show)
 		}
 	}
 }
@@ -155,6 +155,6 @@ func (m *Manager) quit() {
 	// Ending the backend process also ends a displayed pairing code.
 	go func() {
 		m.backend.Close()
-		fyne.Do(m.app.Quit)
+		do(m.app.Quit)
 	}()
 }

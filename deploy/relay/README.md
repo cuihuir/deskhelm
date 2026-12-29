@@ -24,6 +24,18 @@ deskhelm relay setup USER@IP
 - 已有默认网关时，部署**另一台新 VPS** 用 `deskhelm relay setup USER@IP --name east`，
   运行 `deskhelm`，输入 `3` 启用它，可与默认网关同时连接。不同地址须分别配对。不要覆盖原配置。
 
+### 给 Windows 电脑一份邀请
+
+在能用管理 SSH 登录网关的 Linux 工作站上运行，每台电脑用一个新端口，并在安全组放行它：
+
+```sh
+deskhelm relay invite USER@IP --port 28769 --name home
+```
+
+把输出的整段文字粘贴到 Windows 上 DeskHelm 的「连接」页。邀请含私钥，等同于密码，只给一台电脑使用。撤销时在网关上
+删除 `/etc/deskhelm-relay/authorized_keys` 中该端口的行，再运行 `sudo systemctl restart deskhelm-relay`，其他电脑会短暂
+断开后自动重连。
+
 仅适用于可信工作站。[官方多租户服务提案](../../docs/decisions/0067-relay-trust-boundaries.md)。
 
 ## 手工部署与信任模型

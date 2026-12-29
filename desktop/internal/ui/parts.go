@@ -44,6 +44,9 @@ func (r readable) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) col
 	if name != theme.ColorNameDisabled {
 		return r.Theme.Color(name, variant)
 	}
+	if own, ok := r.Theme.(palette); ok {
+		variant = own.variant(variant)
+	}
 	if variant == theme.VariantLight {
 		return color.Gray{Y: 0x5c}
 	}

@@ -5,14 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import ExitStack
 import json
-import os
 from pathlib import Path
-import stat
 from threading import Event, Thread
 
 from deskhelm_web.lan import LanSurface
+from deskhelm_web.lan_credentials import _read_private
 from deskhelm_web.preferences import save_preference, web_port_path
 
+from . import relay_invite
 from .features import missing
 from .link import SshTunnel, _MAX_RETRY_SECONDS, _POLL_SECONDS, relay_launchers, saved_relay
 from .pair import _number
@@ -23,7 +23,7 @@ _MAX_BYTES = 4096
 class Forward:
     """Keep a slow SSH handshake or reconnect off the terminal input path."""
 
-    def __init__(self, web: LanSurface, tunnel: SshTunnel) -> None:
+    def __init__(self, web: LanSurface, tunnel: SshTunnel | relay_invite.NativeTunnel) -> None:
         self.web = web
         self.tunnel = tunnel
         self.stop = Event()
@@ -46,7 +46,7 @@ class Forward:
                     pass
                 self.ready.clear()
                 self.web.clear_pairing()
-            self.status = f"未连接，{delay} 秒后重试"
+            self.status = f"{self.tunnel.reason or '未连接'}，{delay} 秒后重试"
             if self.stop.wait(delay):
                 return
             delay = min(delay * 2, _MAX_RETRY_SECONDS)
@@ -61,12 +61,7 @@ class Forward:
 
 def _load(path: Path) -> tuple[dict[str, bool], str]:
     try:
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
-            info = os.fstat(handle.fileno())
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or info.st_mode & 0o077 or info.st_size > _MAX_BYTES):
-                raise ValueError
-            saved = json.loads(handle.read(_MAX_BYTES + 1))
+        saved = json.loads(_read_private(path, _MAX_BYTES))
         if not isinstance(saved, dict) or not all(type(value) is bool for value in saved.values()):
             raise ValueError
         return saved, ""
@@ -89,10 +84,10 @@ class RelayMenu:
         self.forwards: dict[str, Forward] = {}
         self.errors: dict[str, str] = {}
         self.addresses: dict[str, str] = {}
-        absent = "relays" in missing()
-        self.choices, self.notice = ({}, "") if absent else _load(self.path)
+        self.invites = "invites" not in missing()
+        self.choices, self.notice = _load(self.path)
         self.unreadable = bool(self.notice)
-        self.launchers = {} if absent else relay_launchers()
+        self.launchers = relay_invite.saved() if self.invites else relay_launchers()
         self.selected: str | None = None
         self.paused = False
         self.interrupted: set[str] = set()
@@ -123,7 +118,8 @@ class RelayMenu:
     def _connect(self, name: str) -> None:
         self.errors.pop(name, None)
         try:
-            config = saved_relay(self.launchers[name])
+            source = self.launchers[name]
+            config = relay_invite.load(source) if self.invites else saved_relay(source)
             if config is None:
                 raise RuntimeError("网关配置已移除")
             self.addresses[name] = f"{config.relay}:{config.port}"
@@ -131,8 +127,11 @@ class RelayMenu:
             with ExitStack() as opening:
                 opening.callback(public.close)
                 public.start()
-                tunnel = SshTunnel(config.relay, config.ssh_port, config.port, public.port,
-                                   Path(config.identity), Path(config.known_hosts))
+                if isinstance(config, relay_invite.Invitation):
+                    tunnel = relay_invite.NativeTunnel(config, public.port)
+                else:
+                    tunnel = SshTunnel(config.relay, config.ssh_port, config.port, public.port,
+                                       Path(config.identity), Path(config.known_hosts))
                 self.forwards[name] = Forward(public, tunnel)
                 opening.pop_all()
         except (OSError, RuntimeError, ValueError) as error:
@@ -158,6 +157,26 @@ class RelayMenu:
         if not self.enabled(name):
             self._save(name, True)
         self._connect(name)
+
+    def add(self, text: str) -> str:
+        """Keep a pasted invitation and connect it."""
+        name = relay_invite.store(relay_invite.parse(text))
+        self.launchers = relay_invite.saved()
+        self._save(name, True)
+        forward = self.forwards.pop(name, None)
+        if forward is not None:
+            forward.close()
+        self.addresses.pop(name, None)
+        if not self.paused:
+            self._connect(name)
+        return name
+
+    def remove(self, name: str) -> None:
+        """Forget a gateway and its key. Its phone pairings stay for a new invitation."""
+        self.disable(name)
+        relay_invite.remove(name)
+        self.launchers = relay_invite.saved()
+        self.addresses.pop(name, None)
 
     def disable(self, name: str) -> None:
         if name not in self.launchers:
