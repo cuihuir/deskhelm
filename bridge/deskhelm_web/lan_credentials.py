@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import hmac
 import json
@@ -13,10 +12,14 @@ import secrets
 import ssl
 import stat
 import subprocess
+import sys
 import tempfile
 from threading import Lock
 import time
 from typing import Callable
+
+from deskhelm_protocol import local
+from deskhelm_protocol.local import is_link, lock_file
 
 PAIR_CODE_LIFETIME_SECONDS = 120
 MAX_LAN_DEVICES = 16
@@ -25,18 +28,59 @@ _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{16}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _PEM_END = b"-----END CERTIFICATE-----"
+_IDENTITY_BYTES = 16 * 1024
+_NOT_PRIVATE = "LAN pairing state must be private to the current user"
 
 
-def _check_private(mode: int, owner: int, file_type: Callable[[int], bool]) -> None:
-    if not file_type(mode) or owner != os.getuid() or mode & 0o077:
-        raise OSError("LAN pairing state must be private to the current user")
+def _check_private(info: os.stat_result, file_type: Callable[[int], bool]) -> None:
+    if not file_type(info.st_mode) or is_link(info):
+        raise OSError(_NOT_PRIVATE)
+    # Windows has no owner or mode here: the profile's access list keeps other
+    # users out, and links and junctions are refused above (ADR 0079).
+    if not local.WINDOWS and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise OSError(_NOT_PRIVATE)
 
 
 def _private_file(path: Path, flags: int) -> int:
-    descriptor = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    before = None
+    if local.WINDOWS:
+        # Without O_NOFOLLOW, inspect the entry first and then require that
+        # the opened file is the inspected one. A new file is created exclusively.
+        try:
+            before = os.lstat(path)
+        except FileNotFoundError:
+            if not flags & os.O_CREAT:
+                raise
+            flags |= os.O_EXCL
+        else:
+            _check_private(before, stat.S_ISREG)
+            flags &= ~os.O_CREAT
+        flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+    else:
+        flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+    descriptor = os.open(path, flags, 0o600)
     try:
         info = os.fstat(descriptor)
-        _check_private(info.st_mode, info.st_uid, stat.S_ISREG)
+        _check_private(info, stat.S_ISREG)
+        if before is not None and (info.st_dev, info.st_ino) != (before.st_dev, before.st_ino):
+            raise OSError(_NOT_PRIVATE)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _lock(path: Path) -> int:
+    """Hold the profile until the descriptor closes. BlockingIOError: another listener has it."""
+    descriptor = _private_file(path, os.O_CREAT | os.O_RDWR)
+    if local.WINDOWS:
+        # The lock file holds nothing: it was only checked for a link.
+        os.close(descriptor)
+        return lock_file(path)
+    try:
+        import fcntl
+
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BaseException:
         os.close(descriptor)
         raise
@@ -54,20 +98,23 @@ def _read_private(path: Path, limit: int) -> bytes:
 def _write_private(path: Path, value: bytes) -> None:
     # The containing directory is private. Replace the entire file and commit
     # the directory entry so a successful enrollment/revocation survives restart.
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-        temporary = Path(handle.name)
-        try:
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temporary = Path(handle.name)
+    try:
+        # Windows cannot replace a file that is still open.
+        with handle:
             handle.write(value)
             handle.flush()
             os.fsync(handle.fileno())
-            os.replace(temporary, path)
+        os.replace(temporary, path)
+        if hasattr(os, "O_DIRECTORY"):
             directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(directory)
             finally:
                 os.close(directory)
-        finally:
-            temporary.unlink(missing_ok=True)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _openssl(*arguments: str) -> None:
@@ -86,36 +133,74 @@ def _openssl(*arguments: str) -> None:
         raise RuntimeError("could not create or validate the LAN TLS certificate") from None
 
 
+def certificate_tool() -> Path:
+    """Windows has no openssl command: DeskHelm ships its own next to the runtime."""
+    override = os.environ.get("DESKHELM_CERT")
+    return Path(override) if override else Path(sys.executable).resolve().parent.parent / "deskhelm-cert.exe"
+
+
+def _tool(action: str, host: str, data: bytes | None = None) -> bytes:
+    # The identity travels over the tool's pipes, never on a command line.
+    try:
+        done = subprocess.run(
+            [str(certificate_tool()), action, host],
+            input=data,
+            stdin=subprocess.DEVNULL if data is None else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=20,
+            check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except FileNotFoundError:
+        raise RuntimeError("LAN pairing requires deskhelm-cert beside the DeskHelm runtime") from None
+    except (subprocess.SubprocessError, OSError):
+        raise RuntimeError("could not create or validate the LAN TLS certificate") from None
+    if len(done.stdout) > _IDENTITY_BYTES:
+        raise RuntimeError("could not create or validate the LAN TLS certificate")
+    return done.stdout
+
+
+def _create_identity(directory: Path, host: str) -> bytes:
+    if local.WINDOWS:
+        return _tool("create", host)
+    with tempfile.TemporaryDirectory(dir=directory) as temporary:
+        cert, key = Path(temporary) / "cert.pem", Path(temporary) / "key.pem"
+        _openssl(
+            "req", "-config", os.devnull, "-x509", "-newkey", "ec",
+            "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "3650",
+            "-subj", "/CN=DeskHelm", "-out", str(cert), "-keyout", str(key),
+            "-addext", f"subjectAltName=IP:{host}",
+            "-addext", "basicConstraints=critical,CA:FALSE",
+            "-addext", "keyUsage=critical,digitalSignature",
+            "-addext", "extendedKeyUsage=serverAuth",
+        )
+        return cert.read_bytes() + key.read_bytes()
+
+
 def _tls_identity(directory: Path, host: str, *, initialize: bool) -> tuple[ssl.SSLContext, str]:
     identity = directory / "identity.pem"
     try:
-        pem = _read_private(identity, 16 * 1024)
+        pem = _read_private(identity, _IDENTITY_BYTES)
     except FileNotFoundError:
         if not initialize:
             raise RuntimeError("LAN TLS identity is missing for the device registry") from None
-        with tempfile.TemporaryDirectory(dir=directory) as temporary:
-            cert, key = Path(temporary) / "cert.pem", Path(temporary) / "key.pem"
-            _openssl(
-                "req", "-config", os.devnull, "-x509", "-newkey", "ec",
-                "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "3650",
-                "-subj", "/CN=DeskHelm", "-out", str(cert), "-keyout", str(key),
-                "-addext", f"subjectAltName=IP:{host}",
-                "-addext", "basicConstraints=critical,CA:FALSE",
-                "-addext", "keyUsage=critical,digitalSignature",
-                "-addext", "extendedKeyUsage=serverAuth",
-            )
-            pem = cert.read_bytes() + key.read_bytes()
+        pem = _create_identity(directory, host)
         _write_private(identity, pem)
 
-    _openssl(
-        "verify", "-CAfile", str(identity), "-check_ss_sig",
-        "-verify_ip", host, "-purpose", "sslserver", str(identity),
-    )
+    leaf, marker, _ = pem.partition(_PEM_END)
+    if local.WINDOWS:
+        # Only the certificate is checked; the key stays in this process.
+        _tool("verify", host, leaf + marker + b"\n")
+    else:
+        _openssl(
+            "verify", "-CAfile", str(identity), "-check_ss_sig",
+            "-verify_ip", host, "-purpose", "sslserver", str(identity),
+        )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     try:
         context.load_cert_chain(identity, password=b"")
-        leaf, marker, _ = pem.partition(_PEM_END)
         if not marker:
             raise ValueError
         der = ssl.PEM_cert_to_DER_cert((leaf + marker).decode("ascii"))
@@ -164,14 +249,12 @@ class LanCredentials:
 
     def start(self, host: str) -> tuple[ssl.SSLContext, str]:
         self._directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        info = self._directory.lstat()
-        _check_private(info.st_mode, info.st_uid, stat.S_ISDIR)
-        descriptor = _private_file(self._directory / "service.lock", os.O_CREAT | os.O_RDWR)
+        _check_private(self._directory.lstat(), stat.S_ISDIR)
         try:
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise RuntimeError("pairing is already running for this Bridge and address") from None
+            descriptor = _lock(self._directory / "service.lock")
+        except BlockingIOError:
+            raise RuntimeError("pairing is already running for this Bridge and address") from None
+        try:
             devices = _load_devices(self._registry)
             identity = _tls_identity(self._directory, host, initialize=devices is None)
         except BaseException:

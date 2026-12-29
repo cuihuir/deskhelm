@@ -17,6 +17,7 @@ from pathlib import Path
 import queue
 import re
 import secrets
+import socket
 import threading
 import time
 from threading import Event, Lock, Thread
@@ -55,6 +56,20 @@ _PAGE_CSP = (
     "default-src 'self'; style-src 'self'; script-src 'self'; "
     "img-src 'self' blob:; connect-src 'self' https:; base-uri 'none'; form-action 'self'"
 )
+_EXCLUSIVE = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+
+
+class ExclusiveServer(ThreadingHTTPServer):
+    """One owner per port. On Windows SO_REUSEADDR would let another process take it."""
+
+    allow_reuse_address = _EXCLUSIVE is None
+
+    def server_bind(self) -> None:
+        if _EXCLUSIVE is not None:
+            self.socket.setsockopt(socket.SOL_SOCKET, _EXCLUSIVE, 1)
+        super().server_bind()
+
+
 ASSET_DIRECTORY = Path(__file__).resolve().parent / "assets"
 _CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
@@ -176,7 +191,7 @@ class WebHttp:
         return _load_assets()
 
     def _make_httpd(self) -> ThreadingHTTPServer:
-        return ThreadingHTTPServer((self.host, self.port), self._handler_class())
+        return ExclusiveServer((self.host, self.port), self._handler_class())
 
     def snapshot(self) -> dict[str, Any]:
         raise NotImplementedError

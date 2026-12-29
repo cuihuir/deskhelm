@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import stat
 import sys
 import time
 
@@ -21,6 +22,13 @@ WINDOWS = sys.platform == "win32"
 LOOPBACK = not hasattr(socket, "AF_UNIX")
 _NONCE = 32
 _KEY = 32
+
+
+def is_link(info: os.stat_result) -> bool:
+    """A symbolic link or, on Windows, any reparse point such as a junction."""
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
 
 
 def lock_file(path: Path) -> int:
