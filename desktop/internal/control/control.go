@@ -45,6 +45,7 @@ type State struct {
 type Connections struct {
 	Web          Listener      `json:"web"`
 	LAN          Listener      `json:"lan"`
+	Paused       bool          `json:"paused"` // no phone can connect
 	Relays       []Relay       `json:"relays"`
 	RelaysNotice string        `json:"relays_notice"`
 	Roots        []Root        `json:"roots"`
@@ -64,7 +65,7 @@ type Relay struct {
 	Name    string   `json:"name"`
 	Address string   `json:"address"`
 	Enabled bool     `json:"enabled"`
-	State   string   `json:"state"` // connected, connecting, error, disabled or idle
+	State   string   `json:"state"` // connected, connecting, error, disabled, paused or idle
 	Message string   `json:"message"`
 	Devices []string `json:"devices"`
 }

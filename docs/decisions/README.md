@@ -236,3 +236,6 @@ keeps bounded image snapshots outside the Bridge and authorizes each preview aga
 
 [0077 · 桌面管理器与本机管理接口](0077-desktop-manager.md)
 图形界面经连接服务的私有套接字发送结构化请求，与终端菜单共用状态和规则。
+
+[0078 · 暂停远程访问](0078-pause-remote-access.md)
+一次断开局域网和全部网关，保留配对、网关选择和本机 Web，重启后仍保持暂停。

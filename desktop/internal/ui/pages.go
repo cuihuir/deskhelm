@@ -90,6 +90,10 @@ func (m *Manager) overview() []fyne.CanvasObject {
 			connected++
 		}
 	}
+	devices := fmt.Sprintf("%d 个，配对不表示在线", deviceCount(live))
+	if live.Paused {
+		devices = "已暂停，配对会保留"
+	}
 	gateways, tone := "尚未配置", quiet
 	if len(live.Relays) > 0 {
 		gateways = fmt.Sprintf("已连接 %d 个，已启用 %d 个，共 %d 个", connected, enabled, len(live.Relays))
@@ -99,6 +103,13 @@ func (m *Manager) overview() []fyne.CanvasObject {
 		if connected < enabled {
 			tone = alert
 		}
+		if live.Paused {
+			gateways = fmt.Sprintf("已暂停，共 %d 个", len(live.Relays))
+		}
+	}
+	actions := []fyne.CanvasObject{m.button("停止连接服务", normal, m.confirmStop)}
+	if !live.Paused { // The card above offers to resume.
+		actions = append([]fyne.CanvasObject{m.button(remoteLabel(false), normal, m.toggleRemote)}, actions...)
 	}
 	webText, webTone := listenerState(live.Web)
 	lanText, lanTone := listenerState(live.LAN)
@@ -109,10 +120,30 @@ func (m *Manager) overview() []fyne.CanvasObject {
 			tile(wifiIcon, "局域网", lanText, lanTone, nil),
 			tile(theme.StorageIcon(), "公网网关", gateways, tone, nil),
 			tile(theme.ListIcon(), "会话", fmt.Sprintf("可接管 %d 个，仅发现 %d 个", live.Sessions.Controllable, live.Sessions.Observed), quiet, nil),
-			tile(phoneIcon, "已配对设备", fmt.Sprintf("%d 个，配对不表示在线", deviceCount(live)), quiet, nil),
+			tile(phoneIcon, "已配对设备", devices, quiet, nil),
 		),
-		container.NewHBox(m.button("停止连接服务", normal, m.confirmStop)),
+		container.NewHBox(actions...),
 	)
+}
+
+func remoteLabel(paused bool) string {
+	if paused {
+		return "恢复远程访问"
+	}
+	return "暂停远程访问"
+}
+
+// toggleRemote needs no confirmation: the same button undoes it.
+func (m *Manager) toggleRemote() {
+	live := m.live()
+	switch {
+	case live == nil:
+	case live.Paused:
+		m.call("正在恢复远程访问", "remote_resume", nil)
+	default:
+		m.endPairing()
+		m.call("正在暂停远程访问", "remote_pause", nil)
+	}
 }
 
 func (m *Manager) take(step step) {
@@ -121,6 +152,8 @@ func (m *Manager) take(step step) {
 		m.act("正在读取状态", func() error { return nil }, nil)
 	case stepStart, stepRepair:
 		m.startService(nil)
+	case stepResume:
+		m.toggleRemote()
 	case stepPhone:
 		m.open(pageConnections)
 	case stepLaunch:
@@ -170,7 +203,12 @@ func (m *Manager) connections() []fyne.CanvasObject {
 		pair.Disable()
 	}
 	lan := append([]fyne.CanvasObject{listenerRow("同一 Wi-Fi 或有线网络", live.LAN, pair)}, m.devices("局域网", "lan", "", live.LAN.Devices)...)
-	body := []fyne.CanvasObject{section("局域网"), card(lan...), section("公网网关")}
+	var body []fyne.CanvasObject
+	if live.Paused {
+		resume := m.button(remoteLabel(true), widget.HighImportance, m.toggleRemote)
+		body = append(body, card(row("远程访问已暂停", "手机无法连接。恢复后可配对和管理设备，已配对的手机无需重新扫码。", alert, resume)))
+	}
+	body = append(body, section("局域网"), card(lan...), section("公网网关"))
 	if live.RelaysNotice != "" {
 		body = append(body, warning(live.RelaysNotice))
 	}
@@ -214,7 +252,11 @@ func (m *Manager) relayRow(relay control.Relay) fyne.CanvasObject {
 			})
 		}))
 	} else {
-		actions = append(actions, m.button("启用", normal, connect))
+		enable := m.button("启用", normal, connect)
+		if m.live().Paused {
+			enable.Disable()
+		}
+		actions = append(actions, enable)
 	}
 	title := name
 	if relay.Address != "" {

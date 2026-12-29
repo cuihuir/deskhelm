@@ -9,6 +9,7 @@ const (
 	stepRetry
 	stepStart
 	stepRepair
+	stepResume
 	stepPhone
 	stepLaunch
 	stepOpen
@@ -48,6 +49,8 @@ func nextStep(state *control.State, failure error, platform string) next {
 		return next{stepRepair, "本机 Bridge 未连接", "会话暂时无法查看或操作。", "修复连接"}
 	case state.Discovery != nil && !*state.Discovery:
 		return next{stepRepair, "会话发现未运行", "新打开的会话不会出现在列表中。", "修复连接"}
+	case state.Connections.Paused:
+		return next{stepResume, "远程访问已暂停", "手机无法连接。本机 Web、终端和正在运行的会话不受影响。", "恢复远程访问"}
 	case deviceCount(state.Connections) == 0:
 		return next{stepPhone, "还没有已配对的手机", "用 DeskHelm 手机应用扫码配对。", "连接手机"}
 	case state.Connections.Sessions.Controllable == 0 && len(state.Connections.Roots) == 0:

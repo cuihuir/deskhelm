@@ -92,16 +92,31 @@ class RelayMenu:
         self.unreadable = bool(self.notice)
         self.launchers = relay_launchers()
         self.selected: str | None = None
+        self.paused = False
+        self.interrupted: set[str] = set()
 
     def enabled(self, name: str) -> bool:
         # Until the user chooses, only the default gateway connects by itself.
         return self.choices.get(name, not name and not self.unreadable)
 
     def start(self) -> None:
-        if not self.skip:
-            for name in self.launchers:
-                if self.enabled(name):
-                    self._connect(name)
+        if self.paused:
+            return
+        for name in self.launchers:
+            if self.enabled(name) and (not self.skip or name in self.interrupted):
+                self._connect(name)
+
+    def pause(self) -> None:
+        """Disconnect every gateway without changing which ones are enabled."""
+        self.paused = True
+        self.interrupted = set(self.forwards)
+        self.errors.clear()
+        self.close()
+
+    def resume(self) -> None:
+        self.paused = False
+        self.start()
+        self.interrupted.clear()
 
     def _connect(self, name: str) -> None:
         self.errors.pop(name, None)
@@ -130,6 +145,8 @@ class RelayMenu:
         """Enable a gateway, or try an enabled one again."""
         if name not in self.launchers:
             raise ValueError("找不到这个网关，请刷新列表。")
+        if self.paused:
+            raise ValueError("远程访问已暂停，恢复后才能连接网关。")
         forward = self.forwards.get(name)
         if forward is not None:
             if forward.ready.is_set():
@@ -168,6 +185,8 @@ class RelayMenu:
             return self.errors[name]
         if not self.enabled(name):
             return "已停用"
+        if self.paused:
+            return "已暂停"
         return "本次已跳过" if self.skip else "未连接"
 
     def summary(self) -> str:
@@ -198,6 +217,10 @@ class RelayMenu:
                 if self.forwards[name].ready.is_set():
                     print("  1  配对二维码")
                 print("  2  停用，断开经此网关连接的手机")
+            elif self.paused:
+                print("  远程访问已暂停，返回后选 8 恢复。")
+                if self.enabled(name):
+                    print("  2  停用")
             elif self.enabled(name):
                 print("  1  重试连接" if name in self.errors else "  1  连接")
                 print("  2  停用")
@@ -225,7 +248,7 @@ class RelayMenu:
         elif command == "1":
             if self.listener() is not None:
                 return "pair"
-            if name not in self.forwards:
+            if name not in self.forwards and not self.paused:
                 self.connect(name)
         elif command == "2" and (name in self.forwards or self.enabled(name)):
             self.disable(name)

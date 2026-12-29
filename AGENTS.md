@@ -723,7 +723,9 @@ Run these from the Agent project directory; every Bridge command takes
   Authenticate both sides of the Linux control socket by UID. Only the newest
   terminal controls the menu. Closing or detaching with `0` keeps connections
   running, clears unused codes and discards pending confirmations. `q` stops
-  only this service. Menu `7` manages opt-in persistent roots. Recheck saved
+  only this service. Menu `8` pauses or resumes every remote listener at once,
+  keeps pairings, gateway choices and loopback Web, and stays paused across
+  restarts (ADR 0078). Menu `7` manages opt-in persistent roots. Recheck saved
   identities, invalidate stale launch catalogs on changes and keep outstanding
   receipts readable. Explicit launch flags override saved grants for one run.
   Grants apply to every enabled listener. Menu `3` enables, disables

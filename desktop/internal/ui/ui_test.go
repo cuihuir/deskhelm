@@ -136,6 +136,7 @@ func TestPrimaryActionFollowsTheMissingStep(t *testing.T) {
 		{stepRepair, func(s *control.State) { s.Service, s.Connections = "failed", nil }},
 		{stepRepair, func(s *control.State) { s.Bridge = false }},
 		{stepRepair, func(s *control.State) { s.Discovery = &off }},
+		{stepResume, func(s *control.State) { s.Connections.Paused, s.Connections.LAN.Devices = true, nil }},
 		{stepPhone, func(s *control.State) { s.Connections.LAN.Devices = nil }},
 		{stepLaunch, func(s *control.State) { s.Connections.Sessions = control.SessionCounts{Observed: 3} }},
 		{stepOpen, func(*control.State) {}},
@@ -356,6 +357,39 @@ func TestTrayMenuFollowsTheService(t *testing.T) {
 			t.Error("offered Web without a service")
 		}
 	})
+}
+
+func TestRemoteAccessIsPausedFromTheTrayAndResumedInTheWindow(t *testing.T) {
+	m, backend := start(t, "")
+	fyne.DoAndWait(func() {
+		m.hide()
+		m.trayMenu(m.trayStatus()).Items[4].Action()
+	})
+	eventually(t, "paused", func() bool { return m.busy == "" && backend.called("remote_pause") == 1 })
+	fyne.DoAndWait(func() {
+		if !m.hidden {
+			t.Error("pausing opened the window")
+		}
+		state := running()
+		state.Connections.Paused = true
+		m.apply(state, nil, nil)
+		if items := m.trayMenu(m.trayStatus()).Items; items[4].Label != "恢复远程访问" || !strings.Contains(items[0].Label, "已暂停") {
+			t.Error("the tray does not offer to resume")
+		}
+		m.show()
+		m.open(pageConnections)
+	})
+	eventually(t, "idle", func() bool { return !m.loading })
+	fyne.DoAndWait(func() {
+		state := running()
+		state.Connections.Paused = true
+		m.apply(state, nil, nil)
+		if button := find(m, "启用"); button == nil || !button.Disabled() {
+			t.Error("a gateway can be enabled while paused")
+		}
+	})
+	tap(t, m, "恢复远程访问")
+	eventually(t, "resumed", func() bool { return backend.called("remote_resume") == 1 })
 }
 
 func TestMenuIconMatchesTheWebPage(t *testing.T) {

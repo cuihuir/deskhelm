@@ -306,6 +306,60 @@ class PairingTests(_Isolated):
         self.call("relay_connect", name="east")
         self.assertIsNot(self.console.relays.forwards["east"], forward)
 
+    def test_pausing_closes_remote_listeners_and_keeps_pairings_and_choices(self):
+        relays = self.console.relays
+        self.assertTrue(relays.forwards[""].ready.wait(2))
+        lan = self.console.lan
+        _, device = lan._credentials.enroll(parse_qs(urlsplit(self.call("pair_issue", target="lan")["uri"]).query)["code"][0])
+        self.call("pair_issue", target="lan")
+        # A phone's open stream ends too, not only new connections.
+        phone = socket.create_connection((lan.host, lan.port), timeout=5)
+        self.addCleanup(phone.close)
+        with redirect_stdout(io.StringIO()):
+            self.console._switch("lan")
+
+        self.assertEqual(self.call("remote_pause"), {})
+        self.assertEqual(self.call("remote_pause"), {})
+        self.assertEqual(phone.recv(1), b"")
+        with self.assertRaises(OSError):
+            socket.create_connection((lan.host, lan.port), timeout=1)
+        self.tunnels[0].close.assert_called_once()
+        self.assertEqual((self.console.page, self.console.qr), ("web", None))
+        status = self.call("status")
+        self.assertTrue(status["paused"] and status["web"]["running"])
+        self.assertEqual((status["lan"]["running"], status["lan"]["message"]), (False, "已暂停"))
+        self.assertEqual([(view["state"], view["enabled"]) for view in status["relays"]],
+                         [("paused", True), ("disabled", False)])
+        self.assertNotEqual(self.call("pair_status"), {"state": "pending"})
+        self.assertEqual(self.call("pair_issue", target="lan")["code"], "unavailable")
+        self.assertIn("暂停", self.call("relay_connect", name="east")["message"])
+        self.assertFalse(self.relay("east")["enabled"])
+
+        # A restarted service stays paused until the user resumes.
+        with ExitStack() as services:
+            again = _Console()
+            again.start(Namespace(**vars(self.console.args) | {"web_port": 0}), services)
+            self.assertEqual((again.paused, again.lan, again.relays.forwards), (True, None, {}))
+
+        with redirect_stdout(io.StringIO()) as output:
+            self.console._show()
+            self.assertIn("恢复远程访问", output.getvalue())
+            self.console._command("8")
+        self.assertTrue(relays.forwards[""].ready.wait(2))
+        self.assertNotIn("east", relays.forwards)
+        status = self.call("status")
+        self.assertFalse(status["paused"])
+        self.assertEqual(status["lan"]["devices"], [device])
+        self.assertFalse(self.console.pause_path.exists())
+
+    def test_a_pause_that_cannot_be_saved_still_disconnects_and_says_so(self):
+        with patch("deskhelm_cli.serve.save_preference", side_effect=OSError("disk full")):
+            self.assertIn("未能保存", self.call("remote_pause")["message"])
+        self.assertTrue(self.call("status")["paused"])
+        self.assertIsNone(self.console.lan)
+        self.call("remote_resume")
+        self.assertIsNotNone(self.console.lan)
+
     def test_pairing_expiry_use_replacement_and_departure_end_only_that_code(self):
         lan = self.console.lan
         offer = self.call("pair_issue", target="lan")

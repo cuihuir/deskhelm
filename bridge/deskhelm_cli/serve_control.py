@@ -221,7 +221,9 @@ def _manage(listener: socket.socket, peer: socket.socket, args: argparse.Namespa
                             console.tick()
                             if management.roots_changed:
                                 console.replace_roots()
-                    management.roots_changed = False
+                            if management.remote_changed:
+                                console.replace_remote()
+                    management.roots_changed = management.remote_changed = False
                     if output.tell():
                         _send(peer, b"screen " + output.getvalue().encode())
                 sources = [listener, *management.clients, *([peer] if peer else [])]

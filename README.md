@@ -118,6 +118,7 @@ moves the menu to this terminal and keeps the same services and ports. No tmux s
 | Open Web on this computer | `1` returns to the overview. Open the full sign-in link in the computer's browser. |
 | Pair Android on the same Wi-Fi | `2` shows the LAN QR code. Tap **扫描配对二维码** in the Android app. |
 | Pair Android away from home | `3` shows the public QR code. [Set up a relay](deploy/relay/README.md) first. Requires Android 10 or later. |
+| Disconnect every phone for now | `8` pauses or resumes remote access and keeps pairings. |
 | Start sessions from Android or Web | `7` lets you choose working directories on this computer. |
 | Leave the services running | `0` hides the overview or QR. You can also close the terminal window. |
 | Stop connection services | `q` stops Web, LAN and the relay connection. The Bridge, discovery and agents keep running. |

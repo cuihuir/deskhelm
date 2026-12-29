@@ -83,6 +83,7 @@ class Management:
         self.failure = failure
         self.clients: dict[socket.socket, _Offer | None] = {}
         self.roots_changed = False
+        self.remote_changed = False
         self.stopping = False
         self._methods: dict[str, Callable[[socket.socket, dict], object]] = {
             "status": lambda client, params: self._status(),
@@ -96,6 +97,8 @@ class Management:
             "device_revoke": self._device_revoke,
             "root_add": self._root_add,
             "root_remove": self._root_remove,
+            "remote_pause": self._remote_pause,
+            "remote_resume": self._remote_resume,
             "stop": self._stop,
         }
 
@@ -169,6 +172,7 @@ class Management:
             # The sign-in token stays out of the status, which is polled.
             "web": self._listener_view(console.web, console.status["web"]),
             "lan": self._listener_view(console.lan, console.status["lan"]),
+            "paused": console.paused,
             "relays": [self._relay_view(name) for name in relays.launchers],
             "relays_notice": relays.notice,
             "roots": [{"name": name, "path": str(root.path) if str(root.path).isprintable() else repr(str(root.path)),
@@ -200,6 +204,8 @@ class Management:
             state = "error"
         elif not relays.enabled(name):
             state = "disabled"
+        elif relays.paused:
+            state = "paused"
         else:
             state = "idle"
         devices = self._listener_view(forward.web, "")["devices"] if forward is not None else []
@@ -240,6 +246,16 @@ class Management:
         name = _text(params, "name")
         self.console.relays.disable(name)
         return self._relay_view(name)
+
+    def _remote_pause(self, client: socket.socket, params: dict) -> dict[str, Any]:
+        self.remote_changed = True
+        self.console.pause()
+        return {}
+
+    def _remote_resume(self, client: socket.socket, params: dict) -> dict[str, Any]:
+        self.remote_changed = True
+        self.console.resume()
+        return {}
 
     def _listener(self, params: dict, *, reachable: bool = False) -> LanSurface:
         if _text(params, "target") == "lan":

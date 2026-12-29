@@ -15,7 +15,7 @@ from deskhelm_protocol.paths import default_socket_path
 from deskhelm_web.directories import Directory, LaunchDirectories, launch_arguments
 from deskhelm_web.http import default_web_token_path, load_web_token, normalize_web_port
 from deskhelm_web.lan import LanSurface
-from deskhelm_web.preferences import load_web_port, web_port_path
+from deskhelm_web.preferences import load_web_port, save_preference, web_port_path
 from deskhelm_web.server import WebSurface
 
 from . import discovery
@@ -52,22 +52,25 @@ class _Console:
         self.directories: RootMenu | None = None
         self.editing = False
         self.default_bridge = False
+        self.args = argparse.Namespace()
+        self.pause_path = Path()
+        self.paused = False
 
     def start(self, args: argparse.Namespace, stack: ExitStack) -> None:
         path = args.socket
+        self.args = args
+        self.pause_path = web_port_path(path).with_name("remote-paused")
+        # Any entry of that name keeps remote access off, readable or not.
+        self.paused = os.path.lexists(self.pause_path)
         self.default_bridge = path == default_socket_path()
         self.directories = RootMenu(path, args.launch_project, args.launch_root, self._apply_roots)
         if getattr(args, "lan_error", ""):
             self.status["lan"] = args.lan_error
-        if not args.no_lan:
-            try:
-                self.lan = start_lan(path, args.host, args.lan_port, args.launch_project, args.launch_root,
-                                     remember=getattr(args, "remember_host", False))
-                if self.lan is not None:
-                    stack.callback(self.lan.close)
-                    self.status["lan"] = f"{self.lan.host}:{self.lan.port}"
-            except _ERRORS as error:
-                self.status["lan"] = _failure(error)
+        stack.callback(self._close_lan)
+        if self.paused:
+            self._close_lan()
+        else:
+            self._start_lan()
 
         try:
             port = load_web_port(web_port_path(path)) if args.web_port is None else args.web_port
@@ -87,9 +90,56 @@ class _Console:
         self.relays = RelayMenu(path, skip=args.no_relay, failure=_failure,
                                 create=lambda host, port: self._public(args, host, port))
         stack.callback(self.relays.close)
+        self.relays.paused = self.paused
         self.relays.start()
         if not self.directories.explicit and self.directories.roots:
             self._apply_roots(self.directories.roots)
+
+    def _start_lan(self) -> None:
+        args = self.args
+        if args.no_lan:
+            return
+        try:
+            self.lan = start_lan(args.socket, args.host, args.lan_port, args.launch_project, args.launch_root,
+                                 remember=getattr(args, "remember_host", False))
+            if self.lan is not None:
+                args.remember_host = False
+                self.status["lan"] = f"{self.lan.host}:{self.lan.port}"
+        except _ERRORS as error:
+            self.status["lan"] = _failure(error)
+
+    def _close_lan(self) -> None:
+        lan, self.lan = self.lan, None
+        if not self.args.no_lan:
+            self.status["lan"] = "已暂停"
+        if lan is not None:
+            lan.close()
+
+    def pause(self) -> None:
+        """Close every remote listener and its streams. Pairings and choices stay (ADR 0078)."""
+        if self.paused:
+            return
+        self.paused = True
+        if self.page in ("lan", "relay"):
+            self.detach()
+        try:
+            self._close_lan()
+        finally:
+            self.relays.pause()
+        try:
+            save_preference(self.pause_path, "paused")
+        except OSError:
+            raise RuntimeError("远程访问已暂停，但未能保存。重新启动连接服务后会恢复。") from None
+
+    def resume(self) -> None:
+        if not self.paused:
+            return
+        self.pause_path.unlink(missing_ok=True)
+        self.paused = False
+        self._start_lan()
+        if self.lan is not None and not self.directories.explicit and self.directories.roots:
+            self.lan.replace_launch_roots(self.directories.roots)
+        self.relays.resume()
 
     def _apply_roots(self, roots: dict[str, Directory]) -> None:
         public = [forward.web for forward in self.relays.forwards.values()] if self.relays else []
@@ -132,6 +182,7 @@ class _Console:
             print(f"  7  工作目录（{'已授权 ' + str(count) + ' 个' if count else '未授权，选择后可新建会话'}）")
             if count:
                 print("     已认证用户可新建完全访问的 Codex 或受管 Claude，操作范围不限于授权目录。")
+            print("  8  恢复远程访问（已暂停，手机无法连接）" if self.paused else "  8  暂停远程访问，断开所有手机")
             print("  0  收起菜单，保持服务运行")
             print("  q  退出并停止连接服务")
             if self.directories and self.directories.notice:
@@ -170,6 +221,11 @@ class _Console:
         elif self.page == "web":
             self._switch("web")
 
+    def replace_remote(self) -> None:
+        """Another view paused or resumed remote access."""
+        if not self.in_submenu:
+            self._switch(self.page)
+
     def _switch(self, page: str) -> None:
         self.detach()
         self.page = page
@@ -194,6 +250,13 @@ class _Console:
             self.detach()
             self.editing = True
             self.directories.show()
+        elif command == "8" and self.relays is not None:
+            self.detach()
+            try:
+                self.resume() if self.paused else self.pause()
+            finally:
+                self._show()
+            return
         elif command in _PAGES or not command:
             if command == "3" and self.relays is not None:
                 self.relays.selected = None
@@ -227,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="deskhelm", description="Start the local Bridge and session discovery, then open or reopen "
         "Web, Android LAN and the enabled public gateways. A custom socket starts only its own Bridge. "
-        "Use 3 to enable, disable or pair gateways, 7 to manage shared working directories, 0 to detach, q to stop. "
+        "Use 3 to enable, disable or pair gateways, 7 to manage shared working directories, 8 to pause or resume remote access, 0 to detach, q to stop. "
         "Explicit grants override saved directories for this run.")
     parser.add_argument("--socket", type=Path, default=default_socket_path(), help="Bridge socket")
     parser.add_argument("--web-port", type=int, help="override the saved loopback Web port")

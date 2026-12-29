@@ -24,8 +24,10 @@ type Desktop interface {
 
 // trayStatus is what the tray menu shows; the menu is rebuilt when it changes.
 type trayStatus struct {
-	text string
-	web  bool
+	text   string
+	web    bool
+	live   bool
+	paused bool
 }
 
 func (m *Manager) trayStatus() trayStatus {
@@ -38,7 +40,11 @@ func (m *Manager) trayStatus() trayStatus {
 	case live == nil:
 		return trayStatus{text: "连接服务未运行"}
 	}
-	return trayStatus{text: "连接服务运行中", web: live.Web.Running}
+	text := "连接服务运行中"
+	if live.Paused {
+		text = "远程访问已暂停"
+	}
+	return trayStatus{text: text, web: live.Web.Running, live: true, paused: live.Paused}
 }
 
 func (m *Manager) trayMenu(status trayStatus) *fyne.Menu {
@@ -46,10 +52,12 @@ func (m *Manager) trayMenu(status trayStatus) *fyne.Menu {
 	text.Disabled = true
 	web := fyne.NewMenuItem("打开本机 Web", m.openWeb)
 	web.Disabled = !status.web
+	remote := fyne.NewMenuItem(remoteLabel(status.paused), m.toggleRemote)
+	remote.Disabled = !status.live
 	quit := fyne.NewMenuItem("退出管理器", m.quit)
 	quit.IsQuit = true
 	return fyne.NewMenu("DeskHelm", text, fyne.NewMenuItemSeparator(),
-		fyne.NewMenuItem("打开 DeskHelm", m.show), web, fyne.NewMenuItemSeparator(), quit)
+		fyne.NewMenuItem("打开 DeskHelm", m.show), web, remote, fyne.NewMenuItemSeparator(), quit)
 }
 
 func (m *Manager) updateTray() {
