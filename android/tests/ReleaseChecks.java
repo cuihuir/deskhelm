@@ -52,6 +52,8 @@ public final class ReleaseChecks {
         List<String> translated = Files.readAllLines(english);
         check(lines.size() >= 3 && lines.size() <= 5 && lines.get(0).equals(installed));
         check(translated.size() == lines.size() && translated.get(0).equals(installed));
+        for (String line : lines) check(line.length() <= ReleaseNotes.MAX_LINE);
+        for (String line : translated) check(line.length() <= ReleaseNotes.MAX_ENGLISH_LINE);
         Path apk = Files.createTempFile("release-notes-", ".zip");
         try {
             try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(apk))) {

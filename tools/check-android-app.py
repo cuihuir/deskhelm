@@ -48,7 +48,8 @@ def nodes():
 
 
 def matches(n, want):
-    return want in (n["text"], n["content-desc"])
+    """A tuple names one element in each language."""
+    return any(one in (n["text"], n["content-desc"]) for one in (want if isinstance(want, tuple) else (want,)))
 
 
 def find(want, timeout=10, part=False, last=False):
@@ -62,7 +63,7 @@ def find(want, timeout=10, part=False, last=False):
             raise AssertionError(f"未找到界面元素：{want}")
 
 def tap(n):
-    if isinstance(n, str):
+    if isinstance(n, (str, tuple)):
         n = find(n)
     a, b, c, d = map(int, re.findall(r"\d+", n["bounds"]))
     shell(f"input tap {(a + c) // 2} {(b + d) // 2}")
@@ -86,7 +87,48 @@ def shot(name):
 
 
 def prompt():
-    return find("指令")
+    return find(("指令", "Prompt"))
+
+
+MENU, CLOSE_MENU = ("打开会话菜单", "Open session menu"), ("关闭会话菜单", "Close session menu")
+SETTINGS = ("设置", "Settings")
+# Path and Accept-Language of every request the app made.
+ASKED = []
+
+
+def open_settings():
+    tap(MENU)
+    find(CLOSE_MENU)
+    time.sleep(0.5)
+    tap(SETTINGS)
+    find("简体中文")
+    time.sleep(0.5)
+
+
+def leave_settings():
+    shell("input keyevent BACK")
+    time.sleep(1)
+    if shown(CLOSE_MENU):
+        shell("input keyevent BACK")
+        gone(CLOSE_MENU)
+    prompt()
+
+
+def switch_language(name, title):
+    """Chooses a language on the settings page, which stays open."""
+    tap(name)
+    find(title)
+    time.sleep(1)
+
+
+def asked(since, language, timeout=10):
+    """The event stream opened again, and every request since then names the language."""
+    end = time.monotonic() + timeout
+    while not any(path.startswith("/api/events") for path, _ in ASKED[since:]):
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.2)
+    return all(value == language for _, value in ASKED[since:])
 
 
 def hint(want, timeout=8):
@@ -120,12 +162,169 @@ class Starting(W.ScriptedDriver):
 
 
 def choose(name):
-    tap(next(n for n in nodes() if "菜单" in n["content-desc"] and n["clickable"] == "true"))
-    find("关闭会话菜单")
+    tap(MENU)
+    find(CLOSE_MENU)
     time.sleep(0.5)
     tap(find(name, part=True, last=True))
-    gone("关闭会话菜单")
+    gone(CLOSE_MENU)
     time.sleep(0.5)
+
+
+def check_languages(codex):
+    """Runs first, while the app still follows the emulator's English system."""
+    check("英文系统默认显示英文", hint("Enter a prompt") and shown("Send") is False and shown("Add an image or file"))
+    check("请求以 Accept-Language 说明英文", bool(ASKED) and all(value == "en" for _, value in ASKED))
+    choose("Codex")
+    typed("keep me")
+    check("英文界面有草稿时显示发送", shown("Send"))
+    open_settings()
+    check("语言选项不翻译语言名", shown("Follow system") and shown("简体中文") and shown("English"))
+    before = len(ASKED)
+    switch_language("简体中文", "设置")
+    check("切换后留在设置页并显示中文", shown("外观") and shown("语言") and not shown("Appearance"))
+    check("切换后以中文重新同步", asked(before, "zh"))
+    leave_settings()
+    check("切换语言保留会话和草稿", prompt()["text"] == "keep me" and any("Codex" in n["text"] for n in nodes()))
+    check("切换语言不发送任何命令", codex.performed.empty() and not any(path == "/api/control" for path, _ in ASKED))
+    tap(prompt())
+    shell("input keyevent KEYCODE_MOVE_END; input keyevent " + " ".join(["67"] * 7))
+    check("清空草稿", hint("输入指令"))
+
+
+def check_english_notifications(codex):
+    choose("Grok")
+    open_settings()
+    tap("会话通知")
+    tap("稍后")
+    gone("让提醒在后台也能收到")
+    check("中文常驻通知", bool(alert("会话通知已开启")))
+    switch_language("English", "Settings")
+    check("常驻通知随语言更换", bool(alert("Session notifications are on")) and not alert("会话通知已开启", timeout=0))
+    channels = shell("dumpsys notification --noredact")
+    check("通知类别随语言更名", "Needs approval or an answer" in channels and "等待批准或回答" not in channels)
+    leave_settings()
+    shell("input keyevent HOME")
+    W.emit_ticket(codex, "n-english", "rm -rf dist", "approval")
+    record = alerts().get(alert("rm -rf dist"), "")
+    check("英文通知和操作", all(word in record for word in ("Waiting for approval", "Approve once", "Reject"))
+          and "批准" not in record)
+    shell("cmd statusbar expand-notifications")
+    time.sleep(3)
+    shot("en-notify-shade")
+    shell("cmd statusbar collapse")
+    shell("am start -W -n io.deskhelm.android/.MainActivity")
+    open_settings()
+    switch_language("简体中文", "设置")
+    end = time.monotonic() + 10
+    while "批准一次" not in record and time.monotonic() < end:
+        time.sleep(0.5)
+        record = alerts().get(alert("rm -rf dist"), "")
+    check("已显示的通知改用新语言", "批准一次" in record and "Approve once" not in record)
+    tap("会话通知")
+    check("关闭通知", bool(alert("会话通知已开启", present=False)))
+    codex.emit(F.REQUEST_RESOLVED, {"provider_ref": "n-english", "by": "native"})
+    leave_settings()
+    choose("Codex")
+    check("切换语言和通知不发起新轮次", codex.performed.empty())
+
+
+def check_english_screens(codex):
+    """Every main screen in English, for reading its screenshots."""
+    choose("Codex")
+    open_settings()
+    switch_language("English", "Settings")
+    shot("en-settings")
+    width, height = map(int, shell("wm size").split()[-1].split("x"))
+    shell(f"input swipe {width // 2} {height * 3 // 4} {width // 2} {height // 4} 300")
+    time.sleep(1)
+    check("英文更新说明", shown("What’s new") and shown("Check for updates"))
+    shot("en-settings-about")
+    leave_settings()
+    W.emit_ticket(codex, "e-approve", "npm run build", "approval")
+    find("Approve once")
+    check("英文审批卡片", shown("Reject") and shown("Approval needed"))
+    shot("en-approval")
+    codex.emit(F.REQUEST_RESOLVED, {"provider_ref": "e-approve", "by": "native"})
+    codex.emit(
+        F.REQUEST_OPENED,
+        {"provider_ref": "e-ask", "kind": "input", "summary": "Codex", "answerable": True, "blocking": False,
+         "expires_at": int(time.time() * 1000) + 3_600_000},
+        {"questions": [
+            {"id": "0", "title": "Which boards?", "options": [{"label": "A"}, {"label": "B"}], "other": True, "multi": True},
+            {"id": "1", "title": "Which port?", "options": [], "other": True}]},
+    )
+    find("Submit answer")
+    shot("en-question")
+    tap(MENU)
+    check("英文会话菜单", bool(find("Needs you")) and bool(find("Answer needed (2 questions)", part=True)))
+    time.sleep(0.5)
+    shot("en-menu")
+    tap(find("Switch computer", part=True))
+    find("Paired computers")
+    time.sleep(0.5)
+    shot("en-computers")
+    tap("Pair another computer")
+    find("Scan pairing QR code")
+    time.sleep(0.5)
+    tap("Paste pairing code")
+    time.sleep(0.5)
+    shell("input keyevent BACK") if "mInputShown=true" in shell("dumpsys input_method") else None
+    shot("en-pair")
+    shell("input keyevent BACK")
+    find("Paired computers")
+    shell("input keyevent BACK")
+    find(CLOSE_MENU)
+    shell("input keyevent BACK")
+    gone(CLOSE_MENU)
+    codex.emit(F.REQUEST_RESOLVED, {"provider_ref": "e-ask", "by": "native"})
+    tap(find("GPT-5.5 Codex", part=True))
+    find("Choose a model")
+    shot("en-model")
+    tap("GPT-5.5 Codex")
+    find("Apply")
+    shot("en-effort")
+    shell("input keyevent BACK")
+    gone("Apply")
+    tap("Access: Read-only")
+    find("Workspace write · Asks when needed")
+    shot("en-access")
+    tap("Full access · No approvals")
+    find("Allow full access")
+    shot("en-access-confirm")
+    tap("Cancel")
+    codex.emit(F.TURN_STARTED, {"turn_ref": "e1"})
+    check("英文工作中提示", hint("Working. Messages queue until the turn ends"))
+    codex.emit(F.AGENT, {"agent_ref": "e1", "status": "running"}, {"name": "Tests", "task": "Find the failing test"})
+    find("subagent", part=True)
+    typed("later one")
+    shot("en-working")
+    tap("Send to queue")
+    find("Withdraw this queued message")
+    shot("en-queued")
+    tap("Withdraw this queued message")
+    find("Send to queue")
+    shell("input keyevent KEYCODE_MOVE_END; input keyevent " + " ".join(["67"] * 9))
+    tap(find("subagent", part=True))
+    find("Tests, Running")
+    shot("en-subagents")
+    shell("input keyevent BACK")
+    codex.emit(F.AGENT, {"agent_ref": "e1", "status": "completed"}, {})
+    codex.emit(F.TURN_TERMINAL, {**DONE, "turn_ref": "e1"})
+    prompt()
+    tap("New session")
+    tap("demo")
+    find("Choose an agent")
+    shot("en-new-session")
+    tap("Choose an agent")
+    tap("Codex")
+    find("Default · Read-only, asks when needed")
+    shot("en-new-session-codex")
+    shell("input keyevent BACK")
+    prompt()
+    open_settings()
+    switch_language("简体中文", "设置")
+    leave_settings()
+    check("英文界面检查不留下命令", codex.performed.empty())
 
 
 def check_subagents(codex):
@@ -376,6 +575,7 @@ def run(codex, grok, claude, link):
     check("关闭查看器不发起新轮次", gone("关闭") and codex.performed.empty())
     check_subagents(codex)
     check_notifications(codex, claude)
+    check_english_notifications(codex)
     shot("1-idle")
     tap("访问权限：只读")
     tap("完全访问 · 免审批")
@@ -500,6 +700,7 @@ def run(codex, grok, claude, link):
     tap("访问权限：完全访问")
     tap("默认审批")
     check("Claude 可恢复默认审批", claude.take(E.CONFIGURE).get("access") == "default")
+    check_english_screens(codex)
 
 
 def main():
@@ -515,6 +716,9 @@ def main():
     ADB.extend([str(Path(sdk) / "platform-tools/adb") if sdk else "adb", "-s", args.emulator])
     if shell("getprop ro.kernel.qemu").strip() != "1":
         parser.error("设备不是 Android 模拟器")
+    system = shell("getprop persist.sys.locale").strip() or shell("getprop ro.product.locale").strip()
+    if not system.startswith("en"):
+        parser.error("模拟器的系统语言须为英文")
     SHOTS = args.screenshots
     if SHOTS:
         SHOTS.mkdir(parents=True, exist_ok=True)
@@ -548,6 +752,13 @@ def main():
         with patch.dict(os.environ, {"PATH": d}):
             web = W.WebSurface(path, host="127.0.0.1", port=0, access_token=W.TOKEN,
                                launch_projects=[f"demo={d}"])
+        admit = web._admit
+
+        def recorded(request):
+            ASKED.append((request.path, request.headers.get("Accept-Language")))
+            return admit(request)
+
+        web._admit = recorded
         web.start()
         try:
             forwarded = False
@@ -560,14 +771,17 @@ def main():
             shell("settings put secure show_ime_with_hard_keyboard 0")
             shell("am start -W -n io.deskhelm.android/.MainActivity")
             time.sleep(2)
-            if shown("知道了"):
-                tap("知道了")
+            if shown("Got it"):
+                tap("Got it")
                 time.sleep(0.5)
-            tap("使用连接链接")
+            shot("en-sign-in")
+            tap("Use a connection link")
             time.sleep(0.5)
             tap(next(n for n in nodes() if n["class"].endswith("EditText")))
             shell(f"input text 'http://127.0.0.1:{web.port}/?token={W.TOKEN}'")
-            tap(find("连接", last=True))
+            tap(find("Connect", last=True))
+            find("Prompt", timeout=20)
+            check_languages(codex)
             run(codex, grok, claude, links[0])
             tap("新建会话")
             tap("demo")

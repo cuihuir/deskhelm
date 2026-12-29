@@ -2325,8 +2325,7 @@ public final class MainActivity extends Activity {
     }
 
     private AlertDialog.Builder dialog() {
-        return new AlertDialog.Builder(this, ui.dark
-                ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert);
+        return new AlertDialog.Builder(this, ui.dark ? R.style.DeskHelmDialogDark : R.style.DeskHelmDialog);
     }
 
     private OperatorClient.Host activeProfile() {

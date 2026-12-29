@@ -20,25 +20,25 @@ terminal.
 ## Automatic updates
 
 If your app predates 0.8.0, install the latest public APK manually once.
-From 0.8.0, **设置 → 关于 DeskHelm → 自动更新** is on by default. The app
+From 0.8.0, **Settings → About DeskHelm → Automatic updates** is on by default. The app
 checks the public GitHub latest release at startup when due and schedules a
-network job every 12 hours. Android can delay background jobs. Use **检查更新**
-to open **应用更新** immediately. It shows the check, downloaded size and
-percentage, then APK verification. **收起** hides the dialog without stopping
-the download. **查看进度** reopens the same task without starting another one.
+network job every 12 hours. Android can delay background jobs. Use **Check for updates**
+to open **App update** immediately. It shows the check, downloaded size and
+percentage, then APK verification. **Hide** hides the dialog without stopping
+the download. **View progress** reopens the same task without starting another one.
 The updater does not use the workstation or its credentials.
 
 From 0.9.2, manual checks show a short list of changes from the verified APK
-before installation. Choose **立即安装** to open the system installer or **稍后** to defer.
-A deferred or rejected installation keeps **安装更新** available while the
+before installation. Choose **Install now** to open the system installer or **Later** to defer.
+A deferred or rejected installation keeps **Install update** available while the
 verified download is cached in this process. Retrying rechecks the digest.
 Manual installs request user confirmation; automatic checks still allow
 unattended installation when Android permits it.
-When Android needs permission, the same list appears above **去授权**.
+When Android needs permission, the same list appears above **Allow**.
 Automatic updates still install without an extra confirmation where allowed.
 On the first launch after an upgrade, the app shows changes you have not
 already reviewed. The current list remains available offline in
-**设置 → 关于 DeskHelm → 本次更新**. When upgrading from 0.9.1 or earlier,
+**Settings → About DeskHelm → What’s new**. When upgrading from 0.9.1 or earlier,
 the first list appears after installation.
 
 If prompted, allow DeskHelm to install apps from this source, then return.
@@ -69,6 +69,12 @@ On Windows invoke `android\gradlew.bat` for the Gradle command.
 Run `sh android/tests/check-pairing.sh` with the JDK and Android SDK to check
 invitation parsing, saved pairing modes, and the relay TLS socket policy.
 
+User-visible text lives in `res/values` (English) and `res/values-zh` (Chinese),
+never in the Java sources. The same script fails when a text or placeholder is
+missing in one language or a Chinese literal remains. Each version updates both
+`update-notes.txt` (Chinese) and `update-notes.en.txt`, with the same number of
+lines. An English line has at most 100 characters.
+
 ## Pair over Wi-Fi
 
 1. Connect the phone and computer to the same reachable LAN. On the computer
@@ -79,11 +85,11 @@ invitation parsing, saved pairing modes, and the relay TLS socket policy.
    DeskHelm cannot select a LAN address, pass
    `--host <computer-LAN-IPv4>`. The default TCP port is 8767. The phone
    must be able to reach it through your local network and firewall.
-3. In the Android app, tap **扫描配对二维码**, allow camera access and scan the
+3. In the Android app, tap **Scan pairing QR code**, allow camera access and scan the
    terminal. The QR grants operator access to the selected Bridge for the
    device that redeems it first. Press Enter in the terminal to replace an
    expired code. For manual entry, enter `4` in the pairing terminal and
-   use **粘贴配对码** in the app.
+   use **Paste pairing code** in the app.
 4. Keep the agent running. Use `0` to hide the connection menu and
    `deskhelm` to reopen it. Paired phones can reconnect at the same
    address and port. Enter `5` on the QR screen to see devices. Choose the device by number
@@ -101,8 +107,8 @@ deskhelm link --relay PUBLIC_IPV4 --port ROUTE_PORT --ssh-port SSH_PORT \
   --identity PRIVATE_KEY_FILE --known-hosts TRUSTED_KNOWN_HOSTS_FILE
 ```
 
-Scan the QR with **扫描配对二维码**, or paste the full invitation with
-**粘贴配对码**. The phone reaches a dedicated public IPv4 address and port
+Scan the QR with **Scan pairing QR code**, or paste the full invitation with
+**Paste pairing code**. The phone reaches a dedicated public IPv4 address and port
 and authenticates the Linux host's certificate before exchanging the code.
 The relay forwards encrypted traffic to the host. The saved pairing can
 reconnect while the host's pairing listener and relay route are up.
@@ -111,12 +117,12 @@ reconnect while the host's pairing listener and relay route are up.
 
 After synchronization, the app opens a conversation or shows an empty state.
 On a Linux host with native discovery running (`deskhelm`), the drawer
-groups ordinary terminal sessions under **仅发现**. Expand the group
+groups ordinary terminal sessions under **Discovered only**. Expand the group
 to see which sessions are online. Their messages and controls are unavailable.
 Tap a row for the startup order without switching conversations or losing a draft.
 Run `deskhelm` first, then start Codex or Claude Code in a terminal with shell
-integration. To continue a verified Claude conversation, expand **如何继续原对话？**
-and tap **复制命令**. Copy it while the row is visible, exit Claude,
+integration. To continue a verified Claude conversation, expand **How do I continue this conversation?**
+and tap **Copy command**. Copy it while the row is visible, exit Claude,
 then run the command in the same project on the workstation. The new
 interactive row continues that Claude conversation.
 [Claude Code handoff](../docs/guide.md#continue-a-claude-code-session)
@@ -132,44 +138,48 @@ outside it, or press Android Back to close it. Scrollable code blocks,
 editing gestures, and Android's edge Back gesture keep their own touch areas.
 
 Scroll up in a conversation to read earlier replies without following new
-messages. Tap the floating down arrow (**回到最新消息**) above the composer
+messages. Tap the floating down arrow (**Back to the latest message**) above the composer
 to jump to the latest reply and resume following. It hides near the bottom.
 
-In **需要处理**, each question shows its first title and the number of
-questions if grouped. Tap **待回答** to jump to the corresponding form.
-**请在电脑终端回答** means the phone cannot submit that request. For Codex,
+In **Needs you**, each question shows its first title and the number of
+questions if grouped. Tap **Answer needed** to jump to the corresponding form.
+**Answer in the computer’s terminal** means the phone cannot submit that request. For Codex,
 use the form to associate an answer with its question. A regular chat
 message does not identify which pending question to close.
 
 If you handled a non-blocking question elsewhere, tap **×** beside it in
-**需要处理** or on its question card. Android and Web keep the question
-marked **已手动处理**. This clears the shared reminder without sending a
+**Needs you** or on its question card. Android and Web keep the question
+marked as handled. This clears the shared reminder without sending a
 reply. Blocking questions and approvals have no such button.
 
-When Claude Code calls `AskUserQuestion`, answer each item in **Agent 在提问**.
-Questions marked **可多选** start with no options checked. Select one or
-more options, add a written answer under **其他回答** if needed and tap
-**提交回答**. Answering in the Claude terminal also closes the form.
+When Claude Code calls `AskUserQuestion`, answer each item in **The agent has a question**.
+Questions marked **(choose any)** start with no options checked. Select one or
+more options, add a written answer under **Other answer** if needed and tap
+**Submit answer**. Answering in the Claude terminal also closes the form.
 
 Settings, the computer picker and New slide in from the right. Drag the
 page to the right to reveal the screen you came from. Release after a short
 drag to stay on the page. The toolbar arrow and Android Back also return one
 level. Back from pairing another computer takes you to the computer picker.
 
-Settings has two sections. **外观** offers **跟随系统** (the default), **亮色**
-and **暗色** for this app. The choice persists on the device across restarts.
-**关于 DeskHelm** shows the installed version. Completed agent replies support headings, emphasis, code,
+In Settings, **Appearance** offers **Follow system** (the default), **Light**
+and **Dark** for this app. **Language** offers **Follow system** (the default),
+**简体中文** and **English**. A Chinese system shows Chinese and any other system
+English. Both choices persist on the device across restarts and keep the selected
+session and drafts. The app asks the computer for the same language, so its
+messages match. ([ADR 0082](../docs/decisions/0082-interface-languages.md))
+**About DeskHelm** shows the installed version. Completed agent replies support headings, emphasis, code,
 lists, quotes, links and compact tables. A Markdown image displays its
-description and host. Tap **查看图片** to load a PNG, JPEG or WebP directly
-over HTTPS. Tap **收起图片** to release the preview. Image downloads are
+description and host. Tap **View image** to load a PNG, JPEG or WebP directly
+over HTTPS. Tap **Hide image** to release the preview. Image downloads are
 limited to 4 MiB, 8192 pixels per side and 16,777,216 source pixels.
 
 Session images are separate from external links. The app requests thumbnails
 only when the image is visible, using the selected computer's authenticated
-connection. Tap a thumbnail or **查看原图** for a full-screen view. Tap once
+connection. Tap a thumbnail or **View original** for a full-screen view. Tap once
 anywhere on the image to return to the conversation. Pinch or double-tap to
 zoom; double-tap again to fit. Dragging pans a zoomed image or closes a fitted
-image on release. Back and **关闭** also close the viewer. Originals are
+image on release. Back and **Close** also close the viewer. Originals are
 limited to 8 MiB and decoded at screen scale; GIF previews are still images.
 A thumbnail can expire when the conversation window or image store rolls
 over. Switching computers or leaving the app clears the preview. An external
@@ -179,7 +189,7 @@ In portrait the draft spans the composer, with model and send controls in a
 row underneath. In landscape the editor fits on one line. When a docked
 keyboard leaves very little height on a wide screen, the transcript and
 editor sit side by side. Long code
-opens from an eight-line preview. **收起代码** stays within reach at the lower
+opens from an eight-line preview. **Collapse code** stays within reach at the lower
 edge of the visible block. The session state sits above the composer, with
 three moving dots during a working turn.
 
@@ -189,8 +199,8 @@ same control to the send arrow. Tap the model name at the left of the composer
 to open the current catalog. Choose a model, tap or drag across its supported
 effort levels and apply. The setting affects subsequent DeskHelm turns.
 
-Tap the computer name at the bottom of the drawer to open **已配对电脑**.
-Select **配对另一台电脑** to add a host, or tap **切换到这台电脑** on a
+Tap the computer name at the bottom of the drawer to open **Paired computers**.
+Select **Pair another computer** to add a host, or tap **Switch to this computer** on a
 saved host to synchronize its sessions. The app keeps only the selected host connected.
 Recent selections and drafts are held in memory by host and session, so
 switching back restores them while the app process is alive. Sending and
@@ -202,13 +212,13 @@ storage backed by Android Keystore. An upgrade migrates an existing single
 pairing as the first and current profile, then removes the old record after
 the new record can be read. Pairing again replaces a profile's credential
 when its HTTPS origin and certificate fingerprint both match. A fresh QR
-for a different fingerprint creates a separate profile. **忘记这台电脑**
+for a different fingerprint creates a separate profile. **Forget this computer**
 removes that profile and its local state. Use the device management menu in the pairing
 terminal to invalidate the device credential on the host.
 
 ## Session notifications
 
-Turn on **设置 → 通知 → 会话通知** and allow notifications. The app then keeps its
+Turn on **Settings → Notifications → Session notifications** and allow notifications. The app then keeps its
 connection in the background, with one ongoing notification, and tells you when a session
 of the connected computer waits for approval, asks a question or ends a turn. Approve once or
 reject on the notification. A question opens its session. The lock screen shows the state and
@@ -234,15 +244,15 @@ deskhelm --launch-root work=/home/alex/projects --launch-root labs=/home/alex/la
 
 This opt-in lets paired devices start an available Codex, Claude Code, or
 Grok session in an approved project. Keep the selected Bridge running.
-In the app, tap **新建会话**, choose a root and enter a folder. Use **上一级**
-to go back. Tap **使用当前目录**, choose an Agent, then tap
-**创建会话**. The host opens the session in Kitty and the app waits until
+In the app, tap **New session**, choose a root and enter a folder. Use **Up**
+to go back. Tap **Use this directory**, choose an Agent, then tap
+**Create session**. The host opens the session in Kitty and the app waits until
 that session appears in the synced list. Send the first prompt when ready.
 
 Managed Claude sessions default to native approvals, not read-only access. Authenticated operators can confirm full access at launch or switch an idle, supported stream-json session between default and full access. Full access extends beyond the selected directory and survives disconnects. Foreground terminals do not offer switching. [ADR 0071](../docs/decisions/0071-claude-thread-access.md)
 
 Codex starts in a read-only sandbox by default. In an authorized directory,
-**访问权限 → 完全访问** starts a new
+**Access → Full access** starts a new
 Codex with `--yolo` after confirmation. Every authenticated operator on those
 listeners can launch without sandbox or approvals, even outside the chosen
 directory. This does not affect existing sessions. [ADR 0069](../docs/decisions/0069-codex-launch-access.md)

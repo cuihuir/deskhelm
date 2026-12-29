@@ -4,4 +4,16 @@
         <item name="android:colorAccent">#2352CE</item>
     </style>
     <style name="DeskHelmTheme" parent="DeskHelmBase" />
+    <!-- Dialog buttons keep the case their text is written in. -->
+    <style name="DeskHelmDialogButton" parent="android:style/Widget.Material.Button.Borderless.Colored">
+        <item name="android:minWidth">64dp</item>
+        <item name="android:maxLines">2</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+    <style name="DeskHelmDialog" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:buttonBarButtonStyle">@style/DeskHelmDialogButton</item>
+    </style>
+    <style name="DeskHelmDialogDark" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:buttonBarButtonStyle">@style/DeskHelmDialogButton</item>
+    </style>
 </resources>

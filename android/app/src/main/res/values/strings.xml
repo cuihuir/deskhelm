@@ -311,7 +311,7 @@
     <string name="effort_max">Max</string>
     <string name="access_title">Access</string>
     <string name="access_value">Access: %1$s</string>
-    <string name="access_current">Access · Now: %1$s</string>
+    <string name="access_current">Current access: %1$s</string>
     <string name="access_default">Default approvals</string>
     <string name="access_read_only">Read-only</string>
     <string name="access_workspace">Workspace</string>
