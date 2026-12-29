@@ -75,7 +75,7 @@ class InviteTests(unittest.TestCase):
         self.tool("print('host_key', flush=True); sys.exit(1)")
         tunnel = NativeTunnel(INVITATION, 5000)
         self.assertFalse(tunnel.connect())
-        self.assertIn("身份不匹配", tunnel.reason)
+        self.assertIn("身份不匹配", str(tunnel.reason))
         self.tool("sys.stdin.read()")
         stop, began = Event(), time.monotonic()
         with patch.object(relay_invite, "_OPEN_SECONDS", 0.3):

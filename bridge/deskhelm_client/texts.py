@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from deskhelm_protocol.language import tr
+
 RESULT_TEXT = {
     "focused": "已聚焦这个会话",
     "dispatched": "已交给 Agent",
@@ -106,16 +108,16 @@ TOOL_STATUS_TEXT = {
 _AGENT_LABELS = {"codex": "Codex", "claude": "Claude", "grok": "Grok"}
 
 
-def result_text(code: str) -> str:
-    return RESULT_TEXT.get(code, code)
+def result_text(code: str, lang: str | None = None) -> str:
+    return tr(RESULT_TEXT.get(code, code), lang)
 
 
-def activity_text(view: dict[str, Any]) -> str:
+def activity_text(view: dict[str, Any], lang: str | None = None) -> str:
     if presence_only(view):
-        return ACTIVITY_TEXT["observed"]
+        return tr(ACTIVITY_TEXT["observed"], lang)
     if view.get("lifecycle") == "disconnected":
-        return "正在重连"
-    return ACTIVITY_TEXT.get(str(view.get("activity")), str(view.get("activity") or ""))
+        return tr("正在重连", lang)
+    return tr(ACTIVITY_TEXT.get(str(view.get("activity")), str(view.get("activity") or "")), lang)
 
 
 def presence_only(view: dict[str, Any]) -> bool:
@@ -125,22 +127,22 @@ def presence_only(view: dict[str, Any]) -> bool:
 def outcome_text(outcome: dict[str, Any] | None) -> str:
     if not outcome:
         return ""
-    text = OUTCOME_TEXT.get(str(outcome.get("status")), "")
-    failure = FAILURE_TEXT.get(str(outcome.get("failure") or ""))
-    return f"{text}：{failure}" if text and failure else text
+    text = tr(OUTCOME_TEXT.get(str(outcome.get("status")), ""))
+    failure = tr(FAILURE_TEXT.get(str(outcome.get("failure") or ""), ""))
+    return tr("{text}：{reason}", text=text, reason=failure) if text and failure else text
 
 
 def tool_text(kind: str) -> str:
     """A tool's fixed kind in words; a vendor's bare tool name stays as it is."""
-    return TOOL_TEXT.get(kind, kind or TOOL_TEXT["tool"])
+    return tr(TOOL_TEXT[kind or "tool"]) if (kind or "tool") in TOOL_TEXT else kind
 
 
 def tool_status_text(item: dict[str, Any]) -> str:
     """How a transcript tool item stands, with its exit code when it failed with one."""
     status = str(item.get("status") or "")
     if status == "failed" and isinstance(item.get("exit_code"), int):
-        return TOOL_STATUS_TEXT["exit"].format(code=item["exit_code"])
-    return TOOL_STATUS_TEXT.get(status, status)
+        return tr(TOOL_STATUS_TEXT["exit"], code=item["exit_code"])
+    return tr(TOOL_STATUS_TEXT.get(status, status))
 
 
 def resolution_text(item: dict[str, Any]) -> str:
@@ -148,11 +150,11 @@ def resolution_text(item: dict[str, Any]) -> str:
     resolution = str(item.get("resolution") or "")
     question = item.get("type") == "input"
     if resolution == "deskhelm":
-        text = RESOLUTION_TEXT["answered" if question else "reject" if item.get("decision") == "reject" else "approve"]
-        return f"{text}，{RESOLUTION_TEXT['uncertain']}" if item.get("uncertain") else text
+        text = tr(RESOLUTION_TEXT["answered" if question else "reject" if item.get("decision") == "reject" else "approve"])
+        return tr("{text}，{reason}", text=text, reason=tr(RESOLUTION_TEXT["uncertain"])) if item.get("uncertain") else text
     if question and resolution == "native":
-        return RESOLUTION_TEXT["answered_native"]
-    return RESOLUTION_TEXT.get(resolution, "")
+        return tr(RESOLUTION_TEXT["answered_native"])
+    return tr(RESOLUTION_TEXT.get(resolution, ""))
 
 
 def agent_label(agent_id: str, runtime_name: str = "") -> str:

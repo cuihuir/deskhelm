@@ -15,6 +15,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from deskhelm_client.texts import activity_text, presence_only
+from deskhelm_protocol.language import speaking, tr
 from deskhelm_web.lan import LanSurface, PAIR_CODE_LIFETIME_SECONDS
 
 from . import discovery
@@ -32,7 +33,8 @@ _FEATURES = {"relay_add": "invites", "relay_remove": "invites", "root_add": "roo
 
 
 class ManageError(Exception):
-    def __init__(self, code: str, message: str, **details: Any) -> None:
+    def __init__(self, code: str, message: object, **details: Any) -> None:
+        message = str(message)
         super().__init__(message)
         self.body = {"code": code, "message": message, **details}
 
@@ -41,7 +43,7 @@ def reply(request: dict, result: object = None, error: ManageError | None = None
     body = {"id": request.get("id"), **({"result": result} if error is None else {"error": error.body})}
     data = json.dumps(body).encode()
     if len(data) > REPLY_LIMIT:
-        return reply(request, error=ManageError("too_large", "返回内容过长。"))
+        return reply(request, error=ManageError("too_large", tr("返回内容过长。")))
     return data
 
 
@@ -55,7 +57,7 @@ def product_version() -> str:
 def _text(params: dict, name: str) -> str:
     value = params.get(name)
     if not isinstance(value, str):
-        raise ManageError("invalid_request", "请求无效。")
+        raise ManageError("invalid_request", tr("请求无效。"))
     return value
 
 
@@ -113,8 +115,12 @@ class Management:
         if request is None:
             self._drop(client)
             return
+        with speaking(request.get("language")):
+            self._answer(client, request)
+
+    def _answer(self, client: socket.socket, request: dict) -> None:
         if client not in self.clients and len(self.clients) >= MAX_CLIENTS:
-            answer = reply(request, error=ManageError("busy", "已打开过多管理窗口，请先关闭一个。"))
+            answer = reply(request, error=ManageError("busy", tr("已打开过多管理窗口，请先关闭一个。")))
             with client:
                 try:
                     client.send(answer)
@@ -153,11 +159,11 @@ class Management:
         params = request.get("params", {})
         method = self._methods.get(str(request.get("method")))
         if method is None:
-            raise ManageError("unknown_method", "连接服务不支持这个操作，请重新启动连接服务。")
+            raise ManageError("unknown_method", tr("连接服务不支持这个操作，请重新启动连接服务。"))
         if not isinstance(params, dict):
-            raise ManageError("invalid_request", "请求无效。")
+            raise ManageError("invalid_request", tr("请求无效。"))
         if _FEATURES.get(request["method"]) in missing():
-            raise ManageError("unsupported", "这个系统上的 DeskHelm 暂不支持这个操作。")
+            raise ManageError("unsupported", tr("这个系统上的 DeskHelm 暂不支持这个操作。"))
         return method(client, params)
 
     # State -------------------------------------------------------------
@@ -180,11 +186,11 @@ class Management:
             "lan": self._listener_view(console.lan, console.status["lan"]),
             "paused": console.paused,
             "relays": [self._relay_view(name) for name in relays.launchers],
-            "relays_notice": relays.notice,
+            "relays_notice": str(relays.notice),
             "roots": [{"name": name, "path": str(root.path) if str(root.path).isprintable() else repr(str(root.path)),
                        "key": f"{root.device}:{root.inode}"} for name, root in directories.roots.items()],
             "roots_locked": directories.explicit,
-            "roots_notice": directories.notice,
+            "roots_notice": str(directories.notice),
             "sessions": {"controllable": len(sessions) - observed, "observed": observed},
             "unsupported": list(missing()),
         }
@@ -192,7 +198,7 @@ class Management:
     @staticmethod
     def _listener_view(surface: Any, message: str) -> dict[str, Any]:
         if surface is None or not surface.serving:
-            return {"running": False, "address": "", "message": message if surface is None else "监听已停止",
+            return {"running": False, "address": "", "message": str(message) if surface is None else tr("监听已停止"),
                     "devices": []}
         view = {"running": True, "address": f"{surface.host}:{surface.port}", "message": "", "devices": []}
         if isinstance(surface, LanSurface):
@@ -222,7 +228,7 @@ class Management:
     def _sessions(self) -> dict[str, Any]:
         surfaces = self._surfaces()
         if not surfaces:
-            raise ManageError("unavailable", "没有可用的入口，无法读取会话。")
+            raise ManageError("unavailable", tr("没有可用的入口，无法读取会话。"))
         payload = surfaces[0].sessions_payload()
         items = sorted(payload["sessions"], key=lambda view: (presence_only(view), -view["opened_at"]))
         return {
@@ -239,7 +245,7 @@ class Management:
 
     def _web_sign_in(self) -> dict[str, str]:
         if self.console.web is None or not self.console.web.serving:
-            raise ManageError("unavailable", "本机 Web 未运行。")
+            raise ManageError("unavailable", tr("本机 Web 未运行。"))
         return {"url": self.console.web.issue_sign_in()}
 
     # Gateways and devices ----------------------------------------------
@@ -275,12 +281,12 @@ class Management:
         if _text(params, "target") == "lan":
             if self.console.lan is not None:
                 return self.console.lan
-            raise ManageError("unavailable", "局域网入口未运行。")
+            raise ManageError("unavailable", tr("局域网入口未运行。"))
         if params["target"] != "relay":
-            raise ManageError("invalid_request", "请求无效。")
+            raise ManageError("invalid_request", tr("请求无效。"))
         forward = self.console.relays.forwards.get(_text(params, "name"))
         if forward is None or reachable and not forward.ready.is_set():
-            raise ManageError("unavailable", "网关未连接，连接后可配对。")
+            raise ManageError("unavailable", tr("网关未连接，连接后可配对。"))
         return forward.web
 
     def _pair_issue(self, client: socket.socket, params: dict) -> dict[str, Any]:
@@ -314,7 +320,7 @@ class Management:
         root = self.console.directories.roots.get(name)
         # The key ties the removal to the directory the user saw.
         if root is None or f"{root.device}:{root.inode}" != _text(params, "key"):
-            raise ManageError("stale", "目录列表已变更，请重新选择。")
+            raise ManageError("stale", tr("目录列表已变更，请重新选择。"))
         self.console.directories.remove(name, root)
         self.roots_changed = True
         return {}

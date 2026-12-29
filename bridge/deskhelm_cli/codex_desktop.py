@@ -9,6 +9,7 @@ import sys
 import time
 
 from deskhelm_protocol import local
+from deskhelm_protocol.language import tr
 from deskhelm_protocol.local import lock_file
 from deskhelm_protocol.paths import runtime_directory
 
@@ -47,5 +48,5 @@ def ensure(bridge: Path) -> None:
     deadline = time.monotonic() + _START_SECONDS
     while not running():
         if process.poll() is not None or time.monotonic() >= deadline:
-            raise RuntimeError("Codex 接入服务未能启动。")
+            raise RuntimeError(tr("Codex 接入服务未能启动。"))
         time.sleep(0.1)

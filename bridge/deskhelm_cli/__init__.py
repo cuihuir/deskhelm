@@ -37,7 +37,7 @@ commands:
   agent       run the Claude TUI or a Grok host, or hand off a Claude session by UUID
   web         serve the Bridge's web page (default http://127.0.0.1:8766)
   pair        pair an Android phone over local Wi-Fi using a terminal QR code
-  relay setup USER@IP  部署并检查自建网关
+  relay setup USER@IP  deploy and check your own gateway
   relay       show the public pairing QR using this workstation's saved launcher
   link        pair an Android phone through a public SSH relay using a terminal QR code
   dashboard   watch and steer the sessions in this terminal
@@ -153,7 +153,7 @@ def _relay(rest: list[str]) -> int:
 
     parser = argparse.ArgumentParser(prog="deskhelm relay",
                                      description="Start the configured public link and display its pairing QR.")
-    parser.add_argument("--name", help="独立网关名称；部署请用 deskhelm relay setup --help")
+    parser.add_argument("--name", help="name of a separate gateway; to deploy one see deskhelm relay setup --help")
     args = parser.parse_args(rest)
     launcher = relay_launcher()
     if args.name is not None:

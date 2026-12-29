@@ -25,6 +25,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
+from deskhelm_protocol.language import LANGUAGES, accepted
 from deskhelm_protocol.paths import runtime_directory
 
 MAX_CONTROL_BODY_BYTES = 256 * 1024
@@ -138,7 +139,7 @@ def _same_origin(origin: str, host: str | None) -> bool:
     return parts.scheme == "http" and bool(host) and parts.netloc == host
 
 
-def _end_stream(subscriber: queue.Queue[tuple[str, str] | None]) -> None:
+def _end_stream(subscriber: queue.Queue[tuple[str, str | dict[str, str]] | None]) -> None:
     """Drop what a cut-off browser still has queued and tell its stream to end."""
     while True:
         try:
@@ -174,8 +175,8 @@ class WebHttp:
         self._large_posts = threading.BoundedSemaphore(2)
         self._assets = self._browser_assets(access_token)
         self._clients_lock = Lock()
-        self._clients: list[queue.Queue[tuple[str, str] | None]] = []
-        self._topics: dict[object, list[queue.Queue[tuple[str, str] | None]]] = {}
+        self._clients: list[queue.Queue[tuple[str, str | dict[str, str]] | None]] = []
+        self._topics: dict[object, list[queue.Queue[tuple[str, str | dict[str, str]] | None]]] = {}
         self._serving = Event()
         self._sign_in: tuple[str, float] | None = None
         self._httpd: ThreadingHTTPServer | None = None
@@ -193,8 +194,18 @@ class WebHttp:
     def _make_httpd(self) -> ThreadingHTTPServer:
         return ExclusiveServer((self.host, self.port), self._handler_class())
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, lang: str | None = None) -> dict[str, Any]:
         raise NotImplementedError
+
+    def worded(self, payload: dict[str, Any], lang: str | None) -> dict[str, Any]:
+        """The payload with its interface words in one language."""
+        return payload
+
+    @staticmethod
+    def language(request: BaseHTTPRequestHandler) -> str:
+        """What the client reads: ``lang`` in the query, else its Accept-Language (ADR 0082)."""
+        asked = parse_qs(urlsplit(request.path).query).get("lang", [""])[0]
+        return asked if asked in LANGUAGES else accepted(request.headers.get("Accept-Language"))
 
     def api_get(self, request: BaseHTTPRequestHandler, path: str) -> tuple[int, dict[str, Any]] | None:
         return None
@@ -256,7 +267,9 @@ class WebHttp:
             clients = list(self._clients if topic is None else self._topics.get(topic, ()))
         if not clients:
             return
-        data = sse_json(payload)
+        # A listener picks its own language where the payload has words of ours.
+        data = ({lang: sse_json(self.worded(payload, lang)) for lang in LANGUAGES}
+                if "sessions" in payload else sse_json(payload))
         for subscriber in clients:
             try:
                 subscriber.put_nowait((name, data))
@@ -299,7 +312,7 @@ class WebHttp:
             self._stream_events(request, cancelled)
             return
         if path == "/api/snapshot":
-            self.send_json(request, 200, self.snapshot())
+            self.send_json(request, 200, self.snapshot(self.language(request)))
             return
         answered = self.api_get(request, path) if path.startswith("/api/") else None
         if answered is not None:
@@ -499,7 +512,7 @@ class WebHttp:
         *, topic: object = None, snapshot: Callable[[], dict[str, Any] | None] | None = None,
     ) -> None:
         """Send a snapshot, then the events that follow it, of the page or of one topic."""
-        subscriber: queue.Queue[tuple[str, str] | None] = queue.Queue(maxsize=MAX_SSE_QUEUE_EVENTS)
+        subscriber: queue.Queue[tuple[str, str | dict[str, str]] | None] = queue.Queue(maxsize=MAX_SSE_QUEUE_EVENTS)
         with self._clients_lock:
             if topic is None:
                 admitted = len(self._clients) < MAX_SSE_CLIENTS
@@ -512,7 +525,8 @@ class WebHttp:
             return
         try:
             # Subscribed first, so nothing falls between the snapshot and the events.
-            first = (snapshot or self.snapshot)()
+            lang = self.language(request)
+            first = snapshot() if snapshot else self.snapshot(lang)
             if first is None:
                 self.send_json(request, 404, {"error": "not_found"})
                 return
@@ -536,7 +550,8 @@ class WebHttp:
                     continue
                 if item is None:
                     break
-                self._write_sse(request, *item)
+                name, data = item
+                self._write_sse(request, name, data if isinstance(data, str) else data[lang])
                 idle = 0
         except (BrokenPipeError, ConnectionError, TimeoutError, OSError):
             return
@@ -552,7 +567,7 @@ class WebHttp:
             request.wfile.write(frame[start:start + SSE_WRITE_BYTES])
         request.wfile.flush()
 
-    def _unsubscribe(self, subscriber: queue.Queue[tuple[str, str] | None]) -> None:
+    def _unsubscribe(self, subscriber: queue.Queue[tuple[str, str | dict[str, str]] | None]) -> None:
         with self._clients_lock:
             if subscriber in self._clients:
                 self._clients.remove(subscriber)

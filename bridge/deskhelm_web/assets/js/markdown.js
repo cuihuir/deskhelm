@@ -7,6 +7,7 @@
 
 import { copyText, h, icon } from "./dom.js";
 import { imagePreview } from "./image.js";
+import { t } from "./i18n.js";
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
@@ -151,7 +152,7 @@ function fence(lines, index, open, parent) {
 }
 
 export function codeBlock(code, lang) {
-  const copy = h("button", { class: "code-copy", type: "button", title: "复制", "aria-label": "复制代码" }, icon("copy"));
+  const copy = h("button", { class: "code-copy", type: "button", title: t("复制"), "aria-label": t("复制代码") }, icon("copy"));
   copy.hidden = !navigator.clipboard;
   copy.addEventListener("click", async () => {
     if (await copyText(code)) {

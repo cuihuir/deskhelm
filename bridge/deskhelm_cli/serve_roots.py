@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from deskhelm_protocol.language import Later, tr
 import json
 import os
 from pathlib import Path
@@ -21,10 +22,10 @@ _NAMES = ["work", *(f"work{i}" for i in range(2, 33))]
 
 def _directory(path: Path) -> Directory:
     if not str(path).isprintable() or not path.is_absolute() or path.resolve(strict=True) != path:
-        raise ValueError("请选择真实目录，不能使用符号链接。")
+        raise ValueError(tr("请选择真实目录，不能使用符号链接。"))
     info = path.stat()
     if not stat.S_ISDIR(info.st_mode):
-        raise ValueError("目录已变更，请重新选择。")
+        raise ValueError(tr("目录已变更，请重新选择。"))
     return Directory(path, info.st_dev, info.st_ino, True)
 
 
@@ -49,11 +50,11 @@ def _load(path: Path) -> tuple[dict[str, Directory], str]:
                 continue
             if (root.device, root.inode) == (device, inode):
                 roots[name] = root
-        return roots, "" if len(roots) == len(saved) else "已跳过变更或失效的工作目录，请重新授权。"
+        return roots, "" if len(roots) == len(saved) else Later("已跳过变更或失效的工作目录，请重新授权。")
     except FileNotFoundError:
         return {}, ""
     except (OSError, ValueError, TypeError, RecursionError):
-        return {}, "无法安全读取已保存的工作目录，未开放目录。"
+        return {}, Later("无法安全读取已保存的工作目录，未开放目录。")
 
 
 class RootMenu:
@@ -86,7 +87,7 @@ class RootMenu:
         with os.scandir(folder) as listing:
             for index, item in enumerate(listing):
                 if index >= 16384:
-                    raise ValueError("目录条目过多，请使用 --launch-root 指定目录。")
+                    raise ValueError(tr("目录条目过多，请使用 --launch-root 指定目录。"))
                 if item.name.isprintable() and item.is_dir(follow_symlinks=False):
                     entries.append(Path(item.path))
         self.folder = folder
@@ -94,47 +95,47 @@ class RootMenu:
         self.page = min(max(0, page), max(0, len(entries) - 1) // _PAGE)
 
     def show(self) -> None:
-        print("\033[2J\033[HDeskHelm  ·  新建会话的工作目录\n")
+        print("\033[2J\033[H" + tr("DeskHelm  ·  新建会话的工作目录\n"))
         if self.pending:
             name, root = self.pending
             print(f"{name}  {root.path}\n")
             if name in self.roots:
-                print("  1  确认移除授权，已启动的 Agent 继续运行")
+                print(tr("  1  确认移除授权，已启动的 Agent 继续运行"))
             else:
-                print("保存后，本次及以后启用的 Web、局域网和公网中继的已认证用户")
-                print("都可浏览此目录及其子目录，并在其中启动 Agent。")
-                print("完全访问的 Codex 或受管 Claude 可免审批执行命令、修改目录外的文件。\n")
-                print("  1  确认授权并保存")
+                print(tr("保存后，本次及以后启用的 Web、局域网和公网中继的已认证用户"))
+                print(tr("都可浏览此目录及其子目录，并在其中启动 Agent。"))
+                print(tr("完全访问的 Codex 或受管 Claude 可免审批执行命令、修改目录外的文件。\n"))
+                print(tr("  1  确认授权并保存"))
         elif self.folder is not None:
             print(f"{self.folder}\n")
-            print("  1  选择当前目录及其子目录")
+            print(tr("  1  选择当前目录及其子目录"))
             if self.folder.parent != self.folder:
-                print("  2  上一级")
+                print(tr("  2  上一级"))
             if self.page:
-                print("  3  上一页")
+                print(tr("  3  上一页"))
             start = self.page * _PAGE
             if start + _PAGE < len(self.entries):
-                print("  4  下一页")
+                print(tr("  4  下一页"))
             for number, entry in enumerate(self.entries[start:start + _PAGE], 10):
                 print(f" {number}  {entry.name}")
         else:
             if self.explicit:
-                print("本次由启动参数指定。输入 q 停止后，可用 deskhelm 管理常用目录。")
+                print(tr("本次由启动参数指定。输入 q 停止后，可用 deskhelm 管理常用目录。"))
             else:
                 if self.quick.is_dir() and not self.quick.is_symlink():
-                    print("  1  添加 ~/project")
-                print("  2  浏览电脑，选择其他目录")
-                print("\n已授权，输入编号可移除" if self.roots else "\n尚未授权目录。")
+                    print(tr("  1  添加 ~/project"))
+                print(tr("  2  浏览电脑，选择其他目录"))
+                print(tr("\n已授权，输入编号可移除") if self.roots else tr("\n尚未授权目录。"))
             start = self.saved_page * _PAGE
             if start:
-                print("  3  上一页")
+                print(tr("  3  上一页"))
             if start + _PAGE < len(self.roots):
-                print("  4  下一页")
+                print(tr("  4  下一页"))
             for number, (name, root) in enumerate(list(self.roots.items())[start:start + _PAGE], 10):
                 index = "  " if self.explicit else str(number)
                 path = str(root.path)
                 print(f" {index}  {name}  {path if path.isprintable() else repr(path)}")
-        print("  0  返回\n  q  停止服务")
+        print(tr("  0  返回\n  q  停止服务"))
 
     def add(self, folder: Path) -> None:
         """Grant a directory the user has already confirmed elsewhere."""
@@ -144,19 +145,19 @@ class RootMenu:
     def remove(self, name: str, root: Directory) -> None:
         self._editable()
         if self.roots.get(name) != root:
-            raise ValueError("目录已变更，请重新选择。")
+            raise ValueError(tr("目录已变更，请重新选择。"))
         self._save(name, root)
 
     def _editable(self) -> None:
         if self.explicit:
-            raise ValueError("工作目录由启动参数指定，本次不能修改。")
+            raise ValueError(tr("工作目录由启动参数指定，本次不能修改。"))
 
     def _new(self, folder: Path) -> tuple[str, Directory]:
         root = _directory(folder)
         if root in self.roots.values():
-            raise ValueError("该目录已授权。")
+            raise ValueError(tr("该目录已授权。"))
         if len(self.roots) >= len(_NAMES):
-            raise ValueError("最多保存 32 个工作目录。")
+            raise ValueError(tr("最多保存 32 个工作目录。"))
         return next(name for name in _NAMES if name not in self.roots), root
 
     def _save(self, name: str, root: Directory) -> None:
@@ -165,11 +166,11 @@ class RootMenu:
             del roots[name]
         else:
             if _directory(root.path) != root:
-                raise ValueError("目录已变更，请重新选择。")
+                raise ValueError(tr("目录已变更，请重新选择。"))
             roots[name] = root
         value = json.dumps({key: [str(d.path), d.device, d.inode] for key, d in roots.items()})
         if len(value) >= _MAX_BYTES:
-            raise ValueError("工作目录配置过长。")
+            raise ValueError(tr("工作目录配置过长。"))
         save_preference(self.path, value)
         self.apply(roots)
         self.roots, self.notice = roots, ""

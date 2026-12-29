@@ -5,14 +5,15 @@
 
 import { copyText, h, icon } from "../dom.js";
 import { activityText, activityTone, presenceOnly, relativeTime } from "../text.js";
+import { t } from "../i18n.js";
 
 function discoveredHint(session) {
-  if (session.session_info && session.session_info.mode === "background") return "仅发现后台会话，未接入消息和控制。请在电脑的 Claude Agent View 中继续。";
+  if (session.session_info && session.session_info.mode === "background") return t("仅发现后台会话，未接入消息和控制。请在电脑的 Claude Agent View 中继续。");
   switch (session.agent_id) {
-    case "codex": return "先在电脑上运行 deskhelm，再启动 Codex。";
-    case "claude": return "先在电脑上运行 deskhelm，再启动 Claude。";
-    case "grok": return "在电脑上运行 deskhelm agent grok 启动 Grok。";
-    default: return "请在电脑上通过 DeskHelm 启动 Agent。";
+    case "codex": return t("先在电脑上运行 deskhelm，再启动 Codex。");
+    case "claude": return t("先在电脑上运行 deskhelm，再启动 Claude。");
+    case "grok": return t("在电脑上运行 deskhelm agent grok 启动 Grok。");
+    default: return t("请在电脑上通过 DeskHelm 启动 Agent。");
   }
 }
 
@@ -39,13 +40,13 @@ export function mountSidebar(store, root, actions) {
   const presenceRows = h("div");
   const presenceCount = h("span", { class: "presence-count" });
   const presence = h("details", { class: "presence-section", hidden: true },
-    h("summary", {}, icon("chevron"), "仅发现", presenceCount), presenceRows);
+    h("summary", {}, icon("chevron"), t("仅发现"), presenceCount), presenceRows);
   const hintMessage = h("p");
   const handoffMessage = h("p");
   const hintCommand = h("code");
-  const copyCommand = h("button", { class: "button ghost", type: "button", text: "复制命令" });
+  const copyCommand = h("button", { class: "button ghost", type: "button", text: t("复制命令") });
   const handoff = h("details", { class: "presence-handoff", hidden: true },
-    h("summary", {}, icon("chevron"), "如何继续原对话？"), handoffMessage, hintCommand, copyCommand);
+    h("summary", {}, icon("chevron"), t("如何继续原对话？")), handoffMessage, hintCommand, copyCommand);
   handoff.addEventListener("toggle", () => {
     if (handoff.open) handoff.scrollIntoView({ block: "nearest" });
   });
@@ -62,14 +63,14 @@ export function mountSidebar(store, root, actions) {
   copyCommand.addEventListener("click", async () => {
     const command = hintCommand.textContent;
     if (await copyText(command)) {
-      actions.announce("已复制命令");
+      actions.announce(t("已复制命令"));
     } else if (command === hintCommand.textContent) {
       const selection = window.getSelection();
       const range = document.createRange();
       range.selectNodeContents(hintCommand);
       selection.removeAllRanges();
       selection.addRange(range);
-      actions.announce("已选中命令，可手动复制。");
+      actions.announce(t("已选中命令，可手动复制。"));
     }
   });
   search.addEventListener("input", () => store.setSearch(search.value.trim().toLowerCase()));
@@ -117,8 +118,8 @@ export function mountSidebar(store, root, actions) {
     const row = {
       avatar: h("span", { class: "avatar", "aria-hidden": "true" }),
       name: h("span", { class: "session-name" }),
-      focus: h("span", { class: "focus-mark", title: "语音对这个会话说话" }, icon("mic")),
-      unseen: h("span", { class: "unseen", title: "有新的活动" }),
+      focus: h("span", { class: "focus-mark", title: t("语音对这个会话说话") }, icon("mic")),
+      unseen: h("span", { class: "unseen", title: t("有新的活动") }),
       time: h("span", { class: "session-time" }),
       state: h("span", { class: "state" }),
       preview: h("span", { class: "session-preview" }),
@@ -169,7 +170,7 @@ export function mountSidebar(store, root, actions) {
     row.preview.hidden = !preview;
     row.badge.hidden = !approvals;
     setText(row.badge, String(approvals));
-    row.badge.title = `${approvals} 个待批准`;
+    row.badge.title = t("{n} 个待批准", { n: approvals });
     return row.button;
   }
 
@@ -193,7 +194,7 @@ export function mountSidebar(store, root, actions) {
       if (empty) nodes.push(h("p", { class: "list-empty", text: empty }));
       for (const [project, members] of ordered) {
         nodes.push(h("div", { class: "group" },
-          h("div", { class: project === WAITING ? "group-title tone-warn" : "group-title", text: project === WAITING ? "需要处理" : project }),
+          h("div", { class: project === WAITING ? "group-title tone-warn" : "group-title", text: project === WAITING ? t("需要处理") : project }),
           members.map(fill)));
       }
       container.replaceChildren(...nodes);
@@ -214,13 +215,13 @@ export function mountSidebar(store, root, actions) {
     for (const key of rows.keys()) if (!state.sessions.has(key)) rows.delete(key);
 
     let empty = "";
-    if (!sessions.length) empty = "还没有会话";
-    else if (!managed.length && !observed.length) empty = "没有匹配的会话";
-    else if (!managed.length && !state.search) empty = "还没有可交互的会话";
+    if (!sessions.length) empty = t("还没有会话");
+    else if (!managed.length && !observed.length) empty = t("没有匹配的会话");
+    else if (!managed.length && !state.search) empty = t("还没有可交互的会话");
     renderRows(managedRows, managed, empty);
     renderRows(presenceRows, observed);
     presence.hidden = !observed.length;
-    setText(presenceCount, `（${observed.length}）`);
+    setText(presenceCount, t("（{n}）", { n: observed.length }));
     const observedHint = observed.find((session) => session.key === hintKey);
     if (observedHint) {
       showPresenceHint(observedHint);
@@ -234,11 +235,11 @@ export function mountSidebar(store, root, actions) {
   function renderConnection() {
     const { state } = store;
     let tone = "ok";
-    let text = `已连接 · ${state.sessions.size} 个会话`;
-    if (state.stream === "connecting") [tone, text] = ["busy", "正在连接"];
-    else if (state.stream === "signed_out") [tone, text] = ["danger", "需要重新登录"];
-    else if (state.stream === "lost") [tone, text] = ["danger", "页面已断开，正在重连"];
-    else if (!state.connected) [tone, text] = ["warn", "没有连上 Bridge"];
+    let text = t("已连接 · {n} 个会话", { n: state.sessions.size });
+    if (state.stream === "connecting") [tone, text] = ["busy", t("正在连接")];
+    else if (state.stream === "signed_out") [tone, text] = ["danger", t("需要重新登录")];
+    else if (state.stream === "lost") [tone, text] = ["danger", t("页面已断开，正在重连")];
+    else if (!state.connected) [tone, text] = ["warn", t("没有连上 Bridge")];
     connection.replaceChildren(h("span", { class: `dot tone-${tone}` }), h("span", { text }));
   }
 

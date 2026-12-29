@@ -40,6 +40,7 @@ from deskhelm_protocol import (
     RequestKind,
     RuntimeIdentity,
 )
+from deskhelm_protocol.language import tr
 
 from .command import claude_argv
 from .discovery import WriterConflict
@@ -301,7 +302,7 @@ class ClaudeSession:
         self._access_request = None
         data = response.get("response")
         if response.get("subtype") == "error":
-            self._publish_access("Claude 拒绝了权限变更，请检查电脑端的权限策略。")
+            self._publish_access(tr("Claude 拒绝了权限变更，请检查电脑端的权限策略。"))
         elif (response.get("subtype") == "success" and isinstance(data, dict)
               and data.get("mode") == _ACCESS[pending[1]]):
             self._access = pending[1]
@@ -312,7 +313,7 @@ class ClaudeSession:
     def _access_unknown(self) -> None:
         self._access_request = None
         self._access = "unknown"
-        self._publish_access("未能确认 Claude 权限，已暂停远程发送。请在电脑上检查该会话。")
+        self._publish_access(tr("未能确认 Claude 权限，已暂停远程发送。请在电脑上检查该会话。"))
 
     def _submit(self, command_id: str, text: str, ref: str | None) -> EffectOutcome:
         vendor_text = text
@@ -728,7 +729,7 @@ class ClaudeSession:
         open_request = OpenRequest(
             provider_ref=provider_ref,
             kind=RequestKind.INPUT if asking else RequestKind.APPROVAL,
-            summary="Claude 在提问" if asking else f"请求使用工具 {_label(request.get('tool_name'))}",
+            summary=tr("Claude 在提问") if asking else tr("请求使用工具 {tool_name}", tool_name=_label(request.get('tool_name'))),
             questions=items,
             expires_at=self._clock() + APPROVAL_WINDOW_MS,
             answerable=True,

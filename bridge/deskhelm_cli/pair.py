@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 from deskhelm_protocol import local
+from deskhelm_protocol.language import tr
 from deskhelm_protocol.paths import default_socket_path
 from deskhelm_web.directories import launch_arguments
 from deskhelm_web.lan import LanSurface, PAIR_CODE_LIFETIME_SECONDS, normalize_lan_host
@@ -27,11 +28,11 @@ def menu(*labels: str, first: int = 1, back: str = "") -> str:
     rows = [f" {number:2}  {label}" for number, label in enumerate(labels, first)]
     if back:
         rows.append(f"  0  {back}")
-    rows.append("  q  退出")
+    rows.append(tr("  q  退出"))
     return "\n".join(rows)
 
 
-PAIR_ACTIONS = ("配对链接", "管理设备", "刷新二维码")
+PAIR_ACTIONS = (tr("配对链接"), tr("管理设备"), tr("刷新二维码"))
 PAIR_CONTROLS = menu(*PAIR_ACTIONS)
 
 
@@ -81,11 +82,11 @@ def _choose_host(socket_path: Path) -> tuple[str | None, bool]:
     host, addresses = lan_choice(socket_path)
     if host:
         return host, False
-    print("选择与手机同一网络的地址，成功后会记住选择。")
+    print(tr("选择与手机同一网络的地址，成功后会记住选择。"))
     options = list(addresses)[:99]
-    print(menu(*(f"{address}  {addresses[address]!r}" for address in options), back="跳过"))
+    print(menu(*(f"{address}  {addresses[address]!r}" for address in options), back=tr("跳过")))
     while True:
-        choice = input("选择编号 > ").strip()
+        choice = input(tr("选择编号 > ")).strip()
         if choice == "q":
             raise EOFError
         if choice == "0":
@@ -109,7 +110,7 @@ def start_lan(socket_path: Path, host: str | None, port: int, projects: list[str
         try:
             save_preference(preference, host)
         except OSError:
-            print("未能保存 LAN 地址，本次仍可使用。", file=sys.stderr)
+            print(tr("未能保存 LAN 地址，本次仍可使用。"), file=sys.stderr)
     return web
 
 
@@ -204,14 +205,14 @@ def _display(uri: str, host: str, port: int, status: str = "", *, controls: str 
     rows = _qr_rows(uri, compact=compact)
     print("\033[2J\033[H", end="")
     label = f"  ·  {status}" if status else ""
-    hint = "按回车刷新" if overlay else f"{PAIR_CODE_LIFETIME_SECONDS} 秒内扫码"
+    hint = tr("按回车刷新") if overlay else tr("{n} 秒内扫码", n=PAIR_CODE_LIFETIME_SECONDS)
     heading = f"DeskHelm{label}  ·  {host}:{port}  ·  {hint}"
     if size.columns < 64:
-        heading = f"{status or '局域网'}配对  ·  {hint}"
+        heading = tr("{network}配对  ·  {hint}", network=status or tr("局域网"), hint=hint)
     print(heading)
     lines = len(rows) + 3 + controls.count("\n")
     if size.columns < len(rows[0]) + 1 or size.lines < lines:
-        print(f"{overlay}  请将终端放大到至少 {len(rows[0]) + 1} 列 × {lines} 行，再按回车。")
+        print(tr("{overlay}  请将终端放大到至少 {n} 列 × {lines} 行，再按回车。", overlay=overlay, n=len(rows[0]) + 1, lines=lines))
     else:
         middle = len(rows) // 2
         ink = "160;160;160" if overlay else "0;0;0"
@@ -255,7 +256,7 @@ class PairingView:
             _display(self.uri, *self.web.pairing_address, self.label, controls=self.controls,
                      overlay=self.overlay, screen=self.screen)
         except (OSError, RuntimeError, ValueError):
-            print("\033[2J\033[H" + (self.overlay or "二维码不可用，请选择配对链接。"))
+            print("\033[2J\033[H" + (self.overlay or tr("二维码不可用，请选择配对链接。")))
             print(self.controls)
 
     def update(self) -> None:
@@ -263,7 +264,7 @@ class PairingView:
             return
         state = self.web.pairing_status(self.offer)
         if state != "pending":
-            self.overlay = "已过期" if state == "expired" else "已失效"
+            self.overlay = tr("已过期") if state == "expired" else tr("已失效")
             self._draw()
             print("> ", end="", flush=True)
 
@@ -272,7 +273,7 @@ class PairingView:
 
     def show_link(self) -> None:
         self.update()
-        print(f"配对码{self.overlay}，按回车刷新。" if self.overlay else self.uri)
+        print(tr("配对码{overlay}，按回车刷新。", overlay=self.overlay) if self.overlay else self.uri)
 
 
 def _number(choice: str, count: int) -> bool:
@@ -286,31 +287,31 @@ class DeviceMenu:
         self.web = web
         self.devices = web.list_devices()
         self.selected: str | None = None
-        print("\033[2J\033[H已配对设备")
+        print("\033[2J\033[H" + tr("已配对设备"))
         if self.devices:
-            print("输入要取消配对的设备编号。")
+            print(tr("输入要取消配对的设备编号。"))
         else:
-            print("暂无已配对设备。")
-        print(menu(*self.devices, back="返回"))
+            print(tr("暂无已配对设备。"))
+        print(menu(*self.devices, back=tr("返回")))
 
     def finished(self, command: str) -> bool:
         if command == "0" or not command:
             return True
         if self.selected is not None:
             if command == "1":
-                result = "已取消配对。" if self.web.revoke(self.selected) else "该设备已不在列表中。"
+                result = tr("已取消配对。") if self.web.revoke(self.selected) else tr("该设备已不在列表中。")
                 print(f"\033[2J\033[H{result}")
                 self.selected = None
                 self.devices = []
-                print(menu(back="返回"))
+                print(menu(back=tr("返回")))
                 return False
-            print("请选择列表中的编号。")
+            print(tr("请选择列表中的编号。"))
         elif _number(command, len(self.devices)):
             self.selected = self.devices[int(command) - 1]
-            print(f"\033[2J\033[H取消设备 {self.selected} 的配对？")
-            print(menu("确认取消配对", back="返回"))
+            print("\033[2J\033[H" + tr("取消设备 {selected} 的配对？", selected=self.selected))
+            print(menu(tr("确认取消配对"), back=tr("返回")))
         else:
-            print("请选择列表中的编号。")
+            print(tr("请选择列表中的编号。"))
         return False
 
 
@@ -330,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         try:
             with _pairing_screen():
-                qr = PairingView(web, "局域网")
+                qr = PairingView(web, tr("局域网"))
                 devices = None
                 print("> ", end="", flush=True)
                 while True:
@@ -344,9 +345,9 @@ def main(argv: list[str] | None = None) -> int:
                     if devices is not None:
                         if devices.finished(command):
                             devices = None
-                            qr = PairingView(web, "局域网")
+                            qr = PairingView(web, tr("局域网"))
                     elif command in ("", "3"):
-                        qr = PairingView(web, "局域网")
+                        qr = PairingView(web, tr("局域网"))
                     elif command == "1":
                         qr.show_link()
                     elif command == "2":

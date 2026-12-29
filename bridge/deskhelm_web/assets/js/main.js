@@ -5,12 +5,13 @@ import { newId } from "./dom.js";
 import { createStore, storageGet, storageSet } from "./store.js";
 import { UNKNOWN_OUTCOMES, actionOf, countdown, relativeTime, resultText } from "./text.js";
 import { mountAgents } from "./views/agents.js";
-import { mountComposer } from "./views/composer.js";
+import { handOverDrafts, mountComposer } from "./views/composer.js";
 import { mountDetails } from "./views/details.js";
 import { mountHeader } from "./views/header.js";
 import { mountLaunch } from "./views/launch.js";
 import { mountSidebar } from "./views/sidebar.js";
 import { mountTranscript } from "./views/transcript.js";
+import { LANGUAGE_CHOICE, storeLanguage, t, translatePage } from "./i18n.js";
 
 const THEME_KEY = "deskhelm-web-theme";
 const store = createStore();
@@ -130,7 +131,7 @@ const actions = {
 function applyTheme(theme, remember) {
   document.documentElement.dataset.theme = theme;
   const button = document.getElementById("theme-toggle");
-  button.setAttribute("aria-label", theme === "light" ? "切换到深色" : "切换到浅色");
+  button.setAttribute("aria-label", theme === "light" ? t("切换到深色") : t("切换到浅色"));
   button.title = button.getAttribute("aria-label");
   if (remember) storageSet(THEME_KEY, theme);
 }
@@ -143,6 +144,26 @@ function syncLayout() {
   document.getElementById("scrim").hidden = !(ui.drawer || ui.details || ui.agents);
 }
 
+function changeLanguage(event) {
+  const select = event.target;
+  if (!composer.hasAttachments() || window.confirm(t("切换语言会移除尚未发送的附件，继续吗？"))) {
+    try {
+      handOverDrafts(composer.drafts());
+      if (storeLanguage(select.value)) {
+        window.location.reload();
+        return;
+      }
+    } catch (error) {
+      // Without storage the drafts would be lost, so the page stays as it is.
+    }
+  }
+  select.value = LANGUAGE_CHOICE;
+}
+
+translatePage();
+const language = document.getElementById("language");
+language.value = LANGUAGE_CHOICE;
+language.addEventListener("change", changeLanguage);
 const stored = storageGet(THEME_KEY);
 applyTheme(stored || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"), false);
 

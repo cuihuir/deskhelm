@@ -18,6 +18,7 @@ from typing import Any
 from deskhelm_host.attachments import resolve_attachment
 from deskhelm_host.images import file_image, inline_image
 from deskhelm_protocol import EffectOutcome, ResolvedBy
+from deskhelm_protocol.language import tr
 
 from .controls import (
     AnswerInputPayload,
@@ -90,16 +91,12 @@ _ASYNC_QUESTION_TOOL = "request_user_input_async"
 _QUESTION_REPLY_OPEN = "<send_user_message_question_reply>"
 _QUESTION_REPLY_CLOSE = "</send_user_message_question_reply>"
 
-_COMMAND_APPROVAL_SUMMARY = "请求执行命令"
-_FILE_APPROVAL_SUMMARY = "请求修改文件"
-_PERMISSIONS_APPROVAL_SUMMARY = "请求额外权限"
-_USER_INPUT_PROMPT = "Codex 在提问"
+_COMMAND_APPROVAL_SUMMARY = tr("请求执行命令")
+_FILE_APPROVAL_SUMMARY = tr("请求修改文件")
+_PERMISSIONS_APPROVAL_SUMMARY = tr("请求额外权限")
+_USER_INPUT_PROMPT = tr("Codex 在提问")
 _PLAN_NOTICE = (
-    "计划已生成。请在电脑的 Codex 终端查看「Implement this plan?」菜单，用方向键选择后按回车。"
-    "此菜单只能在终端操作。\n"
-    "1. 在当前会话实施计划\n"
-    "2. 新开会话实施计划，不带入当前上下文\n"
-    "3. 留在 Plan 模式，继续规划"
+    tr("计划已生成。请在电脑的 Codex 终端查看「Implement this plan?」菜单，用方向键选择后按回车。此菜单只能在终端操作。\n1. 在当前会话实施计划\n2. 新开会话实施计划，不带入当前上下文\n3. 留在 Plan 模式，继续规划")
 )
 
 MAX_IDENTIFIER_CHARS = 512
@@ -1298,7 +1295,7 @@ class CodexAppServerAdapter:
             with self._lock:
                 if self._access_rpc == request_id and "error" in message:
                     self._access_rpc = None
-                    self._publish_access_locked("Codex 拒绝了权限变更，请检查终端设置。")
+                    self._publish_access_locked(tr("Codex 拒绝了权限变更，请检查终端设置。"))
             return
         if request.wait is not None:
             if "error" in message:
@@ -2152,7 +2149,7 @@ class CodexAppServerAdapter:
             if self._access_rpc is not None and now >= self._access_deadline:
                 self._access_rpc = None
                 self._access = "unknown"
-                self._publish_access_locked("未能确认 Codex 权限。请在电脑终端核对并重新选择权限。")
+                self._publish_access_locked(tr("未能确认 Codex 权限。请在电脑终端核对并重新选择权限。"))
             expired = tuple(
                 request_id
                 for request_id, request in self._pending_client_requests.items()

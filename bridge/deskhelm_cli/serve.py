@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack
+from deskhelm_protocol.language import Later, tr
 import errno
 from hashlib import sha256
 import json
@@ -24,16 +25,19 @@ from .serve_relays import RelayMenu
 from .serve_roots import RootMenu
 
 _PAGES = {"1": "web", "2": "lan", "3": "relays"}
-_PAGE_LABELS = ("Web 总览", "局域网配对", "公网网关")
+_PAGE_LABELS = (tr("Web 总览"), tr("局域网配对"), tr("公网网关"))
 _PAIR_CONTROLS = menu(*_PAGE_LABELS, *PAIR_ACTIONS)
 _ERRORS = (OSError, RuntimeError, ValueError)
 
 
-def _failure(error: Exception) -> str:
+_PORT_IN_USE = Later("端口已占用，请退出原服务后再启动")
+
+
+def _failure(error: Exception) -> str | Later:
     # Avoid printing paths from an SSH identity or a local credentials file.
     if isinstance(error, OSError):
         if error.errno == errno.EADDRINUSE:
-            return "端口已占用，请退出原服务后再启动"
+            return _PORT_IN_USE
         return error.strerror or "I/O error"
     return str(error)
 
@@ -44,7 +48,7 @@ class _Console:
         self.lan: LanSurface | None = None
         self.relays: RelayMenu | None = None
         self.relay_state = ""
-        self.status = {"web": "未启动", "lan": "已跳过"}
+        self.status = {"web": Later("未启动"), "lan": Later("已跳过")}
         self.page = "web"
         self.qr: PairingView | None = None
         self.devices: DeviceMenu | None = None
@@ -111,7 +115,7 @@ class _Console:
     def _close_lan(self) -> None:
         lan, self.lan = self.lan, None
         if not self.args.no_lan:
-            self.status["lan"] = "已暂停"
+            self.status["lan"] = Later("已暂停")
         if lan is not None:
             lan.close()
 
@@ -129,7 +133,7 @@ class _Console:
         try:
             save_preference(self.pause_path, "paused")
         except OSError:
-            raise RuntimeError("远程访问已暂停，但未能保存。重新启动连接服务后会恢复。") from None
+            raise RuntimeError(tr("远程访问已暂停，但未能保存。重新启动连接服务后会恢复。")) from None
 
     def resume(self) -> None:
         if not self.paused:
@@ -168,30 +172,31 @@ class _Console:
             self.page = "relays"
             self.relays.show()
         elif listener is None:
-            print("\033[2J\033[HDeskHelm  ·  连接管理\n")
+            print("\033[2J\033[H" + tr("DeskHelm  ·  连接管理\n"))
             if self.default_bridge:
-                status = "运行中" if discovery.running() else "未响应，重新运行 deskhelm 可恢复"
-                print(f"本机会话发现  {status}\n")
-            print("Web 登录链接" if self.web is not None else "Web 状态")
+                status = tr("运行中") if discovery.running() else tr("未响应，重新运行 deskhelm 可恢复")
+                print(tr("本机会话发现  {status}\n", status=status))
+            print(tr("Web 登录链接") if self.web is not None else tr("Web 状态"))
             print(self.status["web"], end="\n\n")
-            print("  1  Web 总览")
-            print(f"  2  局域网配对（{self.status['lan']}）")
-            print(f"  3  公网网关（{self.relays.summary() if self.relays else '已跳过'}）")
-            print("     已认证用户可将支持切换的 Codex 或受管 Claude 会话设为完全访问，不受工作目录授权限制。")
+            print(tr("  1  Web 总览"))
+            print(tr("  2  局域网配对（{lan}）", lan=self.status['lan']))
+            print(tr("  3  公网网关（{state}）", state=self.relays.summary() if self.relays else tr("已跳过")))
+            print(tr("     已认证用户可将支持切换的 Codex 或受管 Claude 会话设为完全访问，不受工作目录授权限制。"))
             count = len(self.directories.roots) if self.directories else 0
-            print(f"  7  工作目录（{'已授权 ' + str(count) + ' 个' if count else '未授权，选择后可新建会话'}）")
+            print(tr("  7  工作目录（已授权 {n} 个）", n=count) if count else tr("  7  工作目录（未授权，选择后可新建会话）"))
             if count:
-                print("     已认证用户可新建完全访问的 Codex 或受管 Claude，操作范围不限于授权目录。")
-            print("  8  恢复远程访问（已暂停，手机无法连接）" if self.paused else "  8  暂停远程访问，断开所有手机")
-            print("  0  收起菜单，保持服务运行")
-            print("  q  退出并停止连接服务")
+                print(tr("     已认证用户可新建完全访问的 Codex 或受管 Claude，操作范围不限于授权目录。"))
+            print(tr("  8  恢复远程访问（已暂停，手机无法连接）") if self.paused else tr("  8  暂停远程访问，断开所有手机"))
+            print(tr("  0  收起菜单，保持服务运行"))
+            print(tr("  q  退出并停止连接服务"))
             if self.directories and self.directories.notice:
                 print(self.directories.notice)
-            if any("占用" in value or "already running" in value for value in (*self.status.values(), *(self.relays.errors.values() if self.relays else ()))):
-                print("旧版或单独运行的入口请先在原终端退出，再用 q 停止本次服务并重新启动。")
-            print("\n输入编号后按回车。随时运行 deskhelm 回到这里。")
+            faults = (*self.status.values(), *(self.relays.errors.values() if self.relays else ()))
+            if any(value is _PORT_IN_USE or "already running" in str(value) for value in faults):
+                print(tr("旧版或单独运行的入口请先在原终端退出，再用 q 停止本次服务并重新启动。"))
+            print(tr("\n输入编号后按回车。随时运行 deskhelm 回到这里。"))
         else:
-            label = "局域网" if self.page == "lan" else "公网"
+            label = tr("局域网") if self.page == "lan" else tr("公网")
             self.qr = PairingView(listener, label, _PAIR_CONTROLS, screen=self.screen)
         print("> ", end="", flush=True)
 
@@ -271,7 +276,7 @@ class _Console:
         elif self.qr is not None and command == "4":
             self.qr.show_link()
         else:
-            print("请输入菜单中的编号。")
+            print(tr("请输入菜单中的编号。"))
         print("> ", end="", flush=True)
 
     def tick(self) -> None:

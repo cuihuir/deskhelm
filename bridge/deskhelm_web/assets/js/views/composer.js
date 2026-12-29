@@ -5,38 +5,56 @@
 import { control, sessionFields } from "../api.js";
 import { h, icon, newId } from "../dom.js";
 import { agentCount, EFFORT_TEXT, UNKNOWN_OUTCOMES, actionOf, presenceOnly, resultText } from "../text.js";
+import { t } from "../i18n.js";
 
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_DRAFTS = 4;
 
+// Text drafts cross the reload that changes the language, once.
+const DRAFTS_KEY = "deskhelm-web-drafts";
+
+export function handOverDrafts(drafts) {
+  if (drafts.length) window.sessionStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+}
+
+function takeDrafts() {
+  try {
+    const kept = JSON.parse(window.sessionStorage.getItem(DRAFTS_KEY) || "[]");
+    window.sessionStorage.removeItem(DRAFTS_KEY);
+    return kept;
+  } catch (error) {
+    return [];
+  }
+}
+
 export function mountComposer(store, root, actions) {
-  const drafts = new Map();
+  const drafts = new Map(takeDrafts());
   const attachments = new Map();
   let attachmentEpoch = store.state.epoch;
   let picker = null;
   let upload = null;
   let draftKey = null;
-  const prompt = h("textarea", { id: "prompt", rows: "1", autocomplete: "off", spellcheck: "false", enterkeyhint: "send", "aria-label": "给会话的指令" });
-  const send = h("button", { class: "send", type: "submit", title: "发送（Enter）", "aria-label": "发送" }, icon("send"));
-  const sendNow = h("button", { class: "send-now", type: "button", title: "立即发送（Ctrl+Enter）：加入正在进行的这一轮",
-    text: "立即发送", on: { click: () => submit(true) } });
-  const stop = h("button", { class: "stop", type: "button", title: "中断这一轮", "aria-label": "中断这一轮", on: { click: actions.interrupt } }, icon("stop"));
+  const prompt = h("textarea", { id: "prompt", rows: "1", autocomplete: "off", spellcheck: "false", enterkeyhint: "send", "aria-label": t("给会话的指令") });
+  const send = h("button", { class: "send", type: "submit", title: t("发送（Enter）"), "aria-label": t("发送") }, icon("send"));
+  const sendNow = h("button", { class: "send-now", type: "button", title: t("立即发送（Ctrl+Enter）：加入正在进行的这一轮"),
+    text: t("立即发送"), on: { click: () => submit(true) } });
+  const stop = h("button", { class: "stop", type: "button", title: t("中断这一轮"), "aria-label": t("中断这一轮"), on: { click: actions.interrupt } }, icon("stop"));
   let fileInput = h("input", { id: "prompt-file", type: "file", hidden: true });
-  const attach = h("button", { class: "icon-button composer-attach", type: "button", title: "添加附件（最多 8 MiB）",
-    "aria-label": "添加附件" }, icon("attachment"));
+  const attach = h("button", { class: "icon-button composer-attach", type: "button", title: t("添加附件（最多 8 MiB）"),
+    "aria-label": t("添加附件") }, icon("attachment"));
   const attachmentName = h("span", { class: "attachment-name", dir: "auto" });
-  const remove = h("button", { class: "icon-button", type: "button", "aria-label": "移除附件", title: "移除附件" }, icon("close"));
+  const remove = h("button", { class: "icon-button", type: "button", "aria-label": t("移除附件"), title: t("移除附件") }, icon("close"));
   const attachmentChip = h("div", { class: "attachment-chip", hidden: true }, icon("file"), attachmentName, remove);
   const attachmentStatus = h("div", { class: "attachment-status", role: "status" });
-  const access = h("select", { id: "session-access", "aria-label": "当前会话访问权限", hidden: true },
-    new Option("只读", "read-only"), new Option("工作区写入", "workspace"), new Option("完全访问", "full"),
-    new Option("等待确认", "pending"), new Option("权限未知", "unknown"), new Option("默认审批", "default"));
+  const access = h("select", { id: "session-access", "aria-label": t("当前会话访问权限"), hidden: true },
+    new Option(t("只读"), "read-only"), new Option(t("工作区写入"), "workspace"), new Option(t("完全访问"), "full"),
+    new Option(t("等待确认"), "pending"), new Option(t("权限未知"), "unknown"), new Option(t("默认审批"), "default"));
   const chipLabel = h("span", { class: "chip-label" });
   const chip = h("button", { class: "chip", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false" }, icon("sparkle"), chipLabel);
-  const menu = h("div", { class: "menu", role: "dialog", "aria-label": "下一轮的模型与推理", hidden: true });
+  const menu = h("div", { class: "menu", role: "dialog", "aria-label": t("下一轮的模型与推理"), hidden: true });
   const unknown = h("div", { class: "composer-notice", hidden: true },
-    h("span", { text: "操作结果未知，请查看 Agent" }),
-    h("button", { class: "icon-button", type: "button", "aria-label": "关闭操作提示",
+    h("span", { text: t("操作结果未知，请查看 Agent") }),
+    h("button", { class: "icon-button", type: "button", "aria-label": t("关闭操作提示"),
       on: { click: () => store.setUnknown(store.state.selected, false) } }, icon("close")));
   const agentsLabel = h("span");
   const agents = h("button", { class: "agents-chip", type: "button", "aria-controls": "agents", "aria-expanded": "false", hidden: true,
@@ -102,9 +120,9 @@ export function mountComposer(store, root, actions) {
     const { key } = selection;
     if (!file || !ready || key !== session.key || !canAttach(session) || upload) return;
     if (file.size > MAX_ATTACHMENT_BYTES) {
-      attachmentStatus.textContent = "附件不能超过 8 MiB。请选择较小的文件。";
+      attachmentStatus.textContent = t("附件不能超过 8 MiB。请选择较小的文件。");
     } else if (!attachments.has(key) && attachments.size >= MAX_ATTACHMENT_DRAFTS) {
-      attachmentStatus.textContent = "附件草稿已满。请先发送或移除其他会话的附件。";
+      attachmentStatus.textContent = t("附件草稿已满。请先发送或移除其他会话的附件。");
     } else {
       attachments.set(key, file);
       attachmentStatus.textContent = "";
@@ -215,7 +233,7 @@ export function mountComposer(store, root, actions) {
     const reader = new FileReader();
     const operation = { key: session.key, reader, epoch: store.state.epoch };
     upload = operation;
-    attachmentStatus.textContent = "正在读取附件…";
+    attachmentStatus.textContent = t("正在读取附件…");
     sync();
     let data;
     try {
@@ -226,7 +244,7 @@ export function mountComposer(store, root, actions) {
       });
     } catch (error) {
       if (upload === operation && draftKey === operation.key) {
-        attachmentStatus.textContent = "无法读取附件。请重新选择文件。";
+        attachmentStatus.textContent = t("无法读取附件。请重新选择文件。");
       }
       if (upload === operation) upload = null;
       sync();
@@ -237,13 +255,13 @@ export function mountComposer(store, root, actions) {
         || !canAttach(current.session) || operation.epoch !== store.state.epoch) {
       if (upload === operation) {
         upload = null;
-        attachmentStatus.textContent = "当前无法发送附件。请在会话可用后重试。";
+        attachmentStatus.textContent = t("当前无法发送附件。请在会话可用后重试。");
       }
       sync();
       return;
     }
     operation.reader = null;
-    attachmentStatus.textContent = "正在发送附件…";
+    attachmentStatus.textContent = t("正在发送附件…");
     const commandId = newId();
     store.addPending(session.key, { commandId, text: text || file.name, status: "sending" });
     const result = await control({
@@ -306,12 +324,12 @@ export function mountComposer(store, root, actions) {
     statusLine.hidden = !status;
     if (statusLine.textContent !== status) statusLine.textContent = status;
     prompt.disabled = !ready;
-    if (!session) prompt.placeholder = "先选择一个会话";
-    else if (session.lifecycle !== "active") prompt.placeholder = "正在重连，暂时无法发送";
-    else if (!ready) prompt.placeholder = "正在连接…";
-    else if (queues && session.activity === "starting") prompt.placeholder = `${session.label} 正在启动，消息会先排队`;
-    else if (queues) prompt.placeholder = `${session.label} 正在工作，消息会排队到这一轮结束`;
-    else prompt.placeholder = `给 ${session.label} 发送指令`;
+    if (!session) prompt.placeholder = t("先选择一个会话");
+    else if (session.lifecycle !== "active") prompt.placeholder = t("正在重连，暂时无法发送");
+    else if (!ready) prompt.placeholder = t("正在连接…");
+    else if (queues && session.activity === "starting") prompt.placeholder = t("{name} 正在启动，消息会先排队", { name: session.label });
+    else if (queues) prompt.placeholder = t("{name} 正在工作，消息会排队到这一轮结束", { name: session.label });
+    else prompt.placeholder = t("给 {name} 发送指令", { name: session.label });
     const file = attachments.get(key);
     attach.hidden = !canAttach(session);
     attach.disabled = !ready || Boolean(upload);
@@ -321,13 +339,13 @@ export function mountComposer(store, root, actions) {
     remove.disabled = upload?.key === key;
     const empty = file ? !canAttach(session) || Boolean(upload) : !prompt.value.trim();
     send.disabled = !ready || upload?.key === key || empty;
-    send.title = queues ? "排队（Enter）：可以开始新一轮时发送" : "发送（Enter）";
-    send.setAttribute("aria-label", queues ? "排队发送" : "发送");
+    send.title = queues ? t("排队（Enter）：可以开始新一轮时发送") : t("发送（Enter）");
+    send.setAttribute("aria-label", queues ? t("排队发送") : t("发送"));
     sendNow.hidden = !steerable;
     sendNow.disabled = upload?.key === key || empty;
-    if (steerable) hint.textContent = "Enter 排队，Ctrl+Enter 立即发送，Shift+Enter 换行。";
-    else if (queues) hint.textContent = "Enter 排队，Shift+Enter 换行。";
-    else hint.textContent = "Enter 发送，Shift+Enter 换行。";
+    if (steerable) hint.textContent = t("Enter 排队，Ctrl+Enter 立即发送，Shift+Enter 换行。");
+    else if (queues) hint.textContent = t("Enter 排队，Shift+Enter 换行。");
+    else hint.textContent = t("Enter 发送，Shift+Enter 换行。");
     stop.hidden = !(ready && actionOf(session, "interrupt").state === "available");
     const settings = actionOf(session, "configure_session");
     const configurable = Boolean(settings.fields?.includes("model"));
@@ -338,13 +356,13 @@ export function mountComposer(store, root, actions) {
     const mode = entry?.data?.access;
     access.hidden = !mode || !settings.fields?.includes("access") || entry.rev !== session.catalog_rev;
     access.disabled = !ready || !settings.access_enabled || entry?.applying || !modes.includes(mode);
-    access.title = settings.access_enabled ? "当前会话访问权限 · 从下一轮起生效" : "空闲后可切换访问权限";
+    access.title = settings.access_enabled ? t("当前会话访问权限 · 从下一轮起生效") : t("空闲后可切换访问权限");
     access.value = mode || "unknown";
     access.onchange = () => {
       const next = access.value;
       access.value = mode;
       if (access.disabled || mode === next || !modes.includes(next)) return;
-      if (next === "full" && !window.confirm(`为当前会话开启完全访问？\n从下一轮起，${claude ? "Claude" : "Codex"} 可免审批执行命令、联网并修改工作目录外的文件。`)) return;
+      if (next === "full" && !window.confirm(t("为当前会话开启完全访问？\n从下一轮起，{name} 可免审批执行命令、联网并修改工作目录外的文件。", { name: claude ? "Claude" : "Codex" }))) return;
       actions.changeAccess(session, entry, next);
     };
     chip.hidden = !configurable;
@@ -360,7 +378,7 @@ export function mountComposer(store, root, actions) {
 
   function choiceLabel(entry) {
     const data = entry && entry.status === "ready" ? entry.data : null;
-    if (!data || !data.model) return "模型";
+    if (!data || !data.model) return t("模型");
     const model = (data.models || []).find((item) => item && item.id === data.model);
     const name = model ? model.name || model.id : data.model;
     return data.reasoning_effort ? `${name} · ${EFFORT_TEXT[data.reasoning_effort] || data.reasoning_effort}` : name;
@@ -369,34 +387,34 @@ export function mountComposer(store, root, actions) {
   function paintMenu(session) {
     const epoch = store.state.epoch;
     const entry = store.state.catalogs.get(session.key);
-    const content = [h("div", { class: "menu-title", text: "从下一轮起使用" })];
+    const content = [h("div", { class: "menu-title", text: t("从下一轮起使用") })];
     if (!entry && !session.catalog_rev) {
-      content.push(h("p", { class: "hint", text: "这个会话还没有提供模型列表。" }));
+      content.push(h("p", { class: "hint", text: t("这个会话还没有提供模型列表。") }));
     } else if (!entry || entry.status === "loading") {
-      content.push(h("p", { class: "hint", text: "正在读取模型…" }));
+      content.push(h("p", { class: "hint", text: t("正在读取模型…") }));
     } else if (entry.status !== "ready" || !entry.data.available) {
-      content.push(h("p", { class: "hint", text: "这个会话暂时列不出模型。" }));
+      content.push(h("p", { class: "hint", text: t("这个会话暂时列不出模型。") }));
     } else {
       const data = entry.data;
       const models = (data.models || []).filter((item) => item && typeof item.id === "string");
       const current = models.find((item) => item.id === data.model);
       content.push(
-        h("div", { class: "menu-label", text: "模型" }),
-        h("div", { class: "options", role: "radiogroup", "aria-label": "模型" }, models.map((model) => h(
+        h("div", { class: "menu-label", text: t("模型") }),
+        h("div", { class: "options", role: "radiogroup", "aria-label": t("模型") }, models.map((model) => h(
           "button",
           {
             class: "option", type: "button", role: "radio", "aria-checked": model.id === data.model ? "true" : "false",
             disabled: entry.applying, on: { click: () => choose(session, epoch, model, data) },
           },
           h("span", { text: model.name || model.id }),
-          model.is_default ? h("span", { class: "option-note", text: "默认" }) : null,
+          model.is_default ? h("span", { class: "option-note", text: t("默认") }) : null,
         ))),
       );
       const efforts = current && Array.isArray(current.efforts) ? current.efforts.filter((item) => item && typeof item.id === "string") : [];
       if (efforts.length) {
         content.push(
-          h("div", { class: "menu-label", text: "推理强度" }),
-          h("div", { class: "segmented", role: "radiogroup", "aria-label": "推理强度" }, efforts.map((effort) => h("button", {
+          h("div", { class: "menu-label", text: t("推理强度") }),
+          h("div", { class: "segmented", role: "radiogroup", "aria-label": t("推理强度") }, efforts.map((effort) => h("button", {
             type: "button", role: "radio", "aria-checked": effort.id === data.reasoning_effort ? "true" : "false",
             title: effort.description || "", disabled: entry.applying,
             text: EFFORT_TEXT[effort.id] || effort.id,
@@ -406,11 +424,11 @@ export function mountComposer(store, root, actions) {
       }
       if (!models.length) {
         const unavailable = data.models_notice === "unavailable";
-        content.push(h("p", { class: "hint", text: unavailable ? "模型列表暂时取不到，稍后再打开。" : "没有可切换的模型。" }));
+        content.push(h("p", { class: "hint", text: unavailable ? t("模型列表暂时取不到，稍后再打开。") : t("没有可切换的模型。") }));
       } else {
         content.push(h("button", {
           class: "link-button reset-choice", type: "button", disabled: entry.applying,
-          text: "恢复 Agent 自己的设置", on: { click: () => actions.configure(session, epoch, null, null) },
+          text: t("恢复 Agent 自己的设置"), on: { click: () => actions.configure(session, epoch, null, null) },
         }));
       }
     }
@@ -418,8 +436,8 @@ export function mountComposer(store, root, actions) {
     // agent's native setting; the catalog says which.
     const native = entry && entry.status === "ready" && entry.data.settings_scope === "vendor_default";
     content.push(h("p", { class: "menu-note", text: native
-      ? "与终端里的 /model、/effort 相同：作用于整个会话，并由 Agent 保存为新会话的默认设置。只能在空闲时切换，换模型后下一次回复会重新读取整段对话。"
-      : "用于之后从这里和语音发出的指令，不改 Agent 的全局配置。" }));
+      ? t("与终端里的 /model、/effort 相同：作用于整个会话，并由 Agent 保存为新会话的默认设置。只能在空闲时切换，换模型后下一次回复会重新读取整段对话。")
+      : t("用于之后从这里和语音发出的指令，不改 Agent 的全局配置。") }));
     menu.replaceChildren(...content);
   }
 
@@ -439,5 +457,9 @@ export function mountComposer(store, root, actions) {
   for (const topic of ["selection", "connection", "ui", "catalog", "unknown"]) store.on(topic, sync);
   store.on("selection", () => store.setUi("menu", false));
   sync();
-  return { insert, restore, focus: () => prompt.focus() };
+  return {
+    insert, restore, focus: () => prompt.focus(),
+    drafts: () => [...drafts],
+    hasAttachments: () => attachments.size > 0 || upload !== null,
+  };
 }

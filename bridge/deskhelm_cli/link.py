@@ -6,6 +6,7 @@ import argparse
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from deskhelm_protocol.language import tr
 import json
 import os
 import re
@@ -80,7 +81,7 @@ def saved_relay(launcher: Path | None = None) -> RelayConfig | None:
     except FileNotFoundError:
         return None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-        raise RuntimeError("请检查网关 connect 文件的所有者和权限")
+        raise RuntimeError(tr("请检查网关 connect 文件的所有者和权限"))
     reader, writer = socket.socketpair(type=socket.SOCK_SEQPACKET)
     with reader, writer:
         fd = writer.fileno()
@@ -91,7 +92,7 @@ def saved_relay(launcher: Path | None = None) -> RelayConfig | None:
             reader.setblocking(False)
             return RelayConfig(*json.loads(reader.recv(16384)))
         except (OSError, subprocess.SubprocessError, TypeError, ValueError):
-            raise RuntimeError("网关 connect 文件未能运行本机的 deskhelm link") from None
+            raise RuntimeError(tr("网关 connect 文件未能运行本机的 deskhelm link")) from None
 
 
 def _send_configuration(fd: str, args: argparse.Namespace) -> None:
@@ -214,7 +215,7 @@ def _stop_signals() -> Iterator[Event]:
 
 def _link_screen(web: LanSurface, tunnel: SshTunnel, stop: Event) -> None:
     with _pairing_screen():
-        qr: PairingView | None = PairingView(web, "公网")
+        qr: PairingView | None = PairingView(web, tr("公网"))
         devices = None
         retry_delay = 1
         retry_at = 0.0
@@ -226,12 +227,12 @@ def _link_screen(web: LanSurface, tunnel: SshTunnel, stop: Event) -> None:
                     qr = None
                     retry_at = time.monotonic() + retry_delay
                     devices = None
-                    print("\033[2J\033[H公网已断开，正在重连…")
-                    print(menu("管理设备", first=2), end="\n> ", flush=True)
+                    print("\033[2J\033[H" + tr("公网已断开，正在重连…"))
+                    print(menu(tr("管理设备"), first=2), end="\n> ", flush=True)
                 if time.monotonic() >= retry_at:
                     if tunnel.connect(stop):
                         devices = None
-                        qr = PairingView(web, "公网")
+                        qr = PairingView(web, tr("公网"))
                         retry_delay = 1
                         print("> ", end="", flush=True)
                     elif not stop.is_set():
@@ -250,19 +251,19 @@ def _link_screen(web: LanSurface, tunnel: SshTunnel, stop: Event) -> None:
                 if devices.finished(command):
                     devices = None
                     if tunnel.connected:
-                        qr = PairingView(web, "公网")
+                        qr = PairingView(web, tr("公网"))
                     else:
-                        print(menu("管理设备", first=2))
+                        print(menu(tr("管理设备"), first=2))
             elif command in ("", "3"):
                 if tunnel.connected:
-                    qr = PairingView(web, "公网")
+                    qr = PairingView(web, tr("公网"))
                 else:
-                    print("公网重连后可扫码。")
+                    print(tr("公网重连后可扫码。"))
             elif command == "1":
                 if qr is not None and tunnel.connected:
                     qr.show_link()
                 else:
-                    print("公网重连后可配对。")
+                    print(tr("公网重连后可配对。"))
             elif command == "2":
                 web.clear_pairing()
                 devices = DeviceMenu(web)

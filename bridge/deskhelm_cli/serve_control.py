@@ -28,6 +28,7 @@ import time
 
 from deskhelm_host.bridge_process import ensure_bridge
 from deskhelm_protocol import local
+from deskhelm_protocol.language import tr
 from deskhelm_protocol.local import LocalListener, connect_local, lock_file
 from deskhelm_protocol.paths import default_socket_path, runtime_directory
 
@@ -119,7 +120,7 @@ def _attach_endpoint(path: Path) -> _Lines:
         try:
             os.close(lock_file(endpoint.with_suffix(".lock")))
         except BlockingIOError:
-            raise OSError("连接服务正在启动或没有回应。") from error
+            raise OSError(tr("连接服务正在启动或没有回应。")) from error
         except OSError:
             pass
         raise ConnectionRefusedError from None
@@ -134,7 +135,7 @@ def attach(path: Path) -> socket.socket | _Lines:
         peer.settimeout(2)
         peer.connect(_address(path))
         if not _local(peer):
-            raise RuntimeError("连接管理服务属于其他用户。")
+            raise RuntimeError(tr("连接管理服务属于其他用户。"))
         return peer
     except BaseException:
         peer.close()
@@ -149,8 +150,8 @@ def _choose_lan(args: argparse.Namespace, choose: Callable[[Path], tuple[str | N
             args.host, args.remember_host = (choose or _choose_host)(args.socket)
             args.no_lan = args.host is None
         except (OSError, ValueError) as error:
-            args.lan_error = ("未找到局域网地址，启动时用 --host 指定电脑的 Wi-Fi 或以太网 IPv4"
-                              if isinstance(error, ValueError) else error.strerror or "无法读取网络配置")
+            args.lan_error = (tr("未找到局域网地址，启动时用 --host 指定电脑的 Wi-Fi 或以太网 IPv4")
+                              if isinstance(error, ValueError) else error.strerror or tr("无法读取网络配置"))
             args.no_lan = True
 
 
@@ -190,7 +191,7 @@ def _open_endpoint(args: argparse.Namespace, choose: Callable[[Path], tuple[str 
             return _attach_endpoint(args.socket), process
         except OSError:
             if stopped or time.monotonic() >= deadline:
-                raise RuntimeError("连接服务未能启动。") from None
+                raise RuntimeError(tr("连接服务未能启动。")) from None
         time.sleep(0.05)
 
 
@@ -239,7 +240,7 @@ def _interact(peer: socket.socket, options: str) -> tuple[int, str]:
         while True:
             readable, _, _ = select.select([peer, sys.stdin] if ready else [peer], [], [], None if ready else 30)
             if not readable:
-                return 1, "连接服务启动超时。请重新运行 deskhelm。"
+                return 1, tr("连接服务启动超时。请重新运行 deskhelm。")
             if peer in readable:
                 data = peer.recv(_LIMIT)
                 kind, _, body = data.partition(b" ")
@@ -248,7 +249,7 @@ def _interact(peer: socket.socket, options: str) -> tuple[int, str]:
                 if kind == b"error":
                     return 1, body.decode()
                 if kind != b"screen":
-                    return 1, "连接管理已断开。请重新运行 deskhelm。"
+                    return 1, tr("连接管理已断开。请重新运行 deskhelm。")
                 sys.stdout.buffer.write(body)
                 sys.stdout.flush()
                 ready = True
@@ -257,7 +258,7 @@ def _interact(peer: socket.socket, options: str) -> tuple[int, str]:
                 # action in TextIOWrapper when several lines are pasted.
                 line = os.read(sys.stdin.fileno(), 4096)
                 if not line:
-                    return 0, "服务仍在运行。输入 deskhelm 返回连接管理。"
+                    return 0, tr("服务仍在运行。输入 deskhelm 返回连接管理。")
                 command = line.strip()
                 _send(peer, _message(command.decode("ascii") if len(command) <= 2 and command.isascii() else "?"))
 
@@ -284,7 +285,7 @@ def connect(args: argparse.Namespace) -> int:
         try:
             result, notice = _interact(peer, options)
         except KeyboardInterrupt:
-            result, notice = 0, "服务仍在运行。输入 deskhelm 返回连接管理。"
+            result, notice = 0, tr("服务仍在运行。输入 deskhelm 返回连接管理。")
     if notice:
         print(notice, file=sys.stderr if result else sys.stdout)
     if process is not None:
@@ -350,7 +351,7 @@ def _manage(listener: socket.socket | LocalListener, peer: socket.socket | _Line
         console.start(args, services)
         if not (console.web or console.lan or console.relays.forwards):
             reasons = "\n".join(f"{name}: {reason}" for name, reason in (*console.status.items(), ("relay", console.relays.summary())))
-            _finish(peer, reasons + "\n如果旧版或独立入口仍在运行，请先在原终端退出，再运行 deskhelm。",
+            _finish(peer, reasons + tr("\n如果旧版或独立入口仍在运行，请先在原终端退出，再运行 deskhelm。"),
                     error=True)
             return
         management = Management(console, args.socket, _failure)
@@ -406,11 +407,10 @@ def _manage(listener: socket.socket | LocalListener, peer: socket.socket | _Line
                         continue
                     options, screen = hello
                     if options and options != args.options:
-                        _finish(new, "服务已在运行，未改动配置。输入 deskhelm 打开管理页。"
-                                "如需换参数，先在管理页输入 q 停止服务。", error=True)
+                        _finish(new, tr("服务已在运行，未改动配置。输入 deskhelm 打开管理页。如需换参数，先在管理页输入 q 停止服务。"), error=True)
                         continue
                     if peer is not None:
-                        _finish(peer, "已在另一个终端打开连接管理。")
+                        _finish(peer, tr("已在另一个终端打开连接管理。"))
                     peer, console.screen, redraw = new, screen, True
                     continue
                 if peer is None or peer not in ready:
@@ -422,7 +422,7 @@ def _manage(listener: socket.socket | LocalListener, peer: socket.socket | _Line
                 if command == "q":
                     break
                 if command == "0" and not console.in_submenu:
-                    _finish(peer, "服务仍在运行。输入 deskhelm 返回连接管理。")
+                    _finish(peer, tr("服务仍在运行。输入 deskhelm 返回连接管理。"))
                     peer = None
                     console.detach()
                     continue
@@ -440,7 +440,7 @@ def _manage(listener: socket.socket | LocalListener, peer: socket.socket | _Line
                     console.detach()
     listener.close()
     if peer is not None:
-        _finish(peer, "已停止连接服务。Agent 会话保持运行。")
+        _finish(peer, tr("已停止连接服务。Agent 会话保持运行。"))
 
 
 def _host(config: argparse.Namespace, stop: Event) -> None:

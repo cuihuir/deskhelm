@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+from deskhelm_protocol.language import Later, tr
 import json
 import os
 from pathlib import Path
@@ -29,13 +30,13 @@ _MAX_TEXT = 1024
 _PASTED = re.compile(re.escape(PREFIX) + r"[A-Za-z0-9_-]+")
 _FILE = "gateway.json"
 _OPEN_SECONDS = 20
-_INVALID = "邀请无效或不完整，请重新复制整段内容。"
+_INVALID = Later("邀请无效或不完整，请重新复制整段内容。")
 _REASONS = {
-    "network": "无法连接网关，请检查网络",
-    "host_key": "网关身份不匹配，已拒绝连接",
-    "refused": "网关拒绝了这份邀请，可能已被撤销",
-    "forward": "公网端口被占用，这份邀请可能正在另一台电脑上使用",
-    "lost": "与网关的连接已断开",
+    "network": Later("无法连接网关，请检查网络"),
+    "host_key": Later("网关身份不匹配，已拒绝连接"),
+    "refused": Later("网关拒绝了这份邀请，可能已被撤销"),
+    "forward": Later("公网端口被占用，这份邀请可能正在另一台电脑上使用"),
+    "lost": Later("与网关的连接已断开"),
 }
 
 
@@ -105,9 +106,9 @@ def load(path: Path) -> Invitation:
     try:
         return parse(_read_private(path, _MAX_TEXT).decode("ascii"))
     except FileNotFoundError:
-        raise RuntimeError("网关配置已移除") from None
+        raise RuntimeError(tr("网关配置已移除")) from None
     except ValueError:
-        raise RuntimeError("网关配置已损坏，请移除后重新粘贴邀请") from None
+        raise RuntimeError(tr("网关配置已损坏，请移除后重新粘贴邀请")) from None
 
 
 def store(invitation: Invitation) -> str:
@@ -127,7 +128,7 @@ def store(invitation: Invitation) -> str:
             number += 1
             name = f"{invitation.name[:36]}-{number}"
         if len(known) >= _MAX_RELAYS:
-            raise ValueError("网关数量已达上限，请先移除一个。")
+            raise ValueError(tr("网关数量已达上限，请先移除一个。"))
     path = _directory() / name / _FILE
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _write_private(path, invitation.encode().encode())
@@ -179,7 +180,7 @@ class NativeTunnel:
             process.stdin.write(self._config)
             process.stdin.flush()
         except OSError:
-            self.reason = "无法启动隧道程序，请重新安装 DeskHelm"
+            self.reason = Later("无法启动隧道程序，请重新安装 DeskHelm")
             self.close()
             return False
         lines: Queue[str] = Queue()

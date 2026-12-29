@@ -39,6 +39,7 @@ from deskhelm_protocol import (
     RequestKind,
     RuntimeIdentity,
 )
+from deskhelm_protocol.language import tr
 
 MAX_TEXT_CHARS = 8192
 # Leave room for base64 expansion and the escaped prompt in one vendor line.
@@ -542,7 +543,7 @@ class AcpSession:
         request = OpenRequest(
             provider_ref=provider_ref,
             kind=RequestKind.APPROVAL,
-            summary=f"请求使用工具 {tool_label(params.get('toolCall')) or 'tool'}",
+            summary=tr("请求使用工具 {tool}", tool=tool_label(params.get('toolCall')) or 'tool'),
             expires_at=self._clock() + APPROVAL_WINDOW_MS,
             answerable=bool(select_option(options, True) or select_option(options, False)),
             # What the tool would do, so the operator sees what they allow.

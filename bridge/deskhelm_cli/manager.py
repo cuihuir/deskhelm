@@ -18,6 +18,7 @@ from threading import Thread
 import time
 
 from deskhelm_host.bridge_process import bridge_protocol
+from deskhelm_protocol.language import speaking, tr
 from deskhelm_protocol.paths import default_socket_path
 
 from . import codex_desktop, discovery, startup
@@ -39,11 +40,15 @@ class Manager:
         self.service: socket.socket | None = None
 
     def handle(self, request: dict) -> bytes:
+        with speaking(request.get("language")):
+            return self._handle(request)
+
+    def _handle(self, request: dict) -> bytes:
         try:
             method = request.get("method")
             params = request.get("params", {})
             if not isinstance(params, dict):
-                raise ManageError("invalid_request", "请求无效。")
+                raise ManageError("invalid_request", tr("请求无效。"))
             if method == "state":
                 return reply(request, self._state())
             if method == "start":
@@ -104,9 +109,9 @@ class Manager:
         if enabled is None:
             return {"autostart": self._autostart_state()}
         if type(enabled) is not bool or not self.default:
-            raise ManageError("invalid_request", "登录自启仅适用于默认 Bridge。")
+            raise ManageError("invalid_request", tr("登录自启仅适用于默认 Bridge。"))
         if not discovery.SUPPORTED:
-            raise ManageError("unsupported", "这个系统上的登录自启由管理器设置。")
+            raise ManageError("unsupported", tr("这个系统上的登录自启由管理器设置。"))
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             startup._configure(enabled)
         return {"autostart": self._autostart_state()}
@@ -117,11 +122,11 @@ class Manager:
         """Start or repair the service, or report which LAN address to choose."""
         host, skip_lan = params.get("host"), params.get("skip_lan", False)
         if host is not None and not isinstance(host, str) or type(skip_lan) is not bool:
-            raise ManageError("invalid_request", "请求无效。")
+            raise ManageError("invalid_request", tr("请求无效。"))
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as output:
             ready = ensure_local(self.path)
         if not ready:
-            raise ManageError("local_failed", output.getvalue().strip() or "本机服务未能启动。")
+            raise ManageError("local_failed", output.getvalue().strip() or tr("本机服务未能启动。"))
         if self.service is not None:
             try:
                 self._status(_REQUEST_SECONDS)
@@ -152,7 +157,7 @@ class Manager:
             except (OSError, RuntimeError):
                 pass
             time.sleep(0.1)
-        raise ManageError("failed", "连接服务仍在停止，请稍后查看状态。")
+        raise ManageError("failed", tr("连接服务仍在停止，请稍后查看状态。"))
 
     def _status(self, timeout: float) -> dict:
         answer = json.loads(self._forward({"id": 0, "method": "status"}, timeout))
@@ -167,18 +172,18 @@ class Manager:
             return host, False
         if wanted in addresses:
             return wanted, True
-        raise ManageError("choose_lan", "选择与手机同一网络的地址。", addresses=[
+        raise ManageError("choose_lan", tr("选择与手机同一网络的地址。"), addresses=[
             {"address": address, "interface": interface} for address, interface in addresses.items()])
 
     def _forward(self, request: dict, timeout: float = _REQUEST_SECONDS) -> bytes:
         data = json.dumps(request).encode()
         if len(data) > REQUEST_LIMIT:
-            raise ManageError("too_large", "请求过长。")
+            raise ManageError("too_large", tr("请求过长。"))
         if self.service is None:
             try:
                 self.service = attach(self.path)
             except ConnectionRefusedError:
-                raise ManageError("service_stopped", "连接服务未运行。") from None
+                raise ManageError("service_stopped", tr("连接服务未运行。")) from None
         self.service.settimeout(timeout)
         try:
             self.service.send(data)
@@ -186,10 +191,10 @@ class Manager:
         except OSError:
             # Never send again: a request that reached the service may have run.
             self.close()
-            raise ManageError("disconnected", "连接服务没有回应，操作结果未知，请查看最新状态。") from None
+            raise ManageError("disconnected", tr("连接服务没有回应，操作结果未知，请查看最新状态。")) from None
         if not answer:
             self.close()
-            raise ManageError("disconnected", "连接服务已断开。若是旧版本，请在终端运行 deskhelm，输入 q 停止后重新启动。")
+            raise ManageError("disconnected", tr("连接服务已断开。若是旧版本，请在终端运行 deskhelm，输入 q 停止后重新启动。"))
         if answer.startswith(b"error "):
             self.close()
             raise ManageError("start_failed", answer[6:].decode())

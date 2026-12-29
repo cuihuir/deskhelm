@@ -5,6 +5,7 @@
 import { copyText, h, icon, nearBottom } from "../dom.js";
 import { sessionImages } from "../image.js";
 import { diffBlock, looksLikeDiff, markdownStream, renderMarkdown } from "../markdown.js";
+import { LANGUAGE, t } from "../i18n.js";
 import {
   actionOf, countdown, historyHint, outcomeText, presenceOnly, queueText, resolutionText, toolIcon, toolStatusText, toolWord,
 } from "../text.js";
@@ -109,7 +110,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     } catch (error) {
       // One item that cannot be drawn must not take the transcript with it.
       console.error(error);
-      return h("div", { class: "msg system" }, h("p", { text: "这一项无法显示" }));
+      return h("div", { class: "msg system" }, h("p", { text: t("这一项无法显示") }));
     }
   }
 
@@ -165,9 +166,9 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     if (item.streaming && !item.text) body.append(dots());
     const node = h("div", { class: item.streaming ? "msg assistant is-streaming" : "msg assistant" }, body);
     if (!item.streaming && item.text && navigator.clipboard) {
-      const copy = h("button", { class: "msg-action", type: "button", title: "复制", "aria-label": "复制这条回复" }, icon("copy"));
+      const copy = h("button", { class: "msg-action", type: "button", title: t("复制"), "aria-label": t("复制这条回复") }, icon("copy"));
       copy.addEventListener("click", async () => {
-        if (await copyText(item.text)) actions.announce("已复制");
+        if (await copyText(item.text)) actions.announce(t("已复制"));
       });
       node.append(h("div", { class: "msg-actions" }, copy));
     }
@@ -197,9 +198,9 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
 
   function toolBody(item) {
     const body = h("div", { class: "tool-body" });
-    if (item.truncated) body.append(h("p", { class: "tool-note", text: "前面的输出已省略，这里只保留最后一段。" }));
+    if (item.truncated) body.append(h("p", { class: "tool-note", text: t("前面的输出已省略，这里只保留最后一段。") }));
     if (!item.output) {
-      body.append(h("p", { class: "tool-note", text: item.status === "running" ? "还没有输出" : "没有输出" }));
+      body.append(h("p", { class: "tool-note", text: item.status === "running" ? t("还没有输出") : t("没有输出") }));
     } else if (item.kind === "file_change" || looksLikeDiff(item.output)) {
       body.append(diffBlock(item.output));
     } else {
@@ -228,10 +229,10 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
         "div",
         { class: "approval-head" },
         icon("alert"),
-        h("strong", { text: ticket ? "需要批准" : "批准请求" }),
+        h("strong", { text: ticket ? t("需要批准") : t("批准请求") }),
         ticket ? h("span", { class: "approval-time", dataset: { expires: String(ticket.expires_at) }, text: countdown(ticket.expires_at) }) : null,
       ),
-      h("p", { class: "approval-summary", text: item.summary || "Agent 请求执行一个操作" }),
+      h("p", { class: "approval-summary", text: item.summary || t("Agent 请求执行一个操作") }),
       // What the request would do, in the agent's own terms, never parsed.
       item.detail ? h("pre", { class: "approval-detail", text: item.detail }) : null,
     );
@@ -241,11 +242,11 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       node.append(h(
         "div",
         { class: "approval-actions" },
-        h("button", { class: "button primary", type: "button", disabled: busy, on: { click: () => respond("approve") } }, icon("check"), "批准"),
-        h("button", { class: "button", type: "button", disabled: busy, on: { click: () => respond("reject") } }, icon("cross"), "拒绝"),
+        h("button", { class: "button primary", type: "button", disabled: busy, on: { click: () => respond("approve") } }, icon("check"), t("批准")),
+        h("button", { class: "button", type: "button", disabled: busy, on: { click: () => respond("reject") } }, icon("cross"), t("拒绝")),
       ));
     } else if (ticket) {
-      node.append(h("p", { class: "approval-state", text: "请在 Agent 自己的界面里处理" }));
+      node.append(h("p", { class: "approval-state", text: t("请在 Agent 自己的界面里处理") }));
     } else {
       node.append(h("p", { class: "approval-state", text: resolutionText(item, Boolean(found)) }));
     }
@@ -256,8 +257,8 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     return h(
       "div",
       { class: "notice-card is-warn" },
-      h("div", { class: "notice-head" }, icon("alert"), h("strong", { text: "Agent 在等待批准" })),
-      h("p", { class: "hint", text: "这个请求没有转到这里，请在 Agent 自己的界面里处理。" }),
+      h("div", { class: "notice-head" }, icon("alert"), h("strong", { text: t("Agent 在等待批准") })),
+      h("p", { class: "hint", text: t("这个请求没有转到这里，请在 Agent 自己的界面里处理。") }),
     );
   }
 
@@ -284,11 +285,11 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
         "div",
         { class: "notice-head" },
         icon("question"),
-        h("strong", { text: status.ticket ? "Agent 在提问" : "Agent 的提问" }),
+        h("strong", { text: status.ticket ? t("Agent 在提问") : t("Agent 的提问") }),
         status.ticket ? h("span", { class: "approval-time", dataset: { expires: String(status.ticket.expires_at) }, text: countdown(status.ticket.expires_at) }) : null,
         status.ticket?.dismissible ? h("button", {
           class: "icon-button dismiss-input", type: "button", disabled: status.busy,
-          title: "标记为已处理，不向 Agent 发送回答", "aria-label": "清除提问提醒",
+          title: t("标记为已处理，不向 Agent 发送回答"), "aria-label": t("清除提问提醒"),
           on: { click: () => actions.respond("dismiss_input", status.session, viewedEpoch, item.approval_id) },
         }, icon("cross")) : null,
       ),
@@ -303,7 +304,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     }
     for (const question of status.questions) node.append(questionView(question, (item.answers || {})[question.id], Boolean(status.ticket)));
     if (status.ticket) {
-      node.append(h("p", { class: "hint", text: "这个提问要在 Agent 自己的界面里回答。" }));
+      node.append(h("p", { class: "hint", text: t("这个提问要在 Agent 自己的界面里回答。") }));
     } else if (item.approval_id) {
       drafts.delete(item.approval_id);
       node.append(h("p", { class: "approval-state", text: resolutionText(item, Boolean(status.found)) }));
@@ -317,7 +318,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     const draft = drafts.get(item.approval_id) || new Map();
     drafts.set(item.approval_id, draft);
     const viewedEpoch = epoch;
-    const submit = h("button", { class: "button primary", type: "submit", disabled: status.busy }, icon("check"), "提交回答");
+    const submit = h("button", { class: "button primary", type: "submit", disabled: status.busy }, icon("check"), t("提交回答"));
     const chosen = () => {
       const answers = {};
       for (const question of status.questions) {
@@ -365,7 +366,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
         "fieldset",
         { class: "question", disabled: status.busy },
         h("legend", { class: "question-title" }, question.header ? h("span", { class: "question-header", text: question.header }) : null,
-          question.title, multi ? h("span", { class: "hint", text: "（可多选）" }) : null),
+          question.title, multi ? h("span", { class: "hint", text: t("（可多选）") }) : null),
       );
       question.options.forEach((option, choice) => {
         block.append(h(
@@ -383,8 +384,8 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
           type: "text",
           maxLength: 4096,
           value: state.text,
-          placeholder: withOptions ? "其他回答" : "写下你的回答",
-          "aria-label": withOptions ? "其他回答" : question.title,
+          placeholder: withOptions ? t("其他回答") : t("写下你的回答"),
+          "aria-label": withOptions ? t("其他回答") : question.title,
         });
         const pickOther = () => {
           if (other) other.checked = true;
@@ -396,7 +397,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
         });
         if (other) {
           field.addEventListener("focus", pickOther);
-          other.setAttribute("aria-label", "其他回答");
+          other.setAttribute("aria-label", t("其他回答"));
           other.addEventListener("change", () => { if (other.checked) field.focus(); });
           block.append(h("div", { class: "answer-option is-other" }, other, field));
         } else {
@@ -409,7 +410,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       "div",
       { class: "question-actions" },
       submit,
-      item.blocking === false ? h("span", { class: "hint", text: "Agent 没有停下来等这个回答" }) : null,
+      item.blocking === false ? h("span", { class: "hint", text: t("Agent 没有停下来等这个回答") }) : null,
     ));
     sync();
     return form;
@@ -418,7 +419,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
   function questionView(question, answers, live) {
     let after = null;
     if (Array.isArray(answers) && answers.length) {
-      after = h("p", { class: "question-answer" }, "回答：", h("strong", { text: answers.join("；") }));
+      after = h("p", { class: "question-answer" }, t("回答："), h("strong", { text: answers.join(LANGUAGE === "zh" ? "；" : "; ") }));
     } else if (live && question.options.length) {
       after = h("ul", { class: "answer-list" }, question.options.map((option) => h("li", { text: option.label })));
     }
@@ -443,7 +444,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     const session = store.selected();
     if (presenceOnly(session)) {
       tail.replaceChildren(h("div", { class: "empty" },
-        h("p", { class: "hint", text: "请在原生终端查看对话或继续操作。" })));
+        h("p", { class: "hint", text: t("请在原生终端查看对话或继续操作。") })));
       return;
     }
     const transcript = store.items(key);
@@ -466,7 +467,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     const last = items[items.length - 1];
     const streaming = last && last.type === "message" && last.streaming;
     if (session && session.lifecycle === "active" && BUSY.has(session.activity) && !streaming) {
-      nodesInTail.push(h("div", { class: "working" }, dots(), session.activity === "starting" ? "正在启动" : "工作中"));
+      nodesInTail.push(h("div", { class: "working" }, dots(), session.activity === "starting" ? t("正在启动") : t("工作中")));
     }
     if (session) {
       // Prompts waiting for this turn to end sit by the composer, oldest first.
@@ -479,8 +480,8 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       nodesInTail.push(h(
         "div",
         { class: "empty" },
-        h("p", { class: "empty-title", text: "还没有新的活动" }),
-        h("p", { class: "hint", text: `连接之后的消息、工具调用和批准会出现在这里。${historyHint(session)}` }),
+        h("p", { class: "empty-title", text: t("还没有新的活动") }),
+        h("p", { class: "hint", text: `${t("连接之后的消息、工具调用和批准会出现在这里。")}${LANGUAGE === "zh" ? "" : " "}${historyHint(session)}` }),
       ));
     }
     // 原地保留未变化的卡片；replaceChildren 会让仍在使用的输入框和按钮失焦。
@@ -500,32 +501,32 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     const failed = item.status === "failed";
     const usable = store.canControl(session) && !store.state.acting.has(item.command_id);
     const button = (text, click, disabled) => h("button", { class: "link-button", type: "button", text, disabled, on: { click } });
-    const note = h("p", { class: "msg-state", text: `${item.attachment ? "带附件 · " : ""}${queueText(item)}` });
+    const note = h("p", { class: "msg-state", text: `${item.attachment ? t("带附件 · ") : ""}${queueText(item)}` });
     if (failed) {
       const clear = () => {
         if (!dismissed.has(target)) dismissed.set(target, new Set());
         dismissed.get(target).add(item.id);
         follow(renderTail);
       };
-      if (item.text) note.append(button("放回输入框", () => { actions.putBack(target, item.text); clear(); }, false));
-      note.append(button("移除", clear, false));
+      if (item.text) note.append(button(t("放回输入框"), () => { actions.putBack(target, item.text); clear(); }, false));
+      note.append(button(t("移除"), clear, false));
     } else {
-      if (actionOf(session, "steer_prompt").state === "available") note.append(button("立即发送", () => actions.steerQueued(session, item), !usable));
-      note.append(button("撤回", () => actions.withdraw(session, item), !usable));
+      if (actionOf(session, "steer_prompt").state === "available") note.append(button(t("立即发送"), () => actions.steerQueued(session, item), !usable));
+      note.append(button(t("撤回"), () => actions.withdraw(session, item), !usable));
     }
     return h("div", { class: `msg user ${failed ? "is-failed" : "is-queued"}` },
-      h("div", { class: "bubble", text: item.text || "附件" }), note);
+      h("div", { class: "bubble", text: item.text || t("附件") }), note);
   }
 
   function pending(prompt) {
     const target = key;
     const words = {
-      sending: "发送中", sent: "已发送", queued: "已排队", unknown: "结果未知，请查看 Agent", failed: prompt.reason || "未送达",
+      sending: t("发送中"), sent: t("已发送"), queued: t("已排队"), unknown: t("结果未知，请查看 Agent"), failed: prompt.reason || t("未送达"),
     };
     const note = h("p", { class: "msg-state", text: words[prompt.status] || "" });
     if (prompt.status === "failed" || prompt.status === "unknown") {
       note.append(h("button", {
-        class: "link-button", type: "button", text: "移除",
+        class: "link-button", type: "button", text: t("移除"),
         on: { click: () => store.removePending(target, prompt.commandId) },
       }));
     }
@@ -542,8 +543,8 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       "div",
       { class: "hero" },
       h("img", { src: "/assets/icon.svg", alt: "", width: "40", height: "40" }),
-      h("h2", { text: "还没有可交互的会话" }),
-      h("p", { text: "从会话菜单新建会话，或在电脑的项目目录启动 Agent。" }),
+      h("h2", { text: t("还没有可交互的会话") }),
+      h("p", { text: t("从会话菜单新建会话，或在电脑的项目目录启动 Agent。") }),
       h("div", { class: "commands" }, commands.map((command) => h("code", { text: command }))),
     );
   }
@@ -640,8 +641,8 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       renderTail();
     });
     // The transcript is not a live region, so the few changes worth hearing are said once.
-    if (arrived && item.type === "approval") actions.announce("有新的批准请求");
-    else if (arrived && item.type === "input") actions.announce("Agent 在提问");
+    if (arrived && item.type === "approval") actions.announce(t("有新的批准请求"));
+    else if (arrived && item.type === "input") actions.announce(t("Agent 在提问"));
     else if (arrived && item.type === "turn") actions.announce(outcomeText(item));
     else if (op === "upsert" && item && item.type === "queued" && item.status === "failed") actions.announce(queueText(item));
   });

@@ -31,6 +31,7 @@ from deskhelm_protocol import (
     ApprovalOverflow, ApprovalSupport, CapabilityMatrix, EffectKind, EffectOutcome, FactKind,
     Failure, InputSupport, OpenRequest, RequestKind, RuntimeIdentity, SessionKey,
 )
+from deskhelm_protocol.language import tr
 from deskhelm_protocol.model import MAX_DETAIL_CHARS, MAX_TEXT_CHARS, identity_field
 from deskhelm_protocol.paths import runtime_directory
 
@@ -129,7 +130,7 @@ def _model_label(model: str) -> str:
 
 def _alias_label(alias: str) -> str:
     if alias == "default":
-        return "默认（推荐）"
+        return tr("默认（推荐）")
     if _CLAUDE_MODEL.search(alias):
         return _model_label(alias)
     base, bracket, rest = alias.partition("[")
@@ -932,7 +933,7 @@ class LiveClaude:
             items = questions(message.get("questions"))
             if not items or self.capabilities.user_input is not InputSupport.ANSWERABLE:
                 return None
-            request = OpenRequest(provider_ref, RequestKind.INPUT, "Claude 在提问", expires, True, questions=items)
+            request = OpenRequest(provider_ref, RequestKind.INPUT, tr("Claude 在提问"), expires, True, questions=items)
             content = {"questions": list(items)}
         else:
             detail = message.get("detail")
@@ -944,7 +945,7 @@ class LiveClaude:
                 # 只用本会话已发送附件的精确路径替换 Read 详情。不可改写待审批命令。
                 if tool != "Read" or detail not in self._uploads:
                     return None
-                detail = f"DeskHelm 上传的附件：{self._uploads[detail]}"
+                detail = tr("DeskHelm 上传的附件：{detail}", detail=self._uploads[detail])
             request = OpenRequest(provider_ref, RequestKind.APPROVAL, f"Allow {tool}?", expires, True, detail)
             content = {"detail": detail}
         permit = _Permission(request, time.monotonic() + _APPROVAL_SECONDS)

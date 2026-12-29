@@ -1,4 +1,5 @@
 import { h } from "./dom.js";
+import { t } from "./i18n.js";
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_PIXELS = 16 * 1024 * 1024;
@@ -116,22 +117,22 @@ function localImage(key, ref, size, controller) {
 }
 
 function errorText(error) {
-  if (error.message === "404") return "图片已过期，请在电脑上查看";
-  if (error.message === "503") return "图片服务繁忙，请稍后再试";
-  return "图片无法显示";
+  if (error.message === "404") return t("图片已过期，请在电脑上查看");
+  if (error.message === "503") return t("图片服务繁忙，请稍后再试");
+  return t("图片无法显示");
 }
 
 function viewOriginal(button, load, label) {
   const controller = new AbortController();
-  const stage = h("div", { class: "image-stage", role: "status", text: "正在加载原图…", tabIndex: 0 });
+  const stage = h("div", { class: "image-stage", role: "status", text: t("正在加载原图…"), tabIndex: 0 });
   const zoom = (text, factor) => h("button", {
     type: "button", class: "button", text, disabled: true,
     on: { click: () => resize(factor) },
   });
-  const smaller = zoom("缩小", 0.75);
-  const larger = zoom("放大", 1.5);
-  const fit = zoom("适应窗口", 0);
-  const close = h("button", { type: "button", class: "button", text: "关闭", on: { click: () => dialog.close() } });
+  const smaller = zoom(t("缩小"), 0.75);
+  const larger = zoom(t("放大"), 1.5);
+  const fit = zoom(t("适应窗口"), 0);
+  const close = h("button", { type: "button", class: "button", text: t("关闭"), on: { click: () => dialog.close() } });
   const dialog = h("dialog", { class: "image-viewer", "aria-label": label },
     h("div", { class: "image-bar" }, h("strong", { text: label }), smaller, larger, fit, close), stage);
   let scale = 1;
@@ -208,7 +209,7 @@ export function sessionImages(follow) {
         .catch(error => {
           if (entry.request !== request || !button.isConnected) return;
           observer.unobserve(button);
-          entry.caption.textContent = error.message === "413" ? `查看原图 · ${entry.label}` : errorText(error);
+          entry.caption.textContent = error.message === "413" ? t("查看原图 · {name}", { name: entry.label }) : errorText(error);
           if (error.message === "404") {
             button.disabled = true;
             button.setAttribute("aria-label", entry.caption.textContent);
@@ -227,10 +228,10 @@ export function sessionImages(follow) {
 
   function preview(key, image, alt) {
     const { ref } = image;
-    const label = alt || image.name || "会话图片";
-    const caption = h("span", { text: `查看原图 · ${label}` });
+    const label = alt || image.name || t("会话图片");
+    const caption = h("span", { text: t("查看原图 · {name}", { name: label }) });
     const button = h("button", {
-      type: "button", class: "session-image", title: label, "aria-label": `查看原图 · ${label}`, "aria-haspopup": "dialog",
+      type: "button", class: "session-image", title: label, "aria-label": t("查看原图 · {name}", { name: label }), "aria-haspopup": "dialog",
       on: { click: () => {
         open(button, controller => localImage(key, ref, "original", controller), label);
       } },
@@ -261,8 +262,8 @@ export function sessionImages(follow) {
 export function imagePreview(alt, value, open) {
   const url = imageUrl(value);
   if (!url) return null;
-  const label = alt.trim() || "外部图片";
-  const button = h("button", { class: "link-button", type: "button", text: "查看图片", "aria-expanded": "false" });
+  const label = alt.trim() || t("外部图片");
+  const button = h("button", { class: "link-button", type: "button", text: t("查看图片"), "aria-expanded": "false" });
   const caption = h("span", { text: `${label} · ${url.hostname}` });
   const status = h("span", { class: "image-status", role: "status" });
   const preview = h("span", { class: "image-preview" }, button, " ", caption, status);
@@ -271,31 +272,31 @@ export function imagePreview(alt, value, open) {
     button.setAttribute("aria-label", `${text} · ${caption.textContent}`);
     button.setAttribute("aria-expanded", String(expanded));
   };
-  setAction("查看图片", false);
+  setAction(t("查看图片"), false);
   let image;
   button.addEventListener("click", async () => {
     if (image) {
       image.hidden = !image.hidden;
-      setAction(image.hidden ? "查看图片" : "收起图片", !image.hidden);
+      setAction(image.hidden ? t("查看图片") : t("收起图片"), !image.hidden);
       return;
     }
     if (button.hasAttribute("aria-disabled")) return;
     button.setAttribute("aria-disabled", "true");
-    status.textContent = "正在加载图片…";
+    status.textContent = t("正在加载图片…");
     try {
       const blob = await fetchImage(url, new AbortController());
       if (!preview.isConnected) return;
       const thumbnail = await decode(blob, alt);
       if (!preview.isConnected) return;
       image = open ? h("button", {
-        class: "external-image", type: "button", "aria-haspopup": "dialog", "aria-label": `查看原图 · ${label}`,
+        class: "external-image", type: "button", "aria-haspopup": "dialog", "aria-label": t("查看原图 · {name}", { name: label }),
         on: { click: () => open(image, async () => blob, label) },
       }, thumbnail) : thumbnail;
       preview.append(image);
-      setAction("收起图片", true);
+      setAction(t("收起图片"), true);
       status.textContent = "";
     } catch {
-      status.textContent = "图片无法显示";
+      status.textContent = t("图片无法显示");
     } finally {
       button.removeAttribute("aria-disabled");
     }

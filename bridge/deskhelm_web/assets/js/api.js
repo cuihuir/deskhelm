@@ -1,5 +1,6 @@
 // The page's only network code: one event stream and JSON requests.
 
+import { LANGUAGE, LANGUAGE_HEADER } from "./i18n.js";
 import { setWords } from "./text.js";
 
 export function openStream(store) {
@@ -35,7 +36,7 @@ export function openStream(store) {
   };
 
   function start() {
-    const opened = new EventSource("/api/events");
+    const opened = new EventSource(`/api/events?lang=${LANGUAGE}`);
     source = opened;
     const active = () => !leaving && opened === source;
     opened.addEventListener("snapshot", read((payload) => {
@@ -60,7 +61,7 @@ export function openStream(store) {
 
   async function refused(active) {
     try {
-      const response = await fetch("/api/ping", { cache: "no-store" });
+      const response = await fetch("/api/ping", { cache: "no-store", headers: LANGUAGE_HEADER });
       if (response.status === 401 && active()) {
         store.setStream("signed_out");
         return;
@@ -78,7 +79,7 @@ export function openStream(store) {
 // One subagent's transcript: a snapshot, then patches with revisions of their
 // own. A skipped revision or a dropped stream starts again from a snapshot.
 export function openAgentStream(key, agent, handlers) {
-  const url = "/api/agent/events?" + new URLSearchParams({ key, agent });
+  const url = "/api/agent/events?" + new URLSearchParams({ key, agent, lang: LANGUAGE });
   let source = null;
   let timer = 0;
   let rev = -1;
@@ -131,7 +132,7 @@ export async function control(body) {
   try {
     const response = await fetch("/api/control", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...LANGUAGE_HEADER },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(body.attachment ? 65000 : 15000),
     });
@@ -150,7 +151,7 @@ export async function control(body) {
 export async function catalog(session) {
   const query = new URLSearchParams(sessionFields(session));
   try {
-    const response = await fetch(`/api/catalog?${query}`, { cache: "no-store" });
+    const response = await fetch(`/api/catalog?${query}`, { cache: "no-store", headers: LANGUAGE_HEADER });
     const payload = await response.json().catch(() => ({}));
     return { ok: response.ok, payload };
   } catch (error) {
@@ -164,7 +165,8 @@ async function launchRequest(path, body = null) {
     const response = await fetch(path, {
       cache: "no-store",
       signal: AbortSignal.timeout(8000),
-      ...(body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+      headers: LANGUAGE_HEADER,
+      ...(body ? { method: "POST", headers: { "Content-Type": "application/json", ...LANGUAGE_HEADER }, body: JSON.stringify(body) } : {}),
     });
     if (response.status === 401) return { error: "unauthorized" };
     const result = await response.json();

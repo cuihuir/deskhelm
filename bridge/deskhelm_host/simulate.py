@@ -29,6 +29,7 @@ from deskhelm_protocol import (
     RuntimeIdentity,
     SessionKey,
 )
+from deskhelm_protocol.language import tr
 from deskhelm_protocol.paths import default_socket_path
 
 from .bridge_process import bridge_protocol, ensure_bridge
@@ -138,13 +139,13 @@ class DemoSession:
             self._step()
             if any(word in text.lower() for word in APPROVAL_WORDS) and not self._approved(number):
                 self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": "command", "phase": "complete", "status": "declined"})
-                self._reply(f"reply-{number}", "这一步被拒绝了，没有执行。")
+                self._reply(f"reply-{number}", tr("这一步被拒绝了，没有执行。"))
             else:
                 self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": "command", "phase": "output", "stream": "stdout"}, {"text": "demo"})
                 self._emit(FactKind.TOOL, {"tool_ref": tool_ref, "label": "command", "phase": "complete",
                                            "exit_code": 0, "status": "completed"})
                 self._step()
-                self._reply(f"reply-{number}", f"这是模拟会话的回复。你说：{text}")
+                self._reply(f"reply-{number}", tr("这是模拟会话的回复。你说：{said}", said=text))
             meta: dict[str, Any] = {"status": "completed", "turn_ref": command_id}
         except _Interrupted:
             meta = {"status": "interrupted", "turn_ref": command_id}
@@ -156,7 +157,7 @@ class DemoSession:
             self._emit(FactKind.TURN_TERMINAL, meta)
 
     def _approved(self, number: int) -> bool:
-        request = OpenRequest(f"demo-approval-{number}", RequestKind.APPROVAL, "请求使用工具 command",
+        request = OpenRequest(f"demo-approval-{number}", RequestKind.APPROVAL, tr("请求使用工具 command"),
                               self._clock() + APPROVAL_WINDOW_MS, True, DEMO_COMMAND)
         with self._lock:
             # An interrupt sets both events under this lock, so none is lost.

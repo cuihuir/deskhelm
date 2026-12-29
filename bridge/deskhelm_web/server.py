@@ -40,6 +40,7 @@ from deskhelm_client.transcript import Transcript
 from deskhelm_host.attachments import MAX_FILE_BYTES, AttachmentError, stage_attachment
 from deskhelm_host.images import media_type, read_image
 from deskhelm_protocol import SessionKey
+from deskhelm_protocol.language import LANGUAGES, language, tr
 from deskhelm_protocol.model import ACCESS_MODES, MAX_IDENTITY_CHARS, MAX_LABEL_CHARS, MAX_TEXT_CHARS, answers_field
 
 from .directories import Directory
@@ -49,7 +50,7 @@ from .launch import NativeLaunch
 # More than the Bridge's session limit, so a session that just left still fits.
 MAX_TRANSCRIPTS = 64
 # The shared wording travels with each snapshot, so the page keeps no copy.
-WORDS = {
+_TABLES = {
     "result": RESULT_TEXT,
     "activity": ACTIVITY_TEXT,
     "outcome": OUTCOME_TEXT,
@@ -59,6 +60,8 @@ WORDS = {
     "queue": QUEUE_TEXT,
     "tool_status": TOOL_STATUS_TEXT,
 }
+WORDS = {lang: {name: {code: tr(text, lang) for code, text in table.items()} for name, table in _TABLES.items()}
+         for lang in LANGUAGES}
 _SEPARATOR = "\u001f"
 _CLAUDE_NATIVE_ID = re.compile(r"native-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})")
 _CATALOG_FIELDS = (
@@ -312,16 +315,22 @@ class WebSurface(WebHttp):
     def _snapshot_locked(self) -> dict[str, Any]:
         payload = self._sessions_locked()
         payload["transcripts"] = {_joined(key): transcript.items() for key, transcript in self._transcripts.items()}
-        payload["words"] = WORDS
         return payload
 
-    def sessions_payload(self) -> dict[str, Any]:
+    def sessions_payload(self, lang: str | None = None) -> dict[str, Any]:
         with self._lock:
-            return self._sessions_locked()
+            return self.worded(self._sessions_locked(), lang)
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, lang: str | None = None) -> dict[str, Any]:
         with self._lock:
-            return self._snapshot_locked()
+            return self.worded(self._snapshot_locked(), lang)
+
+    def worded(self, payload: dict[str, Any], lang: str | None) -> dict[str, Any]:
+        lang = lang or language()
+        payload = {**payload, "sessions": [_worded_session(view, lang) for view in payload["sessions"]]}
+        if "transcripts" in payload:
+            payload["words"] = WORDS[lang]
+        return payload
 
     # Browser to Bridge -------------------------------------------------
 
@@ -347,7 +356,7 @@ class WebSurface(WebHttp):
                 rejection = "unsupported"
             if rejection:
                 return 200, {"command_id": command_id, "status": "rejected", "code": rejection,
-                             "duplicate": False, "message": result_text(rejection)}
+                             "duplicate": False, "message": result_text(rejection, self.language(request))}
             try:
                 payload["attachment"] = stage_attachment(value["attachment"], self.client.client_id, key, command_id)
             except AttachmentError as error:
@@ -356,13 +365,13 @@ class WebSurface(WebHttp):
                 return 503, {"error": "attachment_unavailable"}
         result = self.client.command(kind, key, payload, command_id=command_id)
         if result.code == "bridge_unavailable":
-            return 503, {"error": "bridge_unavailable", "message": result_text(result.code)}
+            return 503, {"error": "bridge_unavailable", "message": result_text(result.code, self.language(request))}
         return 200, {
             "command_id": result.command_id,
             "status": result.status,
             "code": result.code,
             "duplicate": result.duplicate,
-            "message": result_text(result.code),
+            "message": result_text(result.code, self.language(request)),
         }
 
     def _launch_get(self, request: BaseHTTPRequestHandler, path: str, operator: str) -> tuple[int, dict[str, Any]]:
@@ -624,19 +633,25 @@ def _session_view(key: SessionKey, view: dict[str, Any], updated_at: int, previe
     }
     if info:
         payload["session_info"] = info
-        mode = "后台" if info["mode"] == "background" else "前台"
-        payload["label"] += " · " + mode
-        if info["title"]:
-            payload["label"] += " · " + info["title"]
-        if capabilities.get("presence_only"):
-            state = {"busy": "运行中", "idle": "空闲", "waiting": "等待输入"}.get(info["status"])
-            if state:
-                payload["label"] += " · " + state
     if key.agent_id == "claude" and capabilities.get("presence_only") is True and view.get("lifecycle") == "active":
         native_id = _CLAUDE_NATIVE_ID.fullmatch(key.session_id)
         if native_id:
             payload["terminal_handoff"] = {
-                "message": "先复制命令。等任务结束后退出 Claude Code，在原项目目录运行该命令。",
                 "command": f"deskhelm agent claude resume {native_id[1]}",
             }
     return payload
+
+
+def _worded_session(view: dict[str, Any], lang: str) -> dict[str, Any]:
+    view = dict(view)
+    if info := view.get("session_info"):
+        parts = [view["label"], tr("后台" if info["mode"] == "background" else "前台", lang), info["title"]]
+        if view["capabilities"].get("presence_only"):
+            state = {"busy": "运行中", "idle": "空闲", "waiting": "等待输入"}.get(info["status"])
+            parts.append(tr(state, lang) if state else "")
+        view["label"] = " · ".join(filter(None, parts))
+    if handoff := view.get("terminal_handoff"):
+        view["terminal_handoff"] = {
+            "message": tr("先复制命令。等任务结束后退出 Claude Code，在原项目目录运行该命令。", lang), **handoff,
+        }
+    return view

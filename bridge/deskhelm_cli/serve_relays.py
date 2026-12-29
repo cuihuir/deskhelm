@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import ExitStack
+from deskhelm_protocol.language import Later, language, tr
 import json
 from pathlib import Path
 from threading import Event, Thread
@@ -28,7 +29,7 @@ class Forward:
         self.tunnel = tunnel
         self.stop = Event()
         self.ready = Event()
-        self.status = "正在连接"
+        self.status = Later("正在连接")
         self.worker = Thread(target=self._run, name="deskhelm-relay")
         self.worker.start()
 
@@ -46,11 +47,11 @@ class Forward:
                     pass
                 self.ready.clear()
                 self.web.clear_pairing()
-            self.status = f"{self.tunnel.reason or '未连接'}，{delay} 秒后重试"
+            self.status = Later("{reason}，{delay} 秒后重试", reason=self.tunnel.reason or Later("未连接"), delay=delay)
             if self.stop.wait(delay):
                 return
             delay = min(delay * 2, _MAX_RETRY_SECONDS)
-            self.status = "正在重连"
+            self.status = Later("正在重连")
 
     def close(self) -> None:
         self.stop.set()
@@ -68,7 +69,7 @@ def _load(path: Path) -> tuple[dict[str, bool], str]:
     except FileNotFoundError:
         return {}, ""
     except (OSError, ValueError, RecursionError):
-        return {}, "无法安全读取网关选择，本次未自动连接公网。"
+        return {}, Later("无法安全读取网关选择，本次未自动连接公网。")
 
 
 class RelayMenu:
@@ -121,7 +122,7 @@ class RelayMenu:
             source = self.launchers[name]
             config = relay_invite.load(source) if self.invites else saved_relay(source)
             if config is None:
-                raise RuntimeError("网关配置已移除")
+                raise RuntimeError(tr("网关配置已移除"))
             self.addresses[name] = f"{config.relay}:{config.port}"
             public = self.create(config.relay, config.port)
             with ExitStack() as opening:
@@ -145,9 +146,9 @@ class RelayMenu:
     def connect(self, name: str) -> None:
         """Enable a gateway, or try an enabled one again."""
         if name not in self.launchers:
-            raise ValueError("找不到这个网关，请刷新列表。")
+            raise ValueError(tr("找不到这个网关，请刷新列表。"))
         if self.paused:
-            raise ValueError("远程访问已暂停，恢复后才能连接网关。")
+            raise ValueError(tr("远程访问已暂停，恢复后才能连接网关。"))
         forward = self.forwards.get(name)
         if forward is not None:
             if forward.ready.is_set():
@@ -180,7 +181,7 @@ class RelayMenu:
 
     def disable(self, name: str) -> None:
         if name not in self.launchers:
-            raise ValueError("找不到这个网关，请刷新列表。")
+            raise ValueError(tr("找不到这个网关，请刷新列表。"))
         self._save(name, False)
         self.errors.pop(name, None)
         forward = self.forwards.pop(name, None)
@@ -201,22 +202,22 @@ class RelayMenu:
     def state(self, name: str) -> str:
         forward = self.forwards.get(name)
         if forward is not None:
-            return "已连接" if forward.ready.is_set() else forward.status
+            return tr("已连接") if forward.ready.is_set() else str(forward.status)
         if name in self.errors:
-            return self.errors[name]
+            return str(self.errors[name])
         if not self.enabled(name):
-            return "已停用"
+            return tr("已停用")
         if self.paused:
-            return "已暂停"
-        return "本次已跳过" if self.skip else "未连接"
+            return tr("已暂停")
+        return tr("本次已跳过") if self.skip else tr("未连接")
 
     def summary(self) -> str:
         if self.notice:
-            return self.notice
+            return str(self.notice)
         if not self.launchers:
-            return "尚未配置"
+            return tr("尚未配置")
         on = [name for name in self.launchers if self.enabled(name) or name in self.forwards]
-        return "；".join(f"{name or '默认'} {self.state(name)}" for name in on) or f"{len(self.launchers)} 个，均已停用"
+        return ("；" if language() == "zh" else "; ").join(f"{name or tr('默认')} {self.state(name)}" for name in on) or tr("{n} 个，均已停用", n=len(self.launchers))
 
     def listener(self) -> LanSurface | None:
         """The selected gateway's listener, while the phone can reach it."""
@@ -225,10 +226,10 @@ class RelayMenu:
 
     def _title(self, name: str) -> str:
         address = self.addresses.get(name)
-        return (name or "默认网关") + (f"  {address}" if address else "")
+        return (name or tr("默认网关")) + (f"  {address}" if address else "")
 
     def show(self) -> None:
-        print("\033[2J\033[HDeskHelm  ·  公网网关\n")
+        print("\033[2J\033[H" + tr("DeskHelm  ·  公网网关\n"))
         if self.notice:
             print(self.notice, end="\n\n")
         name = self.selected
@@ -236,24 +237,24 @@ class RelayMenu:
             print(f"{self._title(name)}  ·  {self.state(name)}\n")
             if name in self.forwards:
                 if self.forwards[name].ready.is_set():
-                    print("  1  配对二维码")
-                print("  2  停用，断开经此网关连接的手机")
+                    print(tr("  1  配对二维码"))
+                print(tr("  2  停用，断开经此网关连接的手机"))
             elif self.paused:
-                print("  远程访问已暂停，返回后选 8 恢复。")
+                print(tr("  远程访问已暂停，返回后选 8 恢复。"))
                 if self.enabled(name):
-                    print("  2  停用")
+                    print(tr("  2  停用"))
             elif self.enabled(name):
-                print("  1  重试连接" if name in self.errors else "  1  连接")
-                print("  2  停用")
+                print(tr("  1  重试连接") if name in self.errors else tr("  1  连接"))
+                print(tr("  2  停用"))
             else:
-                print("  1  启用，以后运行 deskhelm 时自动连接")
+                print(tr("  1  启用，以后运行 deskhelm 时自动连接"))
         elif self.launchers:
-            print("输入编号，启用、停用或配对。已配对的手机无需重新扫码。\n")
+            print(tr("输入编号，启用、停用或配对。已配对的手机无需重新扫码。\n"))
             for number, name in enumerate(self.launchers, 10):
                 print(f" {number}  {self._title(name)}（{self.state(name)}）")
         else:
-            print("尚未配置网关。用 deskhelm relay setup USER@公网IPv4 部署。")
-        print("  0  返回\n  q  停止服务")
+            print(tr("尚未配置网关。用 deskhelm relay setup USER@公网IPv4 部署。"))
+        print(tr("  0  返回\n  q  停止服务"))
 
     def finished(self, command: str) -> str:
         """Handle one line. Return "back" to leave, "pair" to show the QR, or nothing."""

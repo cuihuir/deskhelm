@@ -122,7 +122,7 @@ class ServeTests(unittest.TestCase):
             console = _Console()
             console.start(self.args, stack)
             self.assertIsNone(console.web)
-            self.assertIn("占用", console.status["web"])
+            self.assertIn("占用", str(console.status["web"]))
             self.assertIs(console.lan, lan.return_value)
             load.assert_not_called()
         lan.return_value.close.assert_called_once()
@@ -174,7 +174,7 @@ class ServeTests(unittest.TestCase):
             tunnel.connect.return_value = False
             tunnel.connected = False
             deadline = time.monotonic() + 2
-            while forward.status == "正在连接" and time.monotonic() < deadline:
+            while str(forward.status) == "正在连接" and time.monotonic() < deadline:
                 time.sleep(0.02)
             self.assertFalse(forward.ready.is_set())
             self.assertIsNone(public._credentials.enroll(relay_code))

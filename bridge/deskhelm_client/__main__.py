@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 from deskhelm_protocol import SessionKey
+from deskhelm_protocol.language import tr
 from deskhelm_protocol.paths import default_socket_path
 
 from .connection import BridgeClient
@@ -38,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if result.accepted else 1
         state = client.console()
         if not state.sessions:
-            print("没有会话")
+            print(tr("没有会话"))
         for key, view in state.sessions.items():
             marker = "*" if key == state.focus else " "
             runtime = view.get("runtime", {}).get("runtime_name", "")

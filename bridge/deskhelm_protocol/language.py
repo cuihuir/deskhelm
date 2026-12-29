@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 
 from .english import ENGLISH
 
 LANGUAGES = ("zh", "en")
+_ASKED: ContextVar[str] = ContextVar("deskhelm_language", default="")
 
 
 def language() -> str:
-    """This computer's language."""
+    """The language being answered in, or this computer's."""
+    if asked := _ASKED.get():
+        return asked
     explicit = os.environ.get("DESKHELM_LANGUAGE", "")
     if explicit in LANGUAGES:
         return explicit
@@ -18,6 +24,16 @@ def language() -> str:
         if value := os.environ.get(name):
             return "zh" if value.lower().startswith("zh") else "en"
     return "en"
+
+
+@contextmanager
+def speaking(lang: object) -> Iterator[None]:
+    """Answer one request in its language; anything else keeps this computer's."""
+    token = _ASKED.set(lang if lang in LANGUAGES else "")
+    try:
+        yield
+    finally:
+        _ASKED.reset(token)
 
 
 def accepted(header: str | None) -> str:
@@ -39,3 +55,13 @@ def tr(text: str, lang: str | None = None, /, **values: object) -> str:
     if (lang or language()) == "en":
         text = ENGLISH.get(text, text)
     return text.format(**values) if values else text
+
+
+class Later:
+    """A text kept for later, worded in the language of whoever reads it."""
+
+    def __init__(self, text: str, /, **values: object) -> None:
+        self._text, self._values = text, values
+
+    def __str__(self) -> str:
+        return tr(self._text, **self._values)

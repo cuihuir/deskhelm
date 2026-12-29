@@ -239,7 +239,7 @@ class ReopenTests(unittest.TestCase):
         self.project.mkdir()
         restored = RootMenu(self.path, [], [], apply)
         self.assertFalse(restored.roots)
-        self.assertIn("失效", restored.notice)
+        self.assertIn("失效", str(restored.notice))
 
     def test_reopen_discards_unfinished_permission_changes(self):
         terminal = self.terminal(*self.options)

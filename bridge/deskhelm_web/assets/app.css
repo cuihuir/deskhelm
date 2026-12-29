@@ -213,6 +213,13 @@ button:disabled { cursor: default; opacity: 0.5; }
 }
 .connection { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .connection span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connection { flex: 1; }
+#language {
+  max-width: 96px; padding: 4px 2px; color: var(--text-3); background: transparent; border: 0; border-radius: 8px;
+  font: inherit; cursor: pointer;
+}
+#language:hover { color: var(--text); }
+#language option { color: var(--text); background: var(--panel); }
 #theme-toggle .theme-dark { display: none; }
 :root[data-theme="light"] #theme-toggle .theme-dark { display: block; }
 :root[data-theme="light"] #theme-toggle .theme-light { display: none; }

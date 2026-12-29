@@ -7,6 +7,7 @@ import { h, icon } from "../dom.js";
 import { patchItems, storageGet, storageSet } from "../store.js";
 import { AGENT_STATUS, agentName } from "../text.js";
 import { mountTranscript } from "./transcript.js";
+import { t } from "../i18n.js";
 
 const WIDTH_KEY = "deskhelm-web-agents-width";
 const MIN_WIDTH = 360;
@@ -49,13 +50,13 @@ function readOnlyStore(key) {
 
 export function mountAgents(store, root, actions) {
   const app = document.getElementById("app");
-  const tabs = h("div", { class: "agent-tabs", role: "tablist", "aria-label": "子代理" });
-  const about = h("details", { class: "agent-task" }, h("summary", { text: "任务说明" }), h("p", { dir: "auto" }));
+  const tabs = h("div", { class: "agent-tabs", role: "tablist", "aria-label": t("子代理") });
+  const about = h("details", { class: "agent-task" }, h("summary", { text: t("任务说明") }), h("p", { dir: "auto" }));
   const notice = h("p", { class: "hint agent-notice", role: "status", hidden: true });
   const stage = h("div", { class: "stage", id: "agent-stage", role: "tabpanel" });
   const grip = h("div", { class: "agents-grip", role: "separator", tabIndex: 0, "aria-orientation": "vertical",
-    "aria-label": "调整子代理面板宽度", title: "拖动调整宽度，双击恢复" });
-  const close = h("button", { class: "icon-button", type: "button", title: "关闭", "aria-label": "关闭子代理",
+    "aria-label": t("调整子代理面板宽度"), title: t("拖动调整宽度，双击恢复") });
+  const close = h("button", { class: "icon-button", type: "button", title: t("关闭"), "aria-label": t("关闭子代理"),
     on: { click: () => hide() } }, icon("close"));
   root.replaceChildren(grip, h("header", { class: "agents-head" }, tabs, close), about, notice, stage);
 
@@ -87,15 +88,15 @@ export function mountAgents(store, root, actions) {
     stop();
     shown = `${session.key}\n${agent.ref}`;
     const scroller = h("div", { class: "scroller" });
-    const list = h("div", { class: "transcript", role: "region", "aria-label": `${agentName(agent)} 的记录` });
-    const jump = h("button", { class: "jump", type: "button", hidden: true }, icon("down"), "最新");
+    const list = h("div", { class: "transcript", role: "region", "aria-label": t("{name} 的记录", { name: agentName(agent) }) });
+    const jump = h("button", { class: "jump", type: "button", hidden: true }, icon("down"), t("最新"));
     scroller.append(list);
     stage.replaceChildren(scroller, jump);
     const current = readOnlyStore(session.key);
     view = current;
     current.show(session, agent);
     notice.hidden = false;
-    notice.textContent = "正在读取…";
+    notice.textContent = t("正在读取…");
     let mounted = false;
     stream = openAgentStream(session.key, agent.ref, {
       snapshot(items) {
@@ -107,7 +108,7 @@ export function mountAgents(store, root, actions) {
       patch: (payload) => current.patch(payload),
       lost() {
         notice.hidden = false;
-        notice.textContent = "暂时读不到这个子代理的记录，正在重试…";
+        notice.textContent = t("暂时读不到这个子代理的记录，正在重试…");
       },
     });
   }
@@ -151,7 +152,7 @@ export function mountAgents(store, root, actions) {
     }
     stage.setAttribute("aria-labelledby", `agent-tab-${agent.ref}`);
     const parent = (session.agents || []).find((entry) => entry.ref === agent.parent);
-    const task = [parent ? `由「${agentName(parent)}」派出` : "", agent.role, agent.task].filter(Boolean).join("\n");
+    const task = [parent ? t("由「{name}」派出", { name: agentName(parent) }) : "", agent.role, agent.task].filter(Boolean).join("\n");
     about.hidden = !task;
     about.lastElementChild.textContent = task;
     if (shown !== `${session.key}\n${agent.ref}`) {
