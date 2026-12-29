@@ -999,6 +999,25 @@ def check_status_line(page: Page, mobile: Page, codex: ScriptedDriver, check: Ch
     check("an empty status line clears it without a prompt", codex.performed.empty())
 
 
+def check_waiting_first(page: Page, grok: ScriptedDriver, check: Check, shots: Path | None) -> None:
+    titles = page.locator("#session-list .group-title")
+    before = titles.all_text_contents()
+    row = page.locator("#session-list .session", has_text="Grok")
+    row.focus()
+    emit_ticket(grok, "wait-first", "Look at this", "approval")
+    first = page.locator("#session-list .group").first
+    first.locator(".group-title", has_text="需要处理").wait_for(timeout=5000)
+    check("a session that waits for the user comes first and names its project",
+          first.locator(".session").count() == 1 and first.locator(".session-name").text_content() == "Grok · deskhelm")
+    check("the moved row keeps the keyboard focus", row.evaluate("(node) => node === document.activeElement"))
+    if shots:
+        page.screenshot(path=str(shots / "waiting-first.png"))
+    grok.emit(FactKind.REQUEST_RESOLVED, {"provider_ref": "wait-first", "by": "native"})
+    page.locator("#session-list .group-title", has_text="需要处理").wait_for(state="detached", timeout=5000)
+    check("a settled session goes back to its project", titles.all_text_contents() == before)
+    forget(grok)
+
+
 def check_subagents(page: Page, mobile: Page, codex: ScriptedDriver, check: Check, shots: Path | None) -> None:
     chip = page.locator(".agents-chip")
     check("a session without subagents shows no count", chip.is_hidden())
@@ -1102,6 +1121,7 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
     access.select_option("read-only")
     check("权限可切回只读", codex.take(EffectKind.CONFIGURE).get("access") == "read-only")
     codex.emit(FactKind.CATALOG, content={"catalog": CATALOG})
+    check_waiting_first(page, drivers["grok"], check, shots)
     check_status_line(page, mobile, codex, check, shots)
     check_subagents(page, mobile, codex, check, shots)
 

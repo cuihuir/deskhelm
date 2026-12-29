@@ -1,7 +1,7 @@
-// The session list: grouped by project, in the order sessions opened, so a
-// row stays where it was while agents work. Each session keeps one row that
-// is updated in place, so a streaming reply never replaces the button under
-// the pointer.
+// The session list: sessions waiting for the user first, the others grouped by
+// project, in the order they opened, so a row stays where it was while agents
+// work. Each session keeps one row that is updated in place, so a streaming
+// reply never replaces the button under the pointer.
 
 import { copyText, h, icon } from "../dom.js";
 import { activityText, activityTone, presenceOnly, relativeTime } from "../text.js";
@@ -24,6 +24,9 @@ export function avatar(session) {
 function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
+
+// The group above the projects; no project id can equal it.
+const WAITING = "\u0000waiting";
 
 export function mountSidebar(store, root, actions) {
   const list = root.querySelector("#session-list");
@@ -137,6 +140,12 @@ export function mountSidebar(store, root, actions) {
     return row;
   }
 
+  // Waits for the user's decision or answer, here or at the terminal.
+  function needsUser(session) {
+    return !presenceOnly(session) && session.lifecycle === "active"
+      && (session.attention || session.approvals.some((ticket) => ticket.expires_at > Date.now()));
+  }
+
   function fill(session) {
     const row = rows.get(session.key) || makeRow(session.key);
     const observed = presenceOnly(session);
@@ -146,7 +155,8 @@ export function mountSidebar(store, root, actions) {
     else row.button.removeAttribute("aria-current");
     row.avatar.dataset.agent = session.agent_id;
     setText(row.avatar, (session.label || session.agent_id || "?").slice(0, 1).toUpperCase());
-    setText(row.name, session.label);
+    // Above the project groups a row names its own project.
+    setText(row.name, needsUser(session) ? `${session.label} · ${session.project_id}` : session.label);
     row.focus.hidden = observed || store.state.focus !== session.key;
     row.unseen.hidden = observed || !store.unseen(session);
     row.time.hidden = observed;
@@ -165,22 +175,30 @@ export function mountSidebar(store, root, actions) {
 
   function renderRows(container, sessions, empty = "") {
     const groups = new Map();
+    const waiting = sessions.filter(needsUser);
     for (const session of sessions) {
+      if (waiting.includes(session)) continue;
       if (!groups.has(session.project_id)) groups.set(session.project_id, []);
       groups.get(session.project_id).push(session);
     }
     const ordered = [...groups].sort(([a], [b]) => a.localeCompare(b));
+    if (waiting.length) ordered.unshift([WAITING, waiting]);
     const signature = JSON.stringify([empty, ordered.map(([project, members]) => [project, members.map((session) => session.key)])]);
     if (signature === layouts.get(container)) {
       for (const [, members] of ordered) members.forEach(fill);
     } else {
       layouts.set(container, signature);
+      const focused = container.contains(document.activeElement) ? document.activeElement : null;
       const nodes = [];
       if (empty) nodes.push(h("p", { class: "list-empty", text: empty }));
       for (const [project, members] of ordered) {
-        nodes.push(h("div", { class: "group" }, h("div", { class: "group-title", text: project }), members.map(fill)));
+        nodes.push(h("div", { class: "group" },
+          h("div", { class: project === WAITING ? "group-title tone-warn" : "group-title", text: project === WAITING ? "需要处理" : project }),
+          members.map(fill)));
       }
       container.replaceChildren(...nodes);
+      // A row that moves between groups keeps the keyboard focus.
+      if (focused && focused.isConnected) focused.focus({ preventScroll: true });
     }
   }
 
