@@ -142,7 +142,7 @@ ENGLISH: dict[str, str] = {
     "验证通过：临时隧道已关闭。运行 deskhelm，输入 3 启用并配对，或用 deskhelm relay{suffix} 单独连接。":
         "All checks passed and the temporary tunnel is closed. Run deskhelm and enter 3 to enable and pair it, or connect it alone with deskhelm relay{suffix}.",
     "把下面整段粘贴到 Windows 上 DeskHelm 的「连接」页。它等同于密码，只给一台电脑使用，不要公开。\n":
-        "Paste all of the text below on the 连接 (Connections) page of DeskHelm on Windows. Treat it like a password: use it on one computer and don't share it.\n",
+        "Paste all of the text below on the Connections (连接) page of DeskHelm on Windows. Treat it like a password: use it on one computer and don't share it.\n",
     "网关名须为 1–40 位字母、数字、下划线或短横线，以字母或数字开头":
         "A gateway name has 1–40 letters, digits, underscores or hyphens and starts with a letter or digit",
     "已有配置或身份不匹配，不覆盖 {name}":

@@ -20,6 +20,7 @@ from base64 import b64decode
 from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue
+import re
 import struct
 import sys
 import tempfile
@@ -94,7 +95,7 @@ WATCH_STREAM = """
     constructor(url) {
       super(url);
       // A subagent's stream is not the page's own.
-      if (url !== '/api/events') return;
+      if (!url.startsWith('/api/events')) return;
       window.checkStream = this;
       for (const type of ['snapshot', 'sessions', 'patch']) {
         this.addEventListener(type, event => {
@@ -509,7 +510,7 @@ def reconnect_page(desktop: Page, mobile: Page, driver: ScriptedDriver, check: C
 
     # Hold the next real SSE request so the page stays between streams.
     held: list[Route] = []
-    mobile.route("**/api/events", lambda route: held.append(route))
+    mobile.route("**/api/events?*", lambda route: held.append(route))
     old_stream = mobile.evaluate_handle("window.checkStream")
     old_stream.evaluate("""(stream) => stream.dispatchEvent(new MessageEvent('patch', {
       data: JSON.stringify({ rev: stream.lastRevision + 2 })
@@ -527,7 +528,7 @@ def reconnect_page(desktop: Page, mobile: Page, driver: ScriptedDriver, check: C
     driver.take(EffectKind.RESPOND)
     desktop.locator(".approval", has_text="Approval across reconnect").locator(".approval-state", has_text="已批准").wait_for(timeout=5000)
     held.pop().continue_()
-    mobile.unroute("**/api/events")
+    mobile.unroute("**/api/events?*")
     mobile.locator(".approval", has_text="Approval across reconnect").locator(".approval-state", has_text="已批准").wait_for(timeout=5000)
     old_approval.evaluate("(button) => button.click()")
     check("the snapshot restores draft controls and invalidates a stale button",
@@ -1618,6 +1619,42 @@ def check_launch(desktop: Page, mobile: Page, path: Path, links: list[BridgeLink
     desktop.unroute("**/api/launch", lose_reply)
 
 
+def check_language(browser, web, codex, check, shots) -> None:
+    """The page follows the browser, and a change keeps the session and the draft."""
+    chinese = re.compile(r"[\u4e00-\u9fff]")
+    english = browser.new_page(viewport={"width": 1280, "height": 860}, locale="en-US")
+    english.goto(f"http://127.0.0.1:{web.port}/?token={TOKEN}")
+    select_session(english, "Codex")
+    english.get_by_role("button", name="New session").wait_for(timeout=5000)
+    check("another browser language shows English", english.locator("html").get_attribute("lang") == "en")
+    emit_ticket(codex, "lang", "git push origin main", "approval")
+    english.get_by_text("Approval needed").wait_for(timeout=5000)
+    # Agent content and names keep their own language; the page's words must not mix.
+    words = english.evaluate("""() => [...document.querySelectorAll(
+      'button, label, h2, h3, .hint, .connection, .status, .topbar .label, .approval strong, textarea, [aria-label]')]
+      .filter((n) => n.offsetParent && !n.closest('option, select'))
+      .flatMap((n) => [n.getAttribute('aria-label'), n.getAttribute('title'), n.getAttribute('placeholder'),
+        ...[...n.childNodes].filter((c) => c.nodeType === 3).map((c) => c.data)]).filter(Boolean)""")
+    mixed = [word for word in words if chinese.search(word) and "应用开发" not in word]
+    check(f"the English page has no Chinese words of its own {mixed[:4]}", not mixed)
+    if shots:
+        english.screenshot(path=str(shots / "english.png"))
+    english.locator("#prompt").fill("keep this draft")
+    english.select_option("#language", "zh")
+    english.get_by_role("button", name="新建会话").wait_for(timeout=5000)
+    english.locator("#prompt:not([disabled])").wait_for(timeout=5000)
+    check("changing the language keeps the session and the draft",
+          english.locator("#prompt").input_value() == "keep this draft"
+          and "Codex" in english.locator("#topbar").text_content())
+    english.select_option("#language", "en")
+    english.get_by_role("button", name="New session").wait_for(timeout=5000)
+    english.locator("#prompt:not([disabled])").wait_for(timeout=5000)
+    english.locator("#prompt").fill("")
+    check("a chosen language is kept", english.locator("#language").input_value() == "en")
+    codex.emit(FactKind.REQUEST_RESOLVED, {"provider_ref": "lang", "by": "native"})
+    english.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--chrome", default="/usr/bin/google-chrome")
@@ -1674,8 +1711,8 @@ def main() -> int:
         try:
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(executable_path=args.chrome, headless=True)
-                page = browser.new_page(viewport={"width": 1280, "height": 860})
-                mobile = browser.new_page(**playwright.devices["Pixel 7"])
+                page = browser.new_page(viewport={"width": 1280, "height": 860}, locale="zh-CN")
+                mobile = browser.new_page(**playwright.devices["Pixel 7"], locale="zh-CN")
                 mobile.add_init_script(WATCH_STREAM)
                 errors: list[str] = []
                 for view in (page, mobile):
@@ -1695,6 +1732,7 @@ def main() -> int:
                     page.locator("#prompt:not([disabled])").wait_for(timeout=5000)
                     check("same-session reconnect restores control without a prompt",
                           retained.is_visible() and codex.performed.empty())
+                    check_language(browser, web, codex, check, args.screenshots)
                     for key in (*NATIVE_GROK, NATIVE_CODEX, *NATIVE_CLAUDE):
                         native_driver = ScriptedDriver(capabilities(
                             interrupt=False, approvals=ApprovalSupport.NONE, presence_only=True

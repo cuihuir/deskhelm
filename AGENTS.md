@@ -540,6 +540,14 @@ Hardware transport decisions remain open.
   `127.0.0.1` or `localhost` Host headers. POST requires `application/json`,
   and a browser Origin must match the request Host.
 
+- Every surface offers Chinese and English (ADR 0082). Add both languages with
+  each new interface text and never decide anything by comparing displayed
+  text. Python wraps Chinese text in `tr`, or `Later` when it is stored, with
+  English in `deskhelm_protocol/english.py`; the page uses `t` and
+  `assets/js/english.js`; the manager uses `desktop/internal/lang`; Android
+  uses `values` for English and `values-zh` for Chinese. Clients name their
+  language in each request. Run `tests.test_language`.
+
 ### Voice
 
 - Keep `voice/` independent of the Bridge. The voice host
@@ -919,6 +927,9 @@ For installed UI checks on a disposable emulator only, use `uv run --locked
 emulator-5554 --reset-app` (clears app data). See `docs/software/releases.md`.
 
 Run tests from the repository root:
+
+Most assertions read Chinese text. On a computer in another language, run the
+suite with `DESKHELM_LANGUAGE=zh`.
 
 - `uv run --project voice/runtime --locked --no-sync python -m unittest
   discover -s tests -v`: the full no-hardware suite. Model imports stay lazy.

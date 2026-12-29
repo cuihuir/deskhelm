@@ -51,6 +51,9 @@ func system(own, locale string) string {
 	return English
 }
 
+// heading ends the key of a heading that Chinese words like a button.
+const heading = "#heading"
+
 // In words a text in one particular language.
 func In(language, source string) string {
 	if language == English {
@@ -58,7 +61,7 @@ func In(language, source string) string {
 			return text
 		}
 	}
-	return source
+	return strings.TrimSuffix(source, heading)
 }
 
 // T words a text.

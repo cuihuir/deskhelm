@@ -61,7 +61,7 @@ class CatalogTest(unittest.TestCase):
     def test_translations_keep_placeholders(self):
         for text, english in ENGLISH.items():
             self.assertEqual(fields(text), fields(english), text)
-            self.assertNotRegex(english.replace("连接 (Connections)", ""), CHINESE)
+            self.assertNotRegex(english.replace("Connections (连接)", ""), CHINESE)
 
     def test_page_text_is_translated(self):
         source = (JS / "english.js").read_text(encoding="utf-8")

@@ -119,7 +119,7 @@ func (m *Manager) frame() fyne.CanvasObject {
 		icon  fyne.Resource
 	}{
 		{lang.New("概览"), theme.HomeIcon()},
-		{lang.New("连接"), phoneIcon},
+		{lang.New("连接#heading"), phoneIcon},
 		{lang.New("会话"), theme.ListIcon()},
 		{lang.New("目录"), theme.FolderIcon()},
 		{lang.New("设置"), theme.SettingsIcon()},

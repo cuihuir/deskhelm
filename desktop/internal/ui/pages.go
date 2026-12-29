@@ -577,7 +577,7 @@ func (m *Manager) settings() []fyne.CanvasObject {
 	if m.state != nil && m.state.CodexLink != "" {
 		body = append(body, section("Codex"), m.codexCard())
 	}
-	body = append(body, section(lang.T("启动")), startup)
+	body = append(body, section(lang.T("启动#heading")), startup)
 	if m.platform.Empty() {
 		body = append(body, section(lang.T("关闭窗口")),
 			card(muted(lang.T("关闭窗口后管理器留在托盘，没有托盘时退出。两种情况下手机都仍可连接。要断开手机，请在概览中停止连接服务。"))))

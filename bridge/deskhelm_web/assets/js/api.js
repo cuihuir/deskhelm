@@ -79,7 +79,7 @@ export function openStream(store) {
 // One subagent's transcript: a snapshot, then patches with revisions of their
 // own. A skipped revision or a dropped stream starts again from a snapshot.
 export function openAgentStream(key, agent, handlers) {
-  const url = "/api/agent/events?" + new URLSearchParams({ key, agent, lang: LANGUAGE });
+  const url = "/api/agent/events?" + new URLSearchParams({ key, agent });
   let source = null;
   let timer = 0;
   let rev = -1;
