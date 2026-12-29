@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from contextlib import ExitStack, redirect_stdout
 import errno
 from hashlib import sha256
@@ -24,6 +25,7 @@ from deskhelm_protocol.paths import default_socket_path
 from . import discovery
 from .link import _POLL_SECONDS, _stop_signals
 from .pair import _choose_host, _pairing_screen
+from .serve_manage import REQUEST_LIMIT, Management
 
 _LIMIT = 128 * 1024
 
@@ -45,7 +47,22 @@ def _send(peer: socket.socket, data: bytes) -> None:
         raise OSError("connection console message too long")
 
 
-def _open(args: argparse.Namespace) -> tuple[socket.socket, subprocess.Popen | None]:
+def attach(path: Path) -> socket.socket:
+    """Connect to a running service of this user. ConnectionRefusedError means none runs."""
+    peer = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    try:
+        peer.settimeout(2)
+        peer.connect(_address(path))
+        if not _local(peer):
+            raise RuntimeError("连接管理服务属于其他用户。")
+        return peer
+    except BaseException:
+        peer.close()
+        raise
+
+
+def _open(args: argparse.Namespace, choose: Callable[[Path], tuple[str | None, bool]] | None = None,
+          ) -> tuple[socket.socket, subprocess.Popen | None]:
     address = _address(args.socket)
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
         try:
@@ -53,16 +70,7 @@ def _open(args: argparse.Namespace) -> tuple[socket.socket, subprocess.Popen | N
         except OSError as error:
             if error.errno != errno.EADDRINUSE:
                 raise
-            peer = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-            try:
-                peer.settimeout(2)
-                peer.connect(address)
-                if not _local(peer):
-                    raise RuntimeError("连接管理服务属于其他用户。")
-                return peer, None
-            except BaseException:
-                peer.close()
-                raise
+            return attach(args.socket), None
 
         # Bind before selecting a network. Concurrent
         # starts queue here and can never create a second set of listeners.
@@ -71,7 +79,7 @@ def _open(args: argparse.Namespace) -> tuple[socket.socket, subprocess.Popen | N
         args.lan_error = ""
         if not args.no_lan and args.host is None:
             try:
-                args.host, args.remember_host = _choose_host(args.socket)
+                args.host, args.remember_host = (choose or _choose_host)(args.socket)
                 args.no_lan = args.host is None
             except (OSError, ValueError) as error:
                 args.lan_error = ("未找到局域网地址，启动时用 --host 指定电脑的 Wi-Fi 或以太网 IPv4"
@@ -128,15 +136,20 @@ def _interact(peer: socket.socket, options: str) -> tuple[int, str]:
                 _send(peer, _message(command.decode("ascii") if len(command) <= 2 and command.isascii() else "?"))
 
 
+def ensure_local(path: Path) -> bool:
+    """Start the Bridge and, for the user's default one, native discovery."""
+    if path == default_socket_path():
+        return discovery.manage(quiet=True) == 0
+    # Native terminal discovery belongs only to the user's default Bridge.
+    ensure_bridge(path)
+    return True
+
+
 def connect(args: argparse.Namespace) -> int:
     # A detached connection menu can outlive either local service. Check on
     # every attachment, before taking over the menu or prompting for a network.
-    if args.socket == default_socket_path():
-        if discovery.manage(quiet=True):
-            return 1
-    else:
-        # Native terminal discovery belongs only to the user's default Bridge.
-        ensure_bridge(args.socket)
+    if not ensure_local(args.socket):
+        return 1
     options = args.options
     peer, process = _open(args)
     with peer:
@@ -151,11 +164,17 @@ def connect(args: argparse.Namespace) -> int:
     return result
 
 
-def _receive(peer: socket.socket) -> tuple[str, tuple[os.terminal_size, bool]]:
-    data = peer.recv(512)
+def _receive(peer: socket.socket) -> tuple[str, tuple[os.terminal_size, bool]] | dict:
+    """One terminal line, or a structured request from the desktop manager."""
+    data = peer.recv(REQUEST_LIMIT + 1)
     if not data:
         raise EOFError
-    command, width, height, compact = json.loads(data)
+    if len(data) > REQUEST_LIMIT:
+        raise ValueError
+    message = json.loads(data)
+    if isinstance(message, dict):
+        return message
+    command, width, height, compact = message
     if (not isinstance(command, str) or type(width) is not int or type(height) is not int
             or type(compact) is not bool):
         raise ValueError
@@ -176,13 +195,20 @@ def _manage(listener: socket.socket, peer: socket.socket, args: argparse.Namespa
     console = _Console()
     peer.settimeout(2)
     with ExitStack() as services:
-        _, console.screen = _receive(peer)
+        first = _receive(peer)
+        if not isinstance(first, dict):
+            console.screen = first[1]
         console.start(args, services)
         if not (console.web or console.lan or console.relays.forwards):
             reasons = "\n".join(f"{name}: {reason}" for name, reason in (*console.status.items(), ("relay", console.relays.summary())))
             _finish(peer, reasons + "\n如果旧版或独立入口仍在运行，请先在原终端退出，再运行 deskhelm。",
                     error=True)
             return
+        management = Management(console, args.socket, _failure)
+        services.callback(management.close)
+        if isinstance(first, dict):
+            management.serve(peer, first)
+            peer = None
         redraw = True
         while not stop.is_set():
             try:
@@ -193,9 +219,22 @@ def _manage(listener: socket.socket, peer: socket.socket, args: argparse.Namespa
                             redraw = False
                         else:
                             console.tick()
+                            if management.roots_changed:
+                                console.replace_roots()
+                    management.roots_changed = False
                     if output.tell():
                         _send(peer, b"screen " + output.getvalue().encode())
-                ready = select.select([listener, peer] if peer else [listener], [], [], _POLL_SECONDS)[0]
+                sources = [listener, *management.clients, *([peer] if peer else [])]
+                ready = select.select(sources, [], [], _POLL_SECONDS)[0]
+                # Departures first, so a closed window frees its place for a new one.
+                for client in [client for client in management.clients if client in ready]:
+                    try:
+                        request = _receive(client)
+                    except (EOFError, OSError, TypeError, ValueError):
+                        request = None
+                    management.serve(client, request)
+                if management.stopping:
+                    break
                 if listener in ready:
                     new, _ = listener.accept()
                     new.settimeout(1)
@@ -203,10 +242,17 @@ def _manage(listener: socket.socket, peer: socket.socket, args: argparse.Namespa
                         if not _local(new):
                             new.close()
                             continue
-                        options, screen = _receive(new)
+                        hello = _receive(new)
                     except (EOFError, OSError, TypeError, ValueError):
                         new.close()
                         continue
+                    if isinstance(hello, dict):
+                        # The desktop manager works beside the terminal menu.
+                        management.serve(new, hello)
+                        if management.stopping:
+                            break
+                        continue
+                    options, screen = hello
                     if options and options != args.options:
                         _finish(new, "服务已在运行，未改动配置。输入 deskhelm 打开管理页。"
                                 "如需换参数，先在管理页输入 q 停止服务。", error=True)
@@ -217,7 +263,10 @@ def _manage(listener: socket.socket, peer: socket.socket, args: argparse.Namespa
                     continue
                 if peer is None or peer not in ready:
                     continue
-                command, console.screen = _receive(peer)
+                line = _receive(peer)
+                if isinstance(line, dict):
+                    raise ValueError
+                command, console.screen = line
                 if command == "q":
                     break
                 if command == "0" and not console.in_submenu:

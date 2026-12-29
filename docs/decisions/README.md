@@ -233,3 +233,6 @@ keeps bounded image snapshots outside the Bridge and authorizes each preview aga
 
 [0076 · Android 会话通知](0076-session-notifications.md)
 可选的前台服务保持连接，在通知上批准或拒绝，锁屏只显示状态。
+
+[0077 · 桌面管理器与本机管理接口](0077-desktop-manager.md)
+图形界面经连接服务的私有套接字发送结构化请求，与终端菜单共用状态和规则。

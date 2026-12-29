@@ -202,6 +202,12 @@ def _bridge(rest: list[str]) -> int:
     return core_main(rest)
 
 
+def _manager(rest: list[str]) -> int:
+    from .manager import main as manager_main
+
+    return manager_main(rest)
+
+
 def _stop(rest: list[str]) -> int:
     from .discovery import manage
 
@@ -246,6 +252,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "web": _web,
     "pair": _pair,
     "relay": _relay,
+    "_manager": _manager,
     "link": _link,
     "dashboard": _dashboard,
     "settings": _settings,

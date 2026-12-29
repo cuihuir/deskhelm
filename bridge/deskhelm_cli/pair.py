@@ -54,7 +54,8 @@ def _lan_addresses() -> dict[str, str]:
     return {}
 
 
-def _choose_host(socket_path: Path) -> tuple[str | None, bool]:
+def lan_choice(socket_path: Path) -> tuple[str, dict[str, str]]:
+    """The address to listen on, empty when the user must choose, and the candidates."""
     path = web_port_path(socket_path).with_name("lan-host")
     addresses = _lan_addresses()
     if not addresses:
@@ -65,9 +66,16 @@ def _choose_host(socket_path: Path) -> tuple[str | None, bool]:
     except (OSError, UnicodeError):
         previous = ""
     if previous in addresses:
-        return previous, False
+        return previous, addresses
     if len(addresses) == 1 and not previous:
-        return next(iter(addresses)), False
+        return next(iter(addresses)), addresses
+    return "", addresses
+
+
+def _choose_host(socket_path: Path) -> tuple[str | None, bool]:
+    host, addresses = lan_choice(socket_path)
+    if host:
+        return host, False
     print("选择与手机同一网络的地址，成功后会记住选择。")
     options = list(addresses)[:99]
     print(menu(*(f"{address}  {addresses[address]!r}" for address in options), back="跳过"))
@@ -233,6 +241,7 @@ class PairingView:
         self.label = label
         self.controls = controls
         self.uri = web.issue_pairing()
+        self.offer = web.pairing_offer
         self.overlay = ""
         self._draw()
 
@@ -247,11 +256,14 @@ class PairingView:
     def update(self) -> None:
         if self.overlay:
             return
-        state = self.web.pairing_status()
+        state = self.web.pairing_status(self.offer)
         if state != "pending":
             self.overlay = "已过期" if state == "expired" else "已失效"
             self._draw()
             print("> ", end="", flush=True)
+
+    def close(self) -> None:
+        self.web.clear_pairing(self.offer)
 
     def show_link(self) -> None:
         self.update()

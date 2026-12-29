@@ -45,6 +45,11 @@ def _systemctl(*args: str) -> str:
     return result.stdout.strip()
 
 
+def enabled() -> bool:
+    """Whether login startup is on. Raises where systemd cannot tell."""
+    return _systemctl("show", _NAME, "--property=UnitFileState", "--value") == "enabled"
+
+
 def _configure(enable: bool) -> None:
     path = _unit_path()
     try:

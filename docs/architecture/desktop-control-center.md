@@ -1,6 +1,6 @@
 # 跨平台桌面控制中心：交互提案
 
-状态：框架与方向已定（ADR 0068），交互为讨论稿，尚未实现。Windows 与 Linux 共用界面，给 macOS 留出平台适配边界。用户不必打开终端配置 DeskHelm，仍在习惯的终端里使用原生 Agent。控制中心负责配置，不再实现一套聊天界面。
+状态：框架与方向已定（ADR 0068）。Linux 第一版已实现连接管理部分（[ADR 0077](../decisions/0077-desktop-manager.md)、[使用与构建](../../desktop/README.md)），其余为讨论稿。Windows 与 Linux 共用界面，给 macOS 留出平台适配边界。用户不必打开终端配置 DeskHelm，仍在习惯的终端里使用原生 Agent。控制中心负责配置，不再实现一套聊天界面。
 
 ## 首次运行
 

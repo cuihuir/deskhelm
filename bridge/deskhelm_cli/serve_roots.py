@@ -133,13 +133,28 @@ class RootMenu:
                 print(f" {index}  {name}  {path if path.isprintable() else repr(path)}")
         print("  0  返回\n  q  停止服务")
 
-    def _select(self, folder: Path) -> None:
+    def add(self, folder: Path) -> None:
+        """Grant a directory the user has already confirmed elsewhere."""
+        self._editable()
+        self._save(*self._new(folder))
+
+    def remove(self, name: str, root: Directory) -> None:
+        self._editable()
+        if self.roots.get(name) != root:
+            raise ValueError("目录已变更，请重新选择。")
+        self._save(name, root)
+
+    def _editable(self) -> None:
+        if self.explicit:
+            raise ValueError("工作目录由启动参数指定，本次不能修改。")
+
+    def _new(self, folder: Path) -> tuple[str, Directory]:
         root = _directory(folder)
         if root in self.roots.values():
             raise ValueError("该目录已授权。")
         if len(self.roots) >= len(_NAMES):
             raise ValueError("最多保存 32 个工作目录。")
-        self.pending = next(name for name in _NAMES if name not in self.roots), root
+        return next(name for name in _NAMES if name not in self.roots), root
 
     def _save(self, name: str, root: Directory) -> None:
         roots = dict(self.roots)
@@ -172,7 +187,7 @@ class RootMenu:
         elif self.folder is not None:
             offset = self.page * _PAGE
             if command == "1":
-                self._select(self.folder)
+                self.pending = self._new(self.folder)
             elif command == "2":
                 self._browse(self.folder.parent)
             elif command in ("3", "4"):
@@ -185,7 +200,7 @@ class RootMenu:
         elif self.explicit:
             return True
         elif command == "1" and self.quick.is_dir():
-            self._select(self.quick)
+            self.pending = self._new(self.quick)
         elif command == "2":
             self._browse(self.home)
         elif _number(command, 19) and int(command) >= 10:

@@ -152,12 +152,23 @@ class _Console:
         self.editing = False
         if self.directories is not None:
             self.directories.reset()
-        previous = self._listener()
-        if previous is not None:
-            previous.clear_pairing()
-        self.qr = None
+        self._close_qr()
         self.devices = None
         self.page = "web"
+
+    def _close_qr(self) -> None:
+        if self.qr is not None:
+            self.qr.close()
+            self.qr = None
+
+    def replace_roots(self) -> None:
+        """Another view changed the grants: drop a confirmation made on the old list."""
+        if self.editing and self.directories is not None:
+            self.directories.reset()
+            self.directories.show()
+            print("> ", end="", flush=True)
+        elif self.page == "web":
+            self._switch("web")
 
     def _switch(self, page: str) -> None:
         self.detach()
@@ -192,8 +203,7 @@ class _Console:
             self._switch(self.page)
             return
         elif listener is not None and command == "5":
-            listener.clear_pairing()
-            self.qr = None
+            self._close_qr()
             self.devices = DeviceMenu(listener)
         elif self.qr is not None and command == "4":
             self.qr.show_link()

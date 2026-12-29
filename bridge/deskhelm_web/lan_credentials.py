@@ -157,6 +157,8 @@ class LanCredentials:
         self._lock = Lock()
         self._enabled = False
         self._code: tuple[str, float] | None = None
+        # Counts issued codes, so a view can tell its own from a later one.
+        self.offer = 0
         self._devices: dict[str, str] = {}
         self._requests: dict[str, set[Callable[[], None]]] = {}
 
@@ -192,16 +194,18 @@ class LanCredentials:
             self._require_enabled()
             code = secrets.token_urlsafe(24)
             self._code = code, time.monotonic() + PAIR_CODE_LIFETIME_SECONDS
+            self.offer += 1
             return code
 
-    def clear_pairing(self) -> None:
+    def clear_pairing(self, offer: int | None = None) -> None:
         with self._lock:
-            self._code = None
+            if offer is None or offer == self.offer:
+                self._code = None
 
-    def pairing_status(self) -> str:
-        """Expose the current offer's validity without disclosing its code."""
+    def pairing_status(self, offer: int | None = None) -> str:
+        """Expose an offer's validity (the current one's by default) without its code."""
         with self._lock:
-            if self._code is None:
+            if self._code is None or offer not in (None, self.offer):
                 return "inactive"
             return "expired" if time.monotonic() >= self._code[1] else "pending"
 

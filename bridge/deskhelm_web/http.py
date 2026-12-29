@@ -40,6 +40,7 @@ SSE_WRITE_BYTES = 16 * 1024
 SSE_STALL_SECONDS = 5
 WEB_COOKIE_NAME = "deskhelm_web"
 WEB_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+SIGN_IN_SECONDS = 60
 COMMAND_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{16,256}")
 _UNAUTHORIZED_BODY = (
@@ -161,6 +162,7 @@ class WebHttp:
         self._clients: list[queue.Queue[tuple[str, str] | None]] = []
         self._topics: dict[object, list[queue.Queue[tuple[str, str] | None]]] = {}
         self._serving = Event()
+        self._sign_in: tuple[str, float] | None = None
         self._httpd: ThreadingHTTPServer | None = None
         self._http_thread: Thread | None = None
 
@@ -365,7 +367,7 @@ class WebHttp:
         split = urlsplit(request.path)
         offered = parse_qs(split.query).get("token")
         if offered and request.command == "GET":
-            if self._token_matches(offered[0]):
+            if self._token_matches(offered[0]) or self._sign_in_matches(offered[0]):
                 self._set_cookie_and_redirect(request, split.path)
             else:
                 self._send_unauthorized(request)
@@ -393,6 +395,22 @@ class WebHttp:
 
     def _token_matches(self, value: str) -> bool:
         return bool(value) and hmac.compare_digest(value.encode("utf-8"), self.access_token.encode("utf-8"))
+
+    def issue_sign_in(self) -> str:
+        """A link that signs one browser in. Unlike the token, it may appear in a process list."""
+        code = secrets.token_urlsafe(32)
+        with self._clients_lock:
+            self._sign_in = code, time.monotonic() + SIGN_IN_SECONDS
+        return f"http://{self.host}:{self.port}/?token={code}"
+
+    def _sign_in_matches(self, value: str) -> bool:
+        with self._clients_lock:
+            pending = self._sign_in
+            if (pending is None or time.monotonic() >= pending[1]
+                    or not hmac.compare_digest(value.encode("utf-8"), pending[0].encode("utf-8"))):
+                return False
+            self._sign_in = None
+            return True
 
     def _set_cookie_and_redirect(self, request: BaseHTTPRequestHandler, path: str) -> None:
         # The redirect drops the token from the address bar; "//name" would
