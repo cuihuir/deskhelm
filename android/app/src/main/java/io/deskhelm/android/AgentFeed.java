@@ -16,8 +16,8 @@ import java.util.concurrent.TimeUnit;
 /** One subagent's transcript, read only while its page is open (ADR 0074). */
 final class AgentFeed implements Runnable {
     interface Listener {
-        /** Items are null until the first snapshot; a message says why nothing arrives. */
-        void onFeed(AgentFeed feed, JSONArray items, String message);
+        /** Items are null until the first snapshot; retrying means nothing arrives now. */
+        void onFeed(AgentFeed feed, JSONArray items, boolean retrying);
     }
 
     private static final int TIMEOUT_MS = 45_000;
@@ -34,7 +34,7 @@ final class AgentFeed implements Runnable {
     private final Runnable delivery = this::deliver;
     private volatile boolean stopped;
     private JSONArray items;
-    private String message = "";
+    private boolean retrying;
     private boolean queued;
 
     AgentFeed(OperatorWire.Endpoint endpoint, OperatorClient.Request wire, long generation, String key, String ref,
@@ -66,7 +66,7 @@ final class AgentFeed implements Runnable {
                 // Reading again is safe: it starts from a snapshot.
             }
             if (stopped) return;
-            publish(null, "暂时读不到这个子代理的记录，正在重试…");
+            publish(null, true);
             try {
                 Thread.sleep(RETRY_MS);
             } catch (InterruptedException interrupted) {
@@ -96,7 +96,7 @@ final class AgentFeed implements Runnable {
                     if (stopped) return false;
                     if (event == OperatorWire.HEARTBEAT || !projection.apply(event)) continue;
                     opened = true;
-                    publish(projection.items(), "");
+                    publish(projection.items(), false);
                 }
             }
             return true;
@@ -105,9 +105,9 @@ final class AgentFeed implements Runnable {
         }
     }
 
-    private synchronized void publish(JSONArray next, String text) {
+    private synchronized void publish(JSONArray next, boolean failed) {
         if (next != null) items = next;
-        message = text;
+        retrying = failed;
         if (queued) return;
         queued = true;
         main.post(delivery);
@@ -115,12 +115,12 @@ final class AgentFeed implements Runnable {
 
     private void deliver() {
         JSONArray current;
-        String text;
+        boolean failed;
         synchronized (this) {
             queued = false;
             current = items;
-            text = message;
+            failed = retrying;
         }
-        if (!stopped) listener.onFeed(this, current, text);
+        if (!stopped) listener.onFeed(this, current, failed);
     }
 }

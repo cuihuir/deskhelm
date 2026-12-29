@@ -13,8 +13,8 @@ import java.io.InputStream;
 final class PromptAttachment {
     static final int MAX_BYTES = 8 * 1024 * 1024;
     static final int MAX_DRAFTS = 4;
-    static final String TOO_LARGE = "附件不能超过 8 MiB。请选择较小的文件。";
-    static final String READ_FAILED = "无法读取附件。请重新选择文件。";
+    static final int TOO_LARGE = R.string.attachment_too_large;
+    static final int READ_FAILED = R.string.attachment_read_failed;
 
     final Uri uri;
     final String name;

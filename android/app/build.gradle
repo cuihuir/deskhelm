@@ -11,8 +11,15 @@ android {
         applicationId = 'io.deskhelm.android'
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = '0.13.0'
+        versionCode = 22
+        versionName = '0.15.0'
+    }
+
+    // The language can be switched inside the app, so every install needs both.
+    bundle {
+        language {
+            enableSplit = false
+        }
     }
 
     compileOptions {

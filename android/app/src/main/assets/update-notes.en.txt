@@ -1,0 +1,4 @@
+0.15.0
+The app is now in English and Simplified Chinese, following your system by default.
+Switch the language in Settings at any time. Your session and drafts stay.
+Notifications and update notes use the same language.

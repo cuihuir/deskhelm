@@ -35,6 +35,9 @@ final class OperatorWire {
     private static final Pattern LAUNCH_DIRECTORY_PATH =
             Pattern.compile("/api/launch/catalog\\?epoch=[a-f0-9]{32}&directory=[A-Za-z0-9][A-Za-z0-9_-]{0,63}&page=[0-9]{1,3}");
 
+    /** The language the computer words its answers in: zh or en (ADR 0082). */
+    static volatile String language = "en";
+
     static final class Endpoint {
         private final URI origin;
         private final String token;
@@ -79,6 +82,7 @@ final class OperatorWire {
         connection.setConnectTimeout(5_000);
         connection.setReadTimeout(readTimeoutMs);
         connection.setRequestProperty("Connection", "close");
+        connection.setRequestProperty("Accept-Language", language);
         return connection;
     }
 

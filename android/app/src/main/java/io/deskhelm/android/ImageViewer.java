@@ -13,6 +13,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
 
+import static io.deskhelm.android.Language.text;
 import static io.deskhelm.android.OperatorUi.MATCH;
 import static io.deskhelm.android.OperatorUi.WRAP;
 
@@ -31,9 +32,9 @@ final class ImageViewer extends Dialog {
         image.setContentDescription(title);
         image.setOnClickListener(v -> dismiss());
         frame.addView(image, new FrameLayout.LayoutParams(MATCH, MATCH));
-        status = ui.label("正在加载原图…", 14, ui.secondary);
+        status = ui.label(text(R.string.image_loading_original), 14, ui.secondary);
         frame.addView(status, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER));
-        Button close = ui.button("关闭", false);
+        Button close = ui.button(text(R.string.close), false);
         close.setOnClickListener(v -> dismiss());
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP | Gravity.END);
         params.topMargin = params.rightMargin = ui.dp(12);

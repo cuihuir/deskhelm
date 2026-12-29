@@ -122,6 +122,7 @@ public final class OperatorClient {
     private LaunchRequest pendingLaunch;
     private View view = new View("signed_out", false, false, "", 0, hosts, null, null);
     private boolean suspended = true;
+    private boolean wordsStale;
     private boolean closed;
 
     public OperatorClient(Context context, Listener listener) {
@@ -245,6 +246,13 @@ public final class OperatorClient {
         }
         if (pairingJob == null) pairingStatus = null;
         startStream("reconnecting", view.snapshot);
+    }
+
+    /** Reads the snapshot again in a new language, once nothing sent waits for its answer. */
+    void refreshWords() {
+        if (closed || stream == null) return;
+        wordsStale = pending != null || pendingLaunch != null;
+        if (!wordsStale) startStream("reconnecting", view.snapshot);
     }
 
     public void suspend() {
@@ -619,6 +627,7 @@ public final class OperatorClient {
 
     private void startStream(String status, JSONObject snapshot) {
         stopStream();
+        wordsStale = false;
         generation = generations.incrementAndGet();
         if (!suspended) {
             stream = new Stream(endpoint, hostId, snapshot);
@@ -1120,6 +1129,7 @@ public final class OperatorClient {
             delivered = true;
             main.removeCallbacks(timeout);
             if (pending == this) pending = null;
+            if (wordsStale) main.post(OperatorClient.this::refreshWords);
             if (closed) return;
             String code;
             synchronized (this) {
@@ -1367,6 +1377,7 @@ public final class OperatorClient {
             main.removeCallbacks(timeout);
             if (pendingCatalog == this) pendingCatalog = null;
             if (pendingLaunch == this) pendingLaunch = null;
+            if (wordsStale) main.post(OperatorClient.this::refreshWords);
             if (closed) return;
             OperatorLaunch.Reply reply;
             synchronized (this) {

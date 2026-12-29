@@ -31,10 +31,10 @@ enum Appearance {
     }
 
     static Context forActivity(Context base) {
-        Appearance choice = read(base);
-        if (choice == SYSTEM) return base;
+        Language.refresh(base);
         Configuration override = new Configuration();
-        override.uiMode = choice.night;
+        override.uiMode = read(base).night;
+        Language.apply(base, override);
         return base.createConfigurationContext(override);
     }
 }

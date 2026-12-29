@@ -1,5 +1,7 @@
 package io.deskhelm.android;
 
+import static io.deskhelm.android.Language.text;
+
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -23,10 +25,10 @@ final class BackgroundGuide {
 
     static AlertDialog show(AlertDialog.Builder builder, OperatorUi ui) {
         Context context = ui.context;
-        return builder.setTitle("让提醒在后台也能收到")
+        return builder.setTitle(text(R.string.guide_title))
                 .setView(new BackgroundGuide(ui).content())
-                .setPositiveButton("去设置", (dialog, which) -> open(context))
-                .setNegativeButton("稍后", null)
+                .setPositiveButton(text(R.string.open_settings), (dialog, which) -> open(context))
+                .setNegativeButton(text(R.string.later), null)
                 .show();
     }
 
@@ -42,15 +44,15 @@ final class BackgroundGuide {
     private View content() {
         LinearLayout body = ui.column();
         ui.pad(body, 24, 8, 24, 8);
-        ui.add(body, ui.label("系统可能会在锁屏后断开 DeskHelm。点「去设置」，在打开的页面里改两处：", 14, ui.secondary), 0);
+        ui.add(body, ui.label(text(R.string.guide_intro), 14, ui.secondary), 0);
         // Checked on HyperOS 4: both entries are on the page that "去设置" opens.
         if ("xiaomi".equalsIgnoreCase(Build.MANUFACTURER)) {
-            step(body, "1. 打开「自启动」", row("省电策略", "›", false), row("自启动", null, true));
-            step(body, "2. 点「省电策略」，选「无限制」", row("省电策略", "›", true), row("无限制", "✓", true));
+            step(body, text(R.string.guide_autostart_step), row(text(R.string.guide_battery_saver), "›", false), row(text(R.string.guide_autostart), null, true));
+            step(body, text(R.string.guide_battery_saver_step), row(text(R.string.guide_battery_saver), "›", true), row(text(R.string.guide_no_restrictions), "✓", true));
         } else {
-            step(body, "1. 点「电池」或「应用电池用量」", row("通知", "›", false), row("电池", "›", true));
-            step(body, "2. 选「无限制」，或允许后台使用", row("无限制", "✓", true), row("优化", "", false));
-            ui.add(body, ui.label("不同手机的名称可能不同。如果有「自启动」，也请打开。", 14, ui.secondary), 12);
+            step(body, text(R.string.guide_battery_step), row(text(R.string.notifications), "›", false), row(text(R.string.guide_battery), "›", true));
+            step(body, text(R.string.guide_unrestricted_step), row(text(R.string.guide_unrestricted), "✓", true), row(text(R.string.guide_optimized), "", false));
+            ui.add(body, ui.label(text(R.string.guide_note), 14, ui.secondary), 12);
         }
         return ui.scroll(body);
     }

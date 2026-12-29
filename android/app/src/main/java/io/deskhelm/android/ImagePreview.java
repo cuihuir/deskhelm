@@ -1,5 +1,6 @@
 package io.deskhelm.android;
 
+import static io.deskhelm.android.Language.text;
 import static io.deskhelm.android.OperatorUi.WRAP;
 
 import android.graphics.Bitmap;
@@ -62,11 +63,11 @@ final class ImagePreview extends LinearLayout {
         int units = alt.offsetByCodePoints(0, Math.min(160, alt.codePointCount(0, alt.length())));
         String name = alt.substring(0, units).replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", " ").trim();
         if (units < alt.length()) name += "…";
-        if (name.isEmpty()) name = "外部图片";
-        details = name + (source == null ? "" : "，" + source.getHost());
+        if (name.isEmpty()) name = text(R.string.image_external);
+        details = source == null ? name : text(R.string.pair, name, source.getHost());
 
         LinearLayout row = ui.row();
-        action = ui.button("查看图片", false);
+        action = ui.button(text(R.string.image_view), false);
         action.setOnClickListener(view -> {
             if (imageVisible()) reset();
             else load();
@@ -135,7 +136,7 @@ final class ImagePreview extends LinearLayout {
     private void load() {
         if (source == null || reserved || !isShown() || getWindowVisibility() != VISIBLE) return;
         if (retained >= MAX_RETAINED) {
-            fail("请先收起其他图片");
+            fail(text(R.string.image_too_many));
             return;
         }
         retained++;
@@ -144,12 +145,12 @@ final class ImagePreview extends LinearLayout {
         try {
             LOADS.execute(active);
         } catch (RejectedExecutionException full) {
-            fail("图片加载繁忙");
+            fail(text(R.string.image_busy));
             return;
         }
         MAIN.postDelayed(active.timeout, LOAD_TIMEOUT_MS);
         action.setEnabled(false);
-        showStatus("正在加载图片…");
+        showStatus(text(R.string.image_loading));
     }
 
     private boolean imageVisible() {
@@ -158,7 +159,7 @@ final class ImagePreview extends LinearLayout {
 
     private void setAction(String label) {
         action.setText(label);
-        action.setContentDescription(label + "，" + details);
+        action.setContentDescription(text(R.string.pair, label, details));
         action.setEnabled(true);
     }
 
@@ -169,7 +170,7 @@ final class ImagePreview extends LinearLayout {
 
     private void fail(String message) {
         release();
-        setAction("重试");
+        setAction(text(R.string.retry));
         showStatus(message);
     }
 
@@ -191,10 +192,10 @@ final class ImagePreview extends LinearLayout {
         release();
         if (source == null) {
             action.setVisibility(GONE);
-            showStatus("图片地址不受支持");
+            showStatus(text(R.string.image_unsupported));
         } else {
             status.setVisibility(GONE);
-            setAction("查看图片");
+            setAction(text(R.string.image_view));
         }
     }
 
@@ -218,7 +219,7 @@ final class ImagePreview extends LinearLayout {
 
     private final class Request implements Runnable {
         private final long expires = SystemClock.elapsedRealtime() + LOAD_TIMEOUT_MS;
-        private final Runnable timeout = () -> fail("图片加载超时");
+        private final Runnable timeout = () -> fail(text(R.string.image_timeout));
         private volatile boolean canceled;
         private volatile HttpsURLConnection connection;
 
@@ -256,14 +257,14 @@ final class ImagePreview extends LinearLayout {
             MAIN.removeCallbacks(timeout);
             active = null;
             if (bitmap == null) {
-                fail("图片无法显示");
+                fail(text(R.string.image_failed));
                 return;
             }
             status.setVisibility(GONE);
             image.setImageBitmap(bitmap);
             image.setVisibility(VISIBLE);
-            setAction("收起图片");
-            image.announceForAccessibility("图片已加载，" + details);
+            setAction(text(R.string.image_hide));
+            image.announceForAccessibility(text(R.string.pair, text(R.string.image_loaded), details));
         }
 
         private int remaining() throws IOException {

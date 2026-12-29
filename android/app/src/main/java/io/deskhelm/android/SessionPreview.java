@@ -18,6 +18,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
+import static io.deskhelm.android.Language.text;
 import static io.deskhelm.android.OperatorUi.MATCH;
 import static io.deskhelm.android.OperatorUi.WRAP;
 
@@ -47,15 +48,15 @@ final class SessionPreview extends FrameLayout {
         this.ui = ui;
         this.session = session;
         this.ref = ref;
-        name = label.isEmpty() ? "会话图片" : label;
+        name = label.isEmpty() ? text(R.string.image_session) : label;
         setBackground(ui.shape(ui.surface, 0, 12));
         thumbnail = new ImageView(ui.context);
         thumbnail.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        thumbnail.setContentDescription("查看原图，" + name);
+        thumbnail.setContentDescription(text(R.string.pair, text(R.string.image_open_original), name));
         thumbnail.setOnClickListener(view -> openViewer());
         // 保持固定占位，图片进出可见区时不改变滚动位置。
         addView(thumbnail, new LayoutParams(MATCH, ui.dp(180)));
-        action = ui.button("查看图片", false);
+        action = ui.button(text(R.string.image_view), false);
         action.setOnClickListener(view -> {
             if (originalOnly) openViewer();
             else load(false);
@@ -99,7 +100,7 @@ final class SessionPreview extends FrameLayout {
         thumbnail.setVisibility(INVISIBLE);
         action.setVisibility(VISIBLE);
         action.setEnabled(false);
-        action.setText("查看图片");
+        action.setText(text(R.string.image_view));
     }
 
     private void openViewer() {
@@ -128,7 +129,7 @@ final class SessionPreview extends FrameLayout {
         if (active != null || !session.current()) return;
         loaded = true;
         if (!full) {
-            action.setText("正在加载图片…");
+            action.setText(text(R.string.image_loading));
             action.setEnabled(false);
         }
         android.util.DisplayMetrics screen = getResources().getDisplayMetrics();
@@ -211,10 +212,10 @@ final class SessionPreview extends FrameLayout {
             }
             cancel();
             String message = switch (code) {
-                case 404 -> "图片已过期，请在电脑上查看";
-                case 408 -> "图片加载超时";
-                case 503 -> "图片加载繁忙";
-                default -> "图片无法显示";
+                case 404 -> text(R.string.image_expired);
+                case 408 -> text(R.string.image_timeout);
+                case 503 -> text(R.string.image_busy);
+                default -> text(R.string.image_failed);
             };
             if (full) {
                 if (bitmap == null) viewer.error(message);
@@ -225,7 +226,7 @@ final class SessionPreview extends FrameLayout {
                 thumbnail.setVisibility(VISIBLE);
             } else {
                 originalOnly = code == 413;
-                action.setText(originalOnly ? "查看原图" : code == 404 ? message : message + " · 重试");
+                action.setText(originalOnly ? text(R.string.image_open_original) : code == 404 ? message : text(R.string.image_retry, message));
                 action.setEnabled(code != 404);
             }
         }

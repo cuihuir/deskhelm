@@ -1,5 +1,7 @@
 package io.deskhelm.android;
 
+import static io.deskhelm.android.Language.text;
+
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;

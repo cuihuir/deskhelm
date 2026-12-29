@@ -36,10 +36,10 @@ public final class ReleaseChecks {
     }
 
     private static List<String> notes(String content) throws IOException {
-        return ReleaseNotes.read(new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8)), "1.2.3");
+        return ReleaseNotes.read(new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8)), "1.2.3", ReleaseNotes.MAX_LINE);
     }
 
-    private static void checkNotes(Path asset, Path build) throws IOException {
+    private static void checkNotes(Path asset, Path english, Path build) throws IOException {
         check(notes("1.2.2\n旧版说明").isEmpty());
         check(notes("1.2.3\n\n").isEmpty());
         check(notes("1.2.3\n" + "a".repeat(2048)).isEmpty());
@@ -47,16 +47,30 @@ public final class ReleaseChecks {
         check(notes("1.2.3\n" + "字".repeat(49) + "\n简短说明").equals(List.of("简短说明")));
         var version = Pattern.compile("versionName = '([^']+)'").matcher(Files.readString(build));
         check(version.find());
+        String installed = version.group(1);
         List<String> lines = Files.readAllLines(asset);
-        check(lines.size() >= 3 && lines.size() <= 5 && lines.get(0).equals(version.group(1)));
+        List<String> translated = Files.readAllLines(english);
+        check(lines.size() >= 3 && lines.size() <= 5 && lines.get(0).equals(installed));
+        check(translated.size() == lines.size() && translated.get(0).equals(installed));
         Path apk = Files.createTempFile("release-notes-", ".zip");
         try {
             try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(apk))) {
                 out.putNextEntry(new ZipEntry("assets/" + ReleaseNotes.ASSET));
                 Files.copy(asset, out);
             }
-            check(ReleaseNotes.fromApk(apk.toFile(), version.group(1)).equals(lines.subList(1, lines.size())));
-            check(ReleaseNotes.fromApk(apk.toFile(), "0.0.0").isEmpty());
+            // An APK from before the English notes shows its Chinese ones.
+            ReleaseNotes older = ReleaseNotes.fromApk(apk.toFile(), installed);
+            check(older.in("zh").equals(lines.subList(1, lines.size())) && older.in("en").equals(older.in("zh")));
+            check(ReleaseNotes.fromApk(apk.toFile(), "0.0.0").in("en").isEmpty());
+            try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(apk))) {
+                out.putNextEntry(new ZipEntry("assets/" + ReleaseNotes.ASSET));
+                Files.copy(asset, out);
+                out.putNextEntry(new ZipEntry("assets/" + ReleaseNotes.ENGLISH_ASSET));
+                Files.copy(english, out);
+            }
+            ReleaseNotes both = ReleaseNotes.fromApk(apk.toFile(), installed);
+            check(both.in("zh").equals(lines.subList(1, lines.size())));
+            check(both.in("en").equals(translated.subList(1, translated.size())));
         } finally {
             Files.delete(apk);
         }
@@ -86,7 +100,7 @@ public final class ReleaseChecks {
 
     public static void main(String[] args) throws Exception {
         checkProgress();
-        checkNotes(Path.of(args[0]), Path.of(args[1]));
+        checkNotes(Path.of(args[0]), Path.of(args[1]), Path.of(args[2]));
         check(ReleaseApk.newer("0.10.0", "0.9.9"));
         check(ReleaseApk.newer("1.0.0", "0.99.9"));
         check(ReleaseApk.newer("0.8.1", "0.8.0"));
