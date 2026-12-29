@@ -31,8 +31,20 @@ def is_link(info: os.stat_result) -> bool:
     )
 
 
-def lock_file(path: Path, *, wait: bool = False) -> int:
-    """Hold an exclusive lock until the descriptor closes. BlockingIOError: taken, unless waiting."""
+def lock_file(path: Path, *, wait: bool = False, seconds: float = 0) -> int:
+    """Hold an exclusive lock until the descriptor closes. BlockingIOError: taken, unless waiting.
+
+    A service takes its lock with ``seconds``, since a client that asks whether
+    one runs holds the lock for a moment.
+    """
+    deadline = time.monotonic() + seconds
+    while seconds:
+        try:
+            return lock_file(path)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         if WINDOWS:

@@ -446,7 +446,7 @@ def _host(config: argparse.Namespace, stop: Event) -> None:
     endpoint = _endpoint(config.socket)
     endpoint.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
-        lock = lock_file(endpoint.with_suffix(".lock"))
+        lock = lock_file(endpoint.with_suffix(".lock"), seconds=1)
     except BlockingIOError:
         return
     try:

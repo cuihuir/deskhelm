@@ -579,7 +579,7 @@ class CodexDesktopHost:
     def start(self) -> None:
         self.endpoint.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
-            self._lock_fd = lock_file(self.endpoint.with_name(self.endpoint.name + ".lock"))
+            self._lock_fd = lock_file(self.endpoint.with_name(self.endpoint.name + ".lock"), seconds=1)
         except BlockingIOError as error:
             raise RuntimeError("another Codex desktop host already runs") from error
         listener = LocalListener(self.endpoint, _MAX_CONNECTIONS)

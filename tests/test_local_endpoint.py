@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import socket
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Thread, Timer
 import unittest
 from unittest.mock import patch
 
@@ -86,6 +87,15 @@ class LoopbackEndpointTests(unittest.TestCase):
             worker.join(5)
         self.assertEqual((len(seen[0]), seen[1]), (32, b""))
         self.assertNotIn(key, seen[0])
+
+    def test_a_service_outlasts_a_client_that_asks_whether_one_runs(self):
+        path = self.path.with_suffix(".lock")
+        asking = local.lock_file(path)
+        Timer(0.2, os.close, (asking,)).start()
+        held = local.lock_file(path, seconds=2)
+        with self.assertRaises(BlockingIOError):
+            local.lock_file(path, seconds=0.1)
+        os.close(held)
 
     def test_missing_and_damaged_endpoint_files_are_connection_errors(self):
         self.assertEqual(bridge_protocol(self.path), "none")
