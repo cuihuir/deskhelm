@@ -99,7 +99,8 @@ type proxy struct {
 
 	mu           sync.Mutex
 	host         *hostConn
-	initialize   string // the id of the app's initialize request
+	initialize   string        // the id of the app's initialize request
+	initialized  chan struct{} // closed once codex answered it: this is a desktop connection
 	experimental bool
 	userAgent    string
 	selections   *bounded[struct{}] // thread requests of the app awaiting their result
@@ -115,6 +116,7 @@ func newProxy(codex, app io.Writer) *proxy {
 		instance: hex.EncodeToString(instance), codex: codex, app: app,
 		selections: newBounded[struct{}](maxSelections), threads: newBounded[*thread](maxThreads),
 		pending: newBounded[[]byte](maxPending), answered: newBounded[struct{}](maxAnswered),
+		initialized: make(chan struct{}),
 	}
 }
 
@@ -227,6 +229,13 @@ func (p *proxy) noteCodex(message *rpc, line []byte) bool {
 				p.userAgent = result.UserAgent
 			}
 			p.initialize = ""
+			if len(message.Error) == 0 {
+				select {
+				case <-p.initialized:
+				default:
+					close(p.initialized)
+				}
+			}
 			p.tee(p.hello())
 		} else if _, selected := p.selections.take(key); selected && len(message.Error) == 0 {
 			if id, opened := openThread(message.Result); opened != nil {

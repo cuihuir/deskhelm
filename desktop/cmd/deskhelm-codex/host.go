@@ -73,7 +73,14 @@ func (h *hostConn) close() {
 	})
 }
 
+// serveHosts keeps one host connected. The app also starts this program for a
+// short check that never initializes; such an instance stays away from the host.
 func (p *proxy) serveHosts(dial func() (io.ReadWriteCloser, error), stop <-chan struct{}) {
+	select {
+	case <-stop:
+		return
+	case <-p.initialized:
+	}
 	delay := retryInitial
 	for {
 		if conn, err := dial(); err == nil {

@@ -118,6 +118,12 @@ func start(t *testing.T) *harness {
 	return h
 }
 
+func (h *harness) initialize() {
+	h.t.Helper()
+	h.send(`{"id":1,"method":"initialize","params":{"capabilities":{"experimentalApi":true}}}`)
+	h.expect(`{"id":1,"result":{"userAgent":"fake/1.0"}}`)
+}
+
 func (h *harness) send(line string) {
 	h.t.Helper()
 	if _, err := io.WriteString(h.app, line+"\n"); err != nil {
@@ -299,8 +305,25 @@ func TestALateHostGetsOpenThreadsAndRequests(t *testing.T) {
 	}
 }
 
+// The app also starts this program for a check that never initializes.
+func TestAnInstanceThatNeverInitializesStaysAwayFromTheHost(t *testing.T) {
+	h := start(t)
+	listener := h.listen()
+	h.send(`{"id":2,"method":"thread/resume","params":{"threadId":"t1"}}`)
+	h.out.ReadString('\n')
+	listener.(*net.UnixListener).SetDeadline(time.Now().Add(1500 * time.Millisecond))
+	if conn, err := listener.Accept(); err == nil {
+		conn.Close()
+		t.Fatal("an instance that never initialized reached the host")
+	}
+	listener.(*net.UnixListener).SetDeadline(time.Time{})
+	h.initialize()
+	accept(t, listener).until("ready")
+}
+
 func TestTheFirstAnswerWinsAndTheHostLearnsWhich(t *testing.T) {
 	h := start(t)
+	h.initialize()
 	peer := accept(t, h.listen())
 	peer.until("ready")
 	h.send(`{"id":2,"method":"thread/resume","params":{"threadId":"t1"}}`)
@@ -341,6 +364,7 @@ func TestTheFirstAnswerWinsAndTheHostLearnsWhich(t *testing.T) {
 
 func TestHostRequestsAreAnsweredToTheHostAlone(t *testing.T) {
 	h := start(t)
+	h.initialize()
 	peer := accept(t, h.listen())
 	peer.until("ready")
 	peer.send(`{"type":"request","message":{"id":"deskhelm-abc:0:1","method":"turn/start","params":{"threadId":"t1"}}}`)
@@ -375,6 +399,7 @@ func TestHostRequestsAreAnsweredToTheHostAlone(t *testing.T) {
 
 func TestASlowHostIsDroppedWhileTheAppGoesOn(t *testing.T) {
 	h := start(t)
+	h.initialize()
 	peer := accept(t, h.listen())
 	peer.until("ready")
 	// The host reads nothing more; about 80 MiB pass to the app regardless.
@@ -406,6 +431,7 @@ func TestASlowHostIsDroppedWhileTheAppGoesOn(t *testing.T) {
 
 func TestTheLoopbackEndpointNeedsTheKey(t *testing.T) {
 	h := start(t)
+	h.initialize()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
