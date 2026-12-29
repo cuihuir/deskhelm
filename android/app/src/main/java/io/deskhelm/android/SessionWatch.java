@@ -26,14 +26,30 @@ public final class SessionWatch extends Service {
         return context.getSharedPreferences("notifications", MODE_PRIVATE).getBoolean("watch", false);
     }
 
+    /** The user turned it on, but Android did not allow notifications then. */
+    static boolean wanted(Context context) {
+        return context.getSharedPreferences("notifications", MODE_PRIVATE).getBoolean("wanted", false);
+    }
+
+    static void want(Context context) {
+        context.getSharedPreferences("notifications", MODE_PRIVATE).edit().putBoolean("wanted", true).apply();
+    }
+
     static boolean allowed(Context context) {
         return context.getSystemService(NotificationManager.class).areNotificationsEnabled();
     }
 
     static void setEnabled(Context context, boolean enabled) {
-        context.getSharedPreferences("notifications", MODE_PRIVATE).edit().putBoolean("watch", enabled).apply();
+        context.getSharedPreferences("notifications", MODE_PRIVATE).edit()
+                .putBoolean("watch", enabled).remove("wanted").apply();
         if (enabled) start(context);
         else context.stopService(new Intent(context, SessionWatch.class));
+    }
+
+    /** The app came to the front, perhaps from the system's notification settings. */
+    static void resume(Context context) {
+        if (!enabled(context) && wanted(context) && allowed(context)) setEnabled(context, true);
+        else start(context);
     }
 
     static void start(Context context) {

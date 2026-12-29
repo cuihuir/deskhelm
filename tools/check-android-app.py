@@ -229,16 +229,30 @@ def check_notifications(codex, claude):
     shell("am start -W -n io.deskhelm.android/.MainActivity")
     tap(next(n for n in nodes() if "菜单" in n["content-desc"] and n["clickable"] == "true"))
     tap("设置")
-    tap("会话通知")
-    end = time.monotonic() + 8
-    while time.monotonic() < end:
-        shell(f"rm -f {DUMP}; uiautomator dump {DUMP}")
-        raw = adb("exec-out", "cat", DUMP, check=False)
-        ask = [n.attrib for n in ET.fromstring(raw).iter("node") if n.get("resource-id", "").endswith("permission_allow_button")]
-        if ask:
-            tap(ask[0])
-            break
-    check("授权后开启常驻连接", bool(alert("会话通知已开启")))
+    check("说明关闭时退到后台会断开", bool(find("退到后台就会断开", part=True)))
+
+    def answer(button):
+        tap("会话通知")
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            shell(f"rm -f {DUMP}; uiautomator dump {DUMP}")
+            raw = adb("exec-out", "cat", DUMP, check=False)
+            ask = [n.attrib for n in ET.fromstring(raw).iter("node") if n.get("resource-id", "").endswith(button)]
+            if ask:
+                tap(ask[0])
+                return
+        raise AssertionError("没有出现系统授权框")
+
+    answer("permission_deny_button")
+    find("打开系统通知设置")
+    check("系统拒绝时不开启，并给出系统设置入口", not alerts())
+    home()
+    # What the user does on the system's own page.
+    shell("pm grant io.deskhelm.android android.permission.POST_NOTIFICATIONS")
+    shell("am start -W -n io.deskhelm.android/.MainActivity")
+    check("在系统设置中允许后，回到应用自动开启", bool(alert("会话通知已开启")))
+    tap(next(n for n in nodes() if "菜单" in n["content-desc"] and n["clickable"] == "true"))
+    tap("设置")
     check("开关保持开启", next(n for n in nodes() if n["text"] == "会话通知")["checked"] == "true")
     shot("notify-settings")
     shell("input keyevent BACK")

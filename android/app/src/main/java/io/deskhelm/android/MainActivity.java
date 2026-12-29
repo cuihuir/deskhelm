@@ -26,6 +26,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -101,7 +102,10 @@ public final class MainActivity extends Activity {
     private TextView notifyHint;
     private static final String NOTIFY_HINT = "等待批准、有提问或一轮结束时提醒，可在通知上批准或拒绝。"
             + "应用会在后台保持连接，并显示一条常驻通知，会多耗一些电。锁屏时不显示具体内容。";
-    private static final String NOTIFY_DENIED = "系统未允许通知。请在系统设置中允许 DeskHelm 发送通知，再打开此开关。";
+    private static final String NOTIFY_OFF = "关闭时，应用退到后台就会断开。" + NOTIFY_HINT;
+    private static final String NOTIFY_DENIED = "系统未允许通知。在系统设置中允许后回到这里，会自动开启。";
+    private static final String NOTIFY_BLOCKED = "系统没有让后台连接启动。请在系统的应用信息中允许 DeskHelm 自启动和后台运行，再重新打开应用。";
+    private Button notifySettings;
     private Button checkUpdates;
     private AlertDialog updateDialog;
     private AlertDialog progressDialog;
@@ -749,7 +753,7 @@ public final class MainActivity extends Activity {
         super.onStart();
         started = true;
         model.activity = this;
-        SessionWatch.start(this);
+        SessionWatch.resume(this);
         model.client.resume();
         render();
         model.announce();
@@ -1038,6 +1042,7 @@ public final class MainActivity extends Activity {
             if (notifySwitch != null) {
                 notifySwitch.setChecked(granted);
                 notifyHint.setText(granted ? NOTIFY_HINT : NOTIFY_DENIED);
+                notifySettings.setVisibility(granted ? View.GONE : View.VISIBLE);
             }
             return;
         }
@@ -2393,21 +2398,32 @@ public final class MainActivity extends Activity {
         boolean watching = SessionWatch.enabled(this);
         notifySwitch.setChecked(watching);
         ui.add(secondaryBody, notifySwitch, 4);
-        notifyHint = ui.label(watching && !SessionWatch.allowed(this) ? NOTIFY_DENIED : NOTIFY_HINT, 14, ui.secondary);
+        boolean denied = !SessionWatch.allowed(this) && (watching || SessionWatch.wanted(this));
+        notifyHint = ui.label(denied ? NOTIFY_DENIED : !watching ? NOTIFY_OFF
+                : model.watcher == null ? NOTIFY_BLOCKED : NOTIFY_HINT, 14, ui.secondary);
         notifyHint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(secondaryBody, notifyHint, 4);
+        notifySettings = ui.button("打开系统通知设置", false);
+        notifySettings.setVisibility(denied ? View.VISIBLE : View.GONE);
+        notifySettings.setOnClickListener(ignored -> startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
+        ui.add(secondaryBody, notifySettings, 4);
         notifySwitch.setOnCheckedChangeListener((button, on) -> {
             if (on == SessionWatch.enabled(this)) return;
             if (!on || SessionWatch.allowed(this)) {
                 SessionWatch.setEnabled(this, on);
-                notifyHint.setText(NOTIFY_HINT);
+                notifyHint.setText(on ? NOTIFY_HINT : NOTIFY_OFF);
+                notifySettings.setVisibility(View.GONE);
             } else if (Build.VERSION.SDK_INT >= 33) {
                 // The switch turns on once the permission is there.
                 button.setChecked(false);
+                SessionWatch.want(this);
                 requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION);
             } else {
                 button.setChecked(false);
+                SessionWatch.want(this);
                 notifyHint.setText(NOTIFY_DENIED);
+                notifySettings.setVisibility(View.VISIBLE);
             }
         });
         ui.divider(secondaryBody, 24);
