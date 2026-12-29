@@ -375,6 +375,18 @@ Hardware transport decisions remain open.
   operator notice after a successful turn with a completed `plan` item.
   Do not create a question ticket or infer a pending decision from prose.
 
+- The Codex desktop app shares its own app-server connection (ADR 0079).
+  `desktop/cmd/deskhelm-codex` stands in for `codex.exe` through
+  `CODEX_CLI_PATH` and passes stdio byte for byte; the app must work the
+  same without DeskHelm. It reaches the host only after a successful
+  `initialize`. `python -m deskhelm_codex_adapter.desktop_host` gives each
+  open user thread its own session and fresh key through the TUI channel.
+  The first answer to a server request wins and each host answer is
+  acknowledged as written or not; never resend. An `environments` entry
+  naming the thread's own `cwd` is not a workspace change. Run
+  `tests.test_codex_desktop_host` and `go test ./cmd/deskhelm-codex` in
+  `desktop/`.
+
 ### Claude and Grok
 
 - `session_info` 仅供 operator 展示，独立保留最新描述。原生清单、标题、状态不授予控制权。

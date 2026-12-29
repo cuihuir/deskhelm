@@ -68,6 +68,21 @@ cd .. && uv run --locked python -m unittest tests.test_serve_manage tests.test_s
 界面测试使用 Fyne 的测试驱动，不打开窗口。检查真实窗口时使用 Xvfb，并把 `HOME`、`XDG_CONFIG_HOME`、
 `XDG_STATE_HOME` 和 `XDG_RUNTIME_DIR` 指向临时目录，避免接触正在使用的 DeskHelm。
 
+## Codex Desktop 代理
+
+`cmd/deskhelm-codex` 是独立的小程序，不依赖 Fyne（ADR 0079）。桌面应用经 `CODEX_CLI_PATH` 启动它，它启动
+应用自带的 `codex.exe` 并原样透传 stdio，同时把线程和审批分给本机的
+`python -m deskhelm_codex_adapter.desktop_host`。宿主不在或出错时应用照常工作。
+
+```bash
+go test ./cmd/deskhelm-codex
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/deskhelm-codex
+cd .. && uv run --locked python -m unittest tests.test_codex_desktop_host
+```
+
+测试用一个假的 codex 进程，数据均为合成。真实程序的位置取 `DESKHELM_CODEX`，否则取父进程映像旁的
+`resources/codex.exe`。
+
 ## 代码
 
 - `internal/control`：与后台交换请求，按平台选择实现。

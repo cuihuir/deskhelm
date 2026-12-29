@@ -8,6 +8,17 @@ Repository: <https://github.com/cuihuir/deskhelm>
 
 ## Current State
 
+Windows and Codex Desktop (ADR 0079), branch `dev/desktop`, not released:
+steps 1 and 2 are implemented. `desktop/cmd/deskhelm-codex` proxies the
+app's app-server and `deskhelm_codex_adapter.desktop_host` turns each open
+user thread into a session. Verified on Linux by `tests.test_codex_desktop_host`
+and the Go tests, and under Wine with Windows Python 3.13 and one real
+thread: Bridge prompt, Bridge approval, decline in the app, an app turn that
+keeps the session, a late host, and the app alone after the host stops.
+Not verified: a real Windows machine, the job object and exit codes under
+Wine, questions, several open threads at once. Next is step 3 (LAN listener,
+TLS, pairing, manager backend), then the installer and field acceptance.
+
 [DeskHelm v0.9.2](https://github.com/cuihuir/deskhelm/releases/tag/v0.9.2)
 is GitHub Latest at `fd4ff4c` (Android code 9). The signed APK carries the
 short list in `android/app/src/main/assets/update-notes.txt`. The first
