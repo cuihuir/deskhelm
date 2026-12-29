@@ -1,6 +1,7 @@
 # ADR 0079：Windows 后台与 Codex Desktop 同时使用
 
-2026-12-29，方向已采纳。第 1 至 3 步已实现，其余未实现。落实 [ADR 0068](0068-desktop-control-center-and-go.md)，
+2026-12-29，方向已采纳。已随 0.13.0 发布预览版，仅支持局域网。实机（Windows 11 LTSC、OpenAI.Codex 26.1218）走通安装、
+运行中升级、防火墙许可、经代理的消息与审批，以及手机配对。未测：Windows 10、休眠恢复、应用更新、提问。落实 [ADR 0068](0068-desktop-control-center-and-go.md)，
 依据见 Wine 实测（本地研究记录，2026-12-29）。
 
 ## 背景

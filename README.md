@@ -27,9 +27,9 @@ DeskHelm is a cross-platform control center for coding agents. It connects to th
 - **Act from another device.** Review a command or diff, answer a question, or send the next prompt. Return to the same session at your keyboard.
 - **Keep control.** Your agent runs on your computer. The vendor owns the conversation history and native resume. Looking at a session or reconnecting never starts a model turn.
 
-**Available today:** Linux terminals, native Android and desktop Web. Connect over Wi-Fi or use a [self-hosted relay](deploy/relay/README.md). [Agent support](#agent-support) · [How it works](#how-a-session-travels)
+**Available today:** Linux terminals, the Codex desktop app on Windows (preview), native Android and desktop Web. Connect over Wi-Fi or use a [self-hosted relay](deploy/relay/README.md). [Agent support](#agent-support) · [How it works](#how-a-session-travels)
 
-**Planned, not shipped:** a Go/Fyne desktop control center and an invitation-only relay. On Windows, the first goal is to connect to existing Codex Desktop, Claude Desktop Code and DeepSeek Harness sessions. Each integration needs independent verification. [Product direction](docs/product/README.md)
+**Planned, not shipped:** connections away from home for Windows, Claude Desktop Code and DeepSeek Harness sessions, and an invitation-only relay. Each integration needs independent verification. [Product direction](docs/product/README.md)
 
 ## Install on Linux
 
@@ -41,6 +41,17 @@ The installer places the launcher in `~/.local/bin`. To install from a checkout,
 
 **Run `deskhelm`** to start any missing local services and [open the connection menu](#connect-your-phone-or-browser).
 Enter `2` for the Wi-Fi QR code or `0` to hide the menu and keep the services running.
+
+### Windows preview
+
+Needs 64-bit Windows 10 or later and the Codex desktop app (ChatGPT). The phone and the computer must be on the **same local network**. Connections from elsewhere are not supported yet.
+
+1. Download and run [DeskHelm-Setup.exe](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-Setup.exe). It is not code signed, so Windows may warn about an unknown publisher. Check the SHA-256 on the release page first.
+2. Open DeskHelm, start the connection service and allow local connections. Windows asks for administrator consent once.
+3. Choose **接入 Codex** (link Codex), quit Codex completely, open it again and open a conversation.
+4. Pair the phone on the **连接** (connections) page.
+
+The computer and the phone can use the same conversation at once. Linking only sets your user's `CODEX_CLI_PATH`, and the settings page turns it off. A Codex update may break the link. If it does, turn it off and Codex starts as it did before.
 
 ### Try the Web demo
 

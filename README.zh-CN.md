@@ -27,9 +27,9 @@ DeskHelm 是面向不同厂商编程 Agent 的跨平台会话控制中心。它�
 - **接着操作**：在手机上核对命令和代码改动、处理审批、回答问题或发出下一条指令。回到电脑后，原来的会话仍能继续。
 - **掌握连接**：Agent 在你的电脑上运行，完整历史和恢复由厂商负责。查看会话、翻阅改动和断线重连不会额外触发模型调用。
 
-**目前可用**：Linux 原生终端、Android App 和桌面 Web。支持局域网连接和[自建公网中继](deploy/relay/README.md)。[查看 Agent 支持范围](#agent-支持) · [了解会话如何同步](#会话如何同步)
+**目前可用**：Linux 原生终端、Windows 上的 Codex 桌面应用（预览版）、Android App 和桌面 Web。支持局域网连接和[自建公网中继](deploy/relay/README.md)。[查看 Agent 支持范围](#agent-支持) · [了解会话如何同步](#会话如何同步)
 
-**规划中，尚未发布**：Go + Fyne 桌面控制中心、邀请制官方中继。Windows 优先验证 Codex Desktop、Claude Desktop 本地 Code 会话和 DeepSeek Harness 桌面端的现有会话接管能力。WSL 按 Linux 独立使用。[产品方向](docs/product/README.md)
+**规划中，尚未发布**：Windows 公网连接、Claude Desktop 本地 Code 会话和 DeepSeek Harness 桌面端的接入、邀请制官方中继。WSL 按 Linux 独立使用。[产品方向](docs/product/README.md)
 
 ## 安装与试用
 
@@ -42,6 +42,17 @@ curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.
 从源码安装时，在仓库根目录运行 `bash install.sh`。手机安装签名版 [DeskHelm.apk](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm.apk)，支持 Android 8.0 及以上。[发布包与校验值](https://github.com/cuihuir/deskhelm/releases/latest) · [Android 安装说明](android/README.md#install-the-release)
 
 **安装后，直接运行 `deskhelm`**。它会补启动缺少的本机服务，然后打开[连接管理](#连接手机或浏览器)。输入 `2` 显示局域网配对二维码，输入 `0` 收起菜单，服务继续运行。
+
+### Windows 预览版
+
+需要 64 位 Windows 10 或更高版本和 Codex 桌面应用（ChatGPT）。手机与电脑须在**同一局域网**，暂不支持公网连接。
+
+1. 下载并运行 [DeskHelm-Setup.exe](https://github.com/cuihuir/deskhelm/releases/latest/download/DeskHelm-Setup.exe)。安装包没有代码签名，Windows 可能提示未知发布者，请先核对发布页的 SHA-256。
+2. 打开 DeskHelm，启动连接服务，允许局域网连接。Windows 会请求一次管理员许可。
+3. 点「接入 Codex」，完全退出 Codex 后重新打开，再打开一个会话。
+4. 在「连接」页配对手机。
+
+电脑和手机可以同时使用同一会话。接入只设置当前用户的 `CODEX_CLI_PATH`，可在设置中关闭。Codex 更新可能使接入失效，届时请关闭接入，Codex 会恢复原来的启动方式。
 
 ### 试用 Web 演示
 
