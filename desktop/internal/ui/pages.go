@@ -75,15 +75,20 @@ func (m *Manager) overview() []fyne.CanvasObject {
 			services, tone = services+"，会话发现未运行", alert
 		}
 	}
-	local := tile(theme.ComputerIcon(), "本机服务", services, tone, nil)
+	healthy := tone == good
+	local := tile(theme.ComputerIcon(), "本机服务", services, tone, nil, func() { m.explainServices(healthy) })
 	live := m.live()
 	if live == nil {
 		return append(body, tiles(local, layout.NewSpacer()))
 	}
-	web := m.button("打开", normal, m.openWeb)
+	openWeb := m.openWeb
 	if !live.Web.Running {
-		web.Disable()
+		openWeb = func() {
+			m.explainRestart("本机 Web 未运行", live.Web.Message)
+		}
 	}
+	connections := func() { m.open(pageConnections) }
+	web := m.button("打开", normal, openWeb)
 	connected, enabled := 0, 0
 	for _, relay := range live.Relays {
 		if relay.Enabled {
@@ -97,7 +102,7 @@ func (m *Manager) overview() []fyne.CanvasObject {
 	if live.Paused {
 		devices = "已暂停，配对会保留"
 	}
-	gateways, tone := "尚未配置", quiet
+	gateways, tone := "尚未配置，点此了解如何在外面连接", quiet
 	if len(live.Relays) > 0 {
 		gateways = fmt.Sprintf("已连接 %d 个，已启用 %d 个，共 %d 个", connected, enabled, len(live.Relays))
 		if connected > 0 {
@@ -118,19 +123,19 @@ func (m *Manager) overview() []fyne.CanvasObject {
 	lanText, lanTone := listenerState(live.LAN)
 	items := []fyne.CanvasObject{
 		local,
-		tile(webIcon, "本机 Web", webText, webTone, web),
-		tile(wifiIcon, "局域网", lanText, lanTone, nil),
+		tile(webIcon, "本机 Web", webText, webTone, web, openWeb),
+		tile(wifiIcon, "局域网", lanText, lanTone, nil, connections),
 	}
 	if !m.state.Lacks("relays") {
-		items = append(items, tile(theme.StorageIcon(), "公网网关", gateways, tone, nil))
+		items = append(items, tile(theme.StorageIcon(), "公网网关", gateways, tone, nil, m.openGateways))
 	}
 	sessions := fmt.Sprintf("可接管 %d 个，仅发现 %d 个", live.Sessions.Controllable, live.Sessions.Observed)
 	if m.state.Lacks("discovery") && live.Sessions.Observed == 0 {
 		sessions = fmt.Sprintf("可接管 %d 个", live.Sessions.Controllable)
 	}
 	items = append(items,
-		tile(theme.ListIcon(), "会话", sessions, quiet, nil),
-		tile(phoneIcon, "已配对设备", devices, quiet, nil),
+		tile(theme.ListIcon(), "会话", sessions, quiet, nil, func() { m.open(pageSessions) }),
+		tile(phoneIcon, "已配对设备", devices, quiet, nil, connections),
 	)
 	if len(items)%2 == 1 {
 		items = append(items, layout.NewSpacer())
@@ -214,10 +219,16 @@ func (m *Manager) connections() []fyne.CanvasObject {
 	if m.pairing != nil {
 		return m.pairing.view(m)
 	}
-	pair := m.button("配对手机", normal, func() { m.pair("局域网", "lan", "") })
-	if !live.LAN.Running {
-		pair.Disable()
-	}
+	pair := m.button("配对手机", normal, func() {
+		switch {
+		case live.Paused:
+			m.explainPaused()
+		case !live.LAN.Running:
+			m.explainRestart("局域网入口未运行", live.LAN.Message)
+		default:
+			m.pair("局域网", "lan", "")
+		}
+	})
 	lan := append([]fyne.CanvasObject{listenerRow("同一 Wi-Fi 或有线网络", live.LAN, pair)}, m.devices("局域网", "lan", "", live.LAN.Devices)...)
 	var body []fyne.CanvasObject
 	if live.Paused {
@@ -231,15 +242,15 @@ func (m *Manager) connections() []fyne.CanvasObject {
 	body = append(body, section("公网网关"))
 	invites := !m.state.Lacks("invites")
 	if invites {
-		body = append(body, container.NewHBox(m.button("粘贴邀请", normal, m.pasteInvitation)))
+		body = append(body, container.NewHBox(m.button("粘贴邀请", normal, m.guideGateway)))
 	}
 	if live.RelaysNotice != "" {
 		body = append(body, warning(live.RelaysNotice))
 	}
 	if len(live.Relays) == 0 && invites {
-		body = append(body, muted("粘贴自建网关的邀请后，出门在外也能连接。邀请在 Linux 上用 deskhelm relay invite 生成。"))
+		body = append(body, muted("连接自己的网关后，手机不在同一网络也能使用。点「粘贴邀请」查看步骤。"))
 	} else if len(live.Relays) == 0 {
-		body = append(body, muted("尚未配置网关。自建网关可在终端用 deskhelm relay setup USER@公网IPv4 部署。"))
+		body = append(body, muted("连接自己的网关后，手机不在同一网络也能使用。"), container.NewHBox(m.button("查看步骤", normal, m.guideGateway)))
 	}
 	for _, relay := range live.Relays {
 		rows := append([]fyne.CanvasObject{m.relayRow(relay)}, m.devices(relayName(relay.Name), "relay", relay.Name, relay.Devices)...)
@@ -248,20 +259,8 @@ func (m *Manager) connections() []fyne.CanvasObject {
 	return body
 }
 
-func (m *Manager) pasteInvitation() {
-	entry := widget.NewMultiLineEntry()
-	entry.Wrapping = fyne.TextWrapBreak
-	entry.SetPlaceHolder("deskhelm-relay:1:…")
-	entry.SetMinRowsVisible(5)
-	hint := muted("邀请等同于密码，只能给一台电脑使用。连接后，已配对的手机可以从外网访问这台电脑。")
-	view := dialog.NewCustomConfirm("粘贴网关邀请", "连接", "取消", container.NewBorder(hint, nil, nil, nil, entry), func(ok bool) {
-		if ok {
-			m.call("正在添加网关", "relay_add", map[string]any{"invitation": entry.Text})
-		}
-	}, m.window)
-	view.Resize(fyne.NewSize(520, 300))
-	view.Show()
-	m.window.Canvas().Focus(entry)
+func (m *Manager) explainPaused() {
+	m.explain("远程访问已暂停", "恢复后才能连接手机或网关。已配对的手机无需重新扫码。", "恢复远程访问", m.toggleRemote)
 }
 
 func relayName(name string) string {
@@ -294,11 +293,11 @@ func (m *Manager) relayRow(relay control.Relay) fyne.CanvasObject {
 			})
 		}))
 	} else {
-		enable := m.button("启用", normal, connect)
+		enable := connect
 		if m.live().Paused {
-			enable.Disable()
+			enable = m.explainPaused
 		}
-		actions = append(actions, enable)
+		actions = append(actions, m.button("启用", normal, enable))
 	}
 	if !m.state.Lacks("invites") {
 		actions = append(actions, m.button("移除", normal, func() {
@@ -407,13 +406,14 @@ func (m *Manager) roots() []fyne.CanvasObject {
 	var rows []fyne.CanvasObject
 	for _, root := range live.Roots {
 		remove := m.button("移除", normal, func() {
+			if live.RootsLocked {
+				dialog.ShowInformation("本次不能移除", "这些文件夹由启动参数指定。停止后重新启动连接服务，就可以在这里管理。", m.window)
+				return
+			}
 			m.confirm("移除授权？", root.Path+"\n\n以后不能在这里新建会话，已启动的 Agent 继续运行。", "移除", true, func() {
 				m.call("正在移除文件夹", "root_remove", map[string]any{"name": root.Name, "key": root.Key})
 			})
 		})
-		if live.RootsLocked {
-			remove.Disable()
-		}
 		rows = append(rows, row(root.Path, root.Name, quiet, remove))
 	}
 	if len(rows) > 0 {
@@ -469,6 +469,15 @@ func (m *Manager) readAutostart() {
 	}()
 }
 
+func (m *Manager) explainServices(healthy bool) {
+	const what = "Bridge 在本机保存会话状态，并把手机的操作交给 Agent。它不需要单独管理。"
+	if healthy {
+		dialog.ShowInformation("本机服务运行正常", what, m.window)
+		return
+	}
+	m.explain("本机服务需要修复", what+"\n\n启动会补上缺少的部分，不影响正在运行的会话。", "启动", func() { m.startService(nil) })
+}
+
 // linkCodex needs no confirmation: the same setting undoes it.
 func (m *Manager) linkCodex(on bool) {
 	message := "请完全退出 Codex 再重新打开。之后在 Codex 里打开的会话会出现在手机上。"
@@ -488,9 +497,9 @@ func (m *Manager) codexCard() fyne.CanvasObject {
 	toggle.SetChecked(m.state.CodexLink == "on")
 	toggle.OnChanged = m.linkCodex
 	if m.state.CodexLink == "foreign" {
-		detail = "环境变量 CODEX_CLI_PATH 已指向其他程序，这里不会修改它。"
+		return card(muted("不能接入 Codex 桌面应用：环境变量 CODEX_CLI_PATH 已指向其他程序，这里不会修改它。"))
 	}
-	if m.state.CodexLink == "foreign" || m.busy != "" {
+	if m.busy != "" {
 		toggle.Disable()
 	}
 	return card(container.NewVBox(toggle, muted(detail)))
@@ -551,8 +560,12 @@ func (m *Manager) settings() []fyne.CanvasObject {
 	case m.autostart == "unavailable":
 		detail = "当前环境没有可用的 systemd 用户服务。"
 	}
-	if !usable || m.busy != "" || m.platform != "" {
+	if m.busy != "" {
 		toggle.Disable()
+	}
+	startup := card(container.NewVBox(toggle, muted(detail)))
+	if !usable || m.platform != "" {
+		startup = card(muted(label + "：" + detail))
 	}
 	backend := "未知"
 	if m.platform != "" {
@@ -564,7 +577,7 @@ func (m *Manager) settings() []fyne.CanvasObject {
 	if m.state != nil && m.state.CodexLink != "" {
 		body = append(body, section("Codex"), m.codexCard())
 	}
-	body = append(body, section("启动"), card(container.NewVBox(toggle, muted(detail))))
+	body = append(body, section("启动"), startup)
 	if m.platform == "" {
 		body = append(body, section("关闭窗口"),
 			card(muted("关闭窗口后管理器留在托盘，没有托盘时退出。两种情况下手机都仍可连接。要断开手机，请在概览中停止连接服务。")))

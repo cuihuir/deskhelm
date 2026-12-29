@@ -90,8 +90,12 @@ func start(t *testing.T, platform string) (*Manager, *fakeBackend) {
 	t.Helper()
 	backend := &fakeBackend{answers: map[string]any{"state": running()}, errors: map[string]error{}}
 	m := New(test.NewTempApp(t), backend, platform, &fakeDesktop{})
+	// A read that outlives its test would draw on the next test's app.
+	t.Cleanup(func() {
+		eventually(t, "the last read", func() bool { return !m.loading && m.busy == "" && !m.checking })
+	})
 	if platform == "" {
-		m.apply(running(), nil, nil)
+		doAndWait(func() { m.apply(running(), nil, nil) })
 	}
 	return m, backend
 }
@@ -480,8 +484,9 @@ func TestRemoteAccessIsPausedFromTheTrayAndResumedInTheWindow(t *testing.T) {
 		state := running()
 		state.Connections.Paused = true
 		m.apply(state, nil, nil)
-		if button := find(m, "启用"); button == nil || !button.Disabled() {
-			t.Error("a gateway can be enabled while paused")
+		test.Tap(find(m, "启用"))
+		if backend.called("relay_connect") != 0 || find(m, "恢复远程访问") == nil {
+			t.Error("enabling while paused is not explained")
 		}
 	})
 	tap(t, m, "恢复远程访问")
@@ -568,6 +573,56 @@ func TestAnUpdateIsOfferedAndInstalledOnlyOnConfirmation(t *testing.T) {
 	if len(updates.installed) != 1 || !updates.installed[0] {
 		t.Error("the running service would not come back: ", updates.installed)
 	}
+}
+
+func TestEveryOverviewCardLeadsSomewhere(t *testing.T) {
+	m, backend := start(t, "")
+	state := running()
+	state.Connections.Relays = nil
+	state.Connections.Web.Running, state.Connections.LAN.Running = false, false
+	doAndWait(func() {
+		m.app.Clipboard().SetContent("deskhelm-relay:1:copied")
+		cards := func() (found []*tappable) {
+			m.open(pageOverview)
+			m.apply(state, nil, nil)
+			for _, object := range test.LaidOutObjects(m.content) {
+				if card, ok := object.(*tappable); ok {
+					found = append(found, card)
+				}
+			}
+			return found
+		}
+		if len(cards()) != 6 {
+			t.Fatal("cards: ", len(cards()))
+		}
+		for index := range 6 {
+			test.Tap(cards()[index])
+			overlay := m.window.Canvas().Overlays().Top()
+			if m.page == pageOverview && overlay == nil {
+				t.Errorf("card %d does nothing", index)
+			}
+			if index == 3 {
+				filled := false
+				for _, object := range test.LaidOutObjects(overlay) {
+					entry, ok := object.(*widget.Entry)
+					filled = filled || ok && entry.Text == "deskhelm-relay:1:copied"
+				}
+				if !filled {
+					t.Error("the gateway guide did not take the copied invitation")
+				}
+			}
+			for overlay != nil {
+				m.window.Canvas().Overlays().Remove(overlay)
+				overlay = m.window.Canvas().Overlays().Top()
+			}
+		}
+		m.open(pageConnections)
+		m.apply(state, nil, nil)
+		test.Tap(find(m, "配对手机"))
+		if m.window.Canvas().Overlays().Top() == nil || backend.called("pair_issue") != 0 {
+			t.Error("pairing without a LAN listener is not explained")
+		}
+	})
 }
 
 func TestAPastedInvitationIsSentOnceAndItsGatewayCanBeRemoved(t *testing.T) {

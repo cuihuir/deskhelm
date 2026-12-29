@@ -97,7 +97,7 @@ func card(rows ...fyne.CanvasObject) fyne.CanvasObject {
 }
 
 // tile is a small card on the overview: an icon and a name, then the state.
-func tile(icon fyne.Resource, name, detail string, importance widget.Importance, action fyne.CanvasObject) fyne.CanvasObject {
+func tile(icon fyne.Resource, name, detail string, importance widget.Importance, action fyne.CanvasObject, tapped func()) fyne.CanvasObject {
 	status := wrapped(detail)
 	var state fyne.CanvasObject = status
 	if importance == quiet {
@@ -108,8 +108,8 @@ func tile(icon fyne.Resource, name, detail string, importance widget.Importance,
 	title := widget.NewLabel(name)
 	title.Truncation = fyne.TextTruncateEllipsis
 	head := container.NewBorder(nil, nil, container.New(layout.NewCustomPaddedLayout(0, 0, 8, 0), widget.NewIcon(icon)), action, title)
-	return container.NewStack(newSurface(colorCard, cardRadius),
-		container.New(layout.NewCustomPaddedLayout(8, 8, 6, 8), container.New(layout.NewCustomPaddedVBoxLayout(-6), head, state)))
+	return newTappable(container.NewStack(newSurface(colorCard, cardRadius),
+		container.New(layout.NewCustomPaddedLayout(8, 8, 6, 8), container.New(layout.NewCustomPaddedVBoxLayout(-6), head, state))), tapped)
 }
 
 // tiles lays them out in two equal columns.

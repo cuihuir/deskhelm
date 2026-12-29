@@ -823,6 +823,10 @@ service and existing proxies separate. Run `tests.test_public_link` with
 the root uv project and `sh android/tests/check-pairing.sh` with the Android
 SDK and JDK (ADR 0050).
 
+In the manager, a visible control always responds. When an action is not
+possible yet, say why in plain words and offer the step that makes it
+possible. Do not show a disabled control, except while an action runs.
+
 The manager checks GitHub releases (ADR 0081). It downloads only after the user
 confirms and installs only a file that matches the release digest. Test an
 update on Windows with `DeskHelm-Setup.exe /S /UPDATE /SERVICE`.
