@@ -113,17 +113,26 @@ func (m *Manager) overview() []fyne.CanvasObject {
 	}
 	webText, webTone := listenerState(live.Web)
 	lanText, lanTone := listenerState(live.LAN)
-	return append(body,
-		tiles(
-			local,
-			tile(webIcon, "本机 Web", webText, webTone, web),
-			tile(wifiIcon, "局域网", lanText, lanTone, nil),
-			tile(theme.StorageIcon(), "公网网关", gateways, tone, nil),
-			tile(theme.ListIcon(), "会话", fmt.Sprintf("可接管 %d 个，仅发现 %d 个", live.Sessions.Controllable, live.Sessions.Observed), quiet, nil),
-			tile(phoneIcon, "已配对设备", devices, quiet, nil),
-		),
-		container.NewHBox(actions...),
+	items := []fyne.CanvasObject{
+		local,
+		tile(webIcon, "本机 Web", webText, webTone, web),
+		tile(wifiIcon, "局域网", lanText, lanTone, nil),
+	}
+	if !m.state.Lacks("relays") {
+		items = append(items, tile(theme.StorageIcon(), "公网网关", gateways, tone, nil))
+	}
+	sessions := fmt.Sprintf("可接管 %d 个，仅发现 %d 个", live.Sessions.Controllable, live.Sessions.Observed)
+	if m.state.Lacks("discovery") && live.Sessions.Observed == 0 {
+		sessions = fmt.Sprintf("可接管 %d 个", live.Sessions.Controllable)
+	}
+	items = append(items,
+		tile(theme.ListIcon(), "会话", sessions, quiet, nil),
+		tile(phoneIcon, "已配对设备", devices, quiet, nil),
 	)
+	if len(items)%2 == 1 {
+		items = append(items, layout.NewSpacer())
+	}
+	return append(body, tiles(items...), container.NewHBox(actions...))
 }
 
 func remoteLabel(paused bool) string {
@@ -208,7 +217,11 @@ func (m *Manager) connections() []fyne.CanvasObject {
 		resume := m.button(remoteLabel(true), widget.HighImportance, m.toggleRemote)
 		body = append(body, card(row("远程访问已暂停", "手机无法连接。恢复后可配对和管理设备，已配对的手机无需重新扫码。", alert, resume)))
 	}
-	body = append(body, section("局域网"), card(lan...), section("公网网关"))
+	body = append(body, section("局域网"), card(lan...))
+	if m.state.Lacks("relays") {
+		return body
+	}
+	body = append(body, section("公网网关"))
 	if live.RelaysNotice != "" {
 		body = append(body, warning(live.RelaysNotice))
 	}
@@ -292,18 +305,29 @@ func (m *Manager) sessionList() []fyne.CanvasObject {
 		if session.Controllable {
 			controllable = append(controllable, row(session.Label, detail, quiet))
 		} else {
-			observed = append(observed, row(session.Label, session.Project+"\n"+observedHint(session.AgentID), quiet))
+			hint := observedHint("")
+			if !m.state.Lacks("terminal") {
+				hint = observedHint(session.AgentID)
+			}
+			observed = append(observed, row(session.Label, session.Project+"\n"+hint, quiet))
 		}
 	}
 	body := []fyne.CanvasObject{section("可接管"), muted("可以在手机或本机 Web 中查看和操作。")}
 	if len(controllable) == 0 {
 		controllable = []fyne.CanvasObject{muted("暂无。在工作目录中授权文件夹后，可从手机或 Web 新建会话。")}
+		if m.state.Lacks("roots") {
+			controllable = []fyne.CanvasObject{muted("暂无。通过 DeskHelm 启动的 Agent 会出现在这里。")}
+		}
 	}
-	body = append(body, card(controllable...), section("仅发现"), muted("只确认会话存在，不能查看内容或操作。"))
-	if len(observed) == 0 {
-		observed = []fyne.CanvasObject{muted("暂无。")}
+	body = append(body, card(controllable...))
+	// Without native discovery nothing is merely observed, unless a host says so.
+	if !m.state.Lacks("discovery") || len(observed) > 0 {
+		body = append(body, section("仅发现"), muted("只确认会话存在，不能查看内容或操作。"))
+		if len(observed) == 0 {
+			observed = []fyne.CanvasObject{muted("暂无。")}
+		}
+		body = append(body, card(observed...))
 	}
-	body = append(body, card(observed...))
 	if hidden := m.sessions.Total - len(m.sessions.Sessions); hidden > 0 {
 		body = append(body, muted(fmt.Sprintf("另有 %d 个会话未显示。", hidden)))
 	}
@@ -325,6 +349,9 @@ func observedHint(agent string) string {
 // Working directories ------------------------------------------------------
 
 func (m *Manager) roots() []fyne.CanvasObject {
+	if m.state.Lacks("roots") {
+		return []fyne.CanvasObject{muted("这个系统上的 DeskHelm 暂不支持从手机或 Web 新建会话，因此没有可授权的文件夹。")}
+	}
 	live := m.live()
 	if live == nil {
 		return m.stopped()
@@ -391,14 +418,15 @@ func (m *Manager) readAutostart() {
 	go func() {
 		var result struct {
 			Autostart string `json:"autostart"`
+			Scope     string `json:"scope"`
 		}
 		err := m.backend.Call("autostart", nil, &result)
 		fyne.Do(func() {
 			if err != nil {
 				result.Autostart = "unavailable"
 			}
-			if m.autostart != result.Autostart {
-				m.autostart = result.Autostart
+			if m.autostart != result.Autostart || m.startupScope != result.Scope {
+				m.autostart, m.startupScope = result.Autostart, result.Scope
 				m.render()
 			}
 		})
@@ -406,7 +434,11 @@ func (m *Manager) readAutostart() {
 }
 
 func (m *Manager) settings() []fyne.CanvasObject {
-	toggle := widget.NewCheck("登录后启动本机服务", nil)
+	label, detail := "登录后启动本机服务", "只启动 Bridge 和会话发现。手机连接仍需打开 DeskHelm 启动连接服务。"
+	if m.startupScope == "manager" {
+		label, detail = "登录后在托盘启动 DeskHelm", "只打开这个管理器。手机连接仍需在这里启动连接服务。"
+	}
+	toggle := widget.NewCheck(label, nil)
 	toggle.SetChecked(m.autostart == "on")
 	toggle.OnChanged = func(on bool) {
 		m.act("正在更改登录自启", func() error {
@@ -414,13 +446,16 @@ func (m *Manager) settings() []fyne.CanvasObject {
 		}, nil)
 		m.readAutostart()
 	}
-	detail := "只启动 Bridge 和会话发现。手机连接仍需打开 DeskHelm 启动连接服务。"
 	usable := m.autostart == "on" || m.autostart == "off"
 	switch {
 	case m.platform != "":
 		detail = m.platform + "，不能设置登录自启。"
 	case m.autostart == "other_bridge":
 		detail = "登录自启仅适用于默认 Bridge，当前窗口管理的是另一个 Bridge。"
+	case m.autostart == "foreign":
+		detail = "登录启动项 DeskHelm 指向其他程序，这里不会修改它。"
+	case m.autostart == "unavailable" && m.state.Lacks("discovery"):
+		detail = "暂时无法读取登录启动项。"
 	case m.autostart == "unavailable":
 		detail = "当前环境没有可用的 systemd 用户服务。"
 	}

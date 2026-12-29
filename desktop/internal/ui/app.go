@@ -50,14 +50,16 @@ type Manager struct {
 	failure   error
 	sessions  *control.Sessions
 	autostart string
-	pairing   *pairing
-	busy      string
-	notice    string
-	loading   bool
-	closing   bool
-	hidden    bool
-	ended     bool
-	tray      *trayStatus
+	// startupScope is "manager" where login startup opens this program.
+	startupScope string
+	pairing      *pairing
+	busy         string
+	notice       string
+	loading      bool
+	closing      bool
+	hidden       bool
+	ended        bool
+	tray         *trayStatus
 
 	nav     []*navItem
 	content *fyne.Container
@@ -78,9 +80,15 @@ func New(app fyne.App, backend control.Backend, platform string, desktop Desktop
 	return m
 }
 
-func (m *Manager) Run() {
+// Run shows the window, or with background only the tray where one shows icons.
+func (m *Manager) Run(background bool) {
 	go m.refreshLoop()
 	go m.watchActivation()
+	if background && m.desktop.TrayHost() {
+		m.hidden = true
+		m.app.Run()
+		return
+	}
 	m.window.ShowAndRun()
 }
 
@@ -222,6 +230,12 @@ func (m *Manager) render() {
 	for index, item := range m.nav {
 		item.set(page(index) == m.page)
 	}
+	// A page for something this system lacks is not offered.
+	if roots := m.nav[pageRoots]; m.state.Lacks("roots") {
+		roots.Hide()
+	} else if m.state != nil {
+		roots.Show()
+	}
 	var title string
 	var body []fyne.CanvasObject
 	switch m.page {
@@ -341,6 +355,9 @@ func (m *Manager) openWeb() {
 		}
 		if err != nil {
 			m.notice = "无法打开浏览器。可在终端运行 deskhelm 查看登录链接。"
+			if m.state.Lacks("terminal") {
+				m.notice = "无法打开浏览器。"
+			}
 			m.surface()
 			m.render()
 		}

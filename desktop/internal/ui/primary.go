@@ -53,6 +53,8 @@ func nextStep(state *control.State, failure error, platform string) next {
 		return next{stepResume, "远程访问已暂停", "手机无法连接。本机 Web、终端和正在运行的会话不受影响。", "恢复远程访问"}
 	case deviceCount(state.Connections) == 0:
 		return next{stepPhone, "还没有已配对的手机", "用 DeskHelm 手机应用扫码配对。", "连接手机"}
+	case state.Connections.Sessions.Controllable == 0 && state.Lacks("roots"):
+		return next{stepOpen, "没有可接管的会话", "通过 DeskHelm 启动的 Agent 会出现在这里。", "打开本机 Web"}
 	case state.Connections.Sessions.Controllable == 0 && len(state.Connections.Roots) == 0:
 		return next{stepLaunch, "没有可接管的会话", "先选择允许启动会话的文件夹，或在终端里启动 Agent。", "启动会话"}
 	case state.Connections.Sessions.Controllable == 0:
