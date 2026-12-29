@@ -6,6 +6,8 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/layout"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/cuihuir/deskhelm/desktop/internal/control"
@@ -46,30 +48,39 @@ func (m *Manager) stopped() []fyne.CanvasObject {
 
 func (m *Manager) overview() []fyne.CanvasObject {
 	step := nextStep(m.state, m.failure, m.platform)
-	body := []fyne.CanvasObject{section(step.title)}
+	lead := []fyne.CanvasObject{section(step.title)}
 	if step.detail != "" {
-		body = append(body, muted(step.detail))
+		lead = append(lead, muted(step.detail))
 	}
+	var action fyne.CanvasObject
 	if step.label != "" {
-		body = append(body, container.NewHBox(m.button(step.label, widget.HighImportance, func() { m.take(step.step) })))
+		action = container.NewCenter(m.button(step.label, widget.HighImportance, func() { m.take(step.step) }))
 	}
+	text := container.New(layout.NewCustomPaddedVBoxLayout(-8), lead...)
+	body := []fyne.CanvasObject{card(container.NewBorder(nil, nil, nil, action, text))}
 	if m.state == nil {
 		return body
 	}
-	body = append(body, widget.NewSeparator())
-	body = append(body, onOff("本机 Bridge", m.state.Bridge, "运行中", "未运行"))
-	if m.state.Discovery != nil {
-		body = append(body, onOff("会话发现", *m.state.Discovery, "运行中", "未运行"))
+	services, tone := "Bridge 未运行", alert
+	if m.state.Bridge {
+		services, tone = "Bridge 运行中", good
 	}
+	if m.state.Discovery != nil {
+		if *m.state.Discovery {
+			services += "，会话发现运行中"
+		} else {
+			services, tone = services+"，会话发现未运行", alert
+		}
+	}
+	local := tile(theme.ComputerIcon(), "本机服务", services, tone, nil)
 	live := m.live()
 	if live == nil {
-		return body
+		return append(body, tiles(local, layout.NewSpacer()))
 	}
 	web := m.button("打开", normal, m.openWeb)
 	if !live.Web.Running {
 		web.Disable()
 	}
-	body = append(body, listenerRow("本机 Web", live.Web, web), listenerRow("局域网", live.LAN))
 	connected, enabled := 0, 0
 	for _, relay := range live.Relays {
 		if relay.Enabled {
@@ -89,13 +100,19 @@ func (m *Manager) overview() []fyne.CanvasObject {
 			tone = alert
 		}
 	}
-	body = append(body,
-		row("公网网关", gateways, tone),
-		row("会话", fmt.Sprintf("可接管 %d 个，仅发现 %d 个", live.Sessions.Controllable, live.Sessions.Observed), quiet),
-		row("已配对设备", fmt.Sprintf("%d 个，配对不表示当前在线", deviceCount(live)), quiet),
+	webText, webTone := listenerState(live.Web)
+	lanText, lanTone := listenerState(live.LAN)
+	return append(body,
+		tiles(
+			local,
+			tile(webIcon, "本机 Web", webText, webTone, web),
+			tile(wifiIcon, "局域网", lanText, lanTone, nil),
+			tile(theme.StorageIcon(), "公网网关", gateways, tone, nil),
+			tile(theme.ListIcon(), "会话", fmt.Sprintf("可接管 %d 个，仅发现 %d 个", live.Sessions.Controllable, live.Sessions.Observed), quiet, nil),
+			tile(phoneIcon, "已配对设备", fmt.Sprintf("%d 个，配对不表示在线", deviceCount(live)), quiet, nil),
+		),
 		container.NewHBox(m.button("停止连接服务", normal, m.confirmStop)),
 	)
-	return body
 }
 
 func (m *Manager) take(step step) {
@@ -123,22 +140,19 @@ func (m *Manager) confirmStop() {
 	})
 }
 
-func onOff(name string, on bool, yes, no string) fyne.CanvasObject {
-	if on {
-		return row(name, yes, good)
+func listenerState(listener control.Listener) (string, widget.Importance) {
+	switch {
+	case !listener.Running:
+		return listener.Message, alert
+	case listener.Message != "":
+		return "运行中  " + listener.Address + "\n" + listener.Message, alert
 	}
-	return row(name, no, alert)
+	return "运行中  " + listener.Address, good
 }
 
 func listenerRow(name string, listener control.Listener, actions ...fyne.CanvasObject) fyne.CanvasObject {
-	if !listener.Running {
-		return row(name, listener.Message, alert, actions...)
-	}
-	text := "运行中  " + listener.Address
-	if listener.Message != "" {
-		return row(name, text+"\n"+listener.Message, alert, actions...)
-	}
-	return row(name, text, good, actions...)
+	text, tone := listenerState(listener)
+	return row(name, text, tone, actions...)
 }
 
 // Phones and connections ---------------------------------------------------
@@ -155,9 +169,8 @@ func (m *Manager) connections() []fyne.CanvasObject {
 	if !live.LAN.Running {
 		pair.Disable()
 	}
-	body := []fyne.CanvasObject{section("局域网"), listenerRow("同一 Wi-Fi 或有线网络", live.LAN, pair)}
-	body = append(body, m.devices("局域网", "lan", "", live.LAN.Devices)...)
-	body = append(body, section("公网网关"))
+	lan := append([]fyne.CanvasObject{listenerRow("同一 Wi-Fi 或有线网络", live.LAN, pair)}, m.devices("局域网", "lan", "", live.LAN.Devices)...)
+	body := []fyne.CanvasObject{section("局域网"), card(lan...), section("公网网关")}
 	if live.RelaysNotice != "" {
 		body = append(body, warning(live.RelaysNotice))
 	}
@@ -165,8 +178,8 @@ func (m *Manager) connections() []fyne.CanvasObject {
 		body = append(body, muted("尚未配置网关。自建网关可在终端用 deskhelm relay setup USER@公网IPv4 部署。"))
 	}
 	for _, relay := range live.Relays {
-		body = append(body, m.relayRow(relay))
-		body = append(body, m.devices(relayName(relay.Name), "relay", relay.Name, relay.Devices)...)
+		rows := append([]fyne.CanvasObject{m.relayRow(relay)}, m.devices(relayName(relay.Name), "relay", relay.Name, relay.Devices)...)
+		body = append(body, card(rows...))
 	}
 	return body
 }
@@ -244,11 +257,11 @@ func (m *Manager) sessionList() []fyne.CanvasObject {
 	if len(controllable) == 0 {
 		controllable = []fyne.CanvasObject{muted("暂无。在工作目录中授权文件夹后，可从手机或 Web 新建会话。")}
 	}
-	body = append(append(body, controllable...), section("仅发现"), muted("只确认会话存在，不能查看内容或操作。"))
+	body = append(body, card(controllable...), section("仅发现"), muted("只确认会话存在，不能查看内容或操作。"))
 	if len(observed) == 0 {
 		observed = []fyne.CanvasObject{muted("暂无。")}
 	}
-	body = append(body, observed...)
+	body = append(body, card(observed...))
 	if hidden := m.sessions.Total - len(m.sessions.Sessions); hidden > 0 {
 		body = append(body, muted(fmt.Sprintf("另有 %d 个会话未显示。", hidden)))
 	}
@@ -286,6 +299,7 @@ func (m *Manager) roots() []fyne.CanvasObject {
 	if len(live.Roots) == 0 {
 		body = append(body, muted("尚未授权文件夹。"))
 	}
+	var rows []fyne.CanvasObject
 	for _, root := range live.Roots {
 		remove := m.button("移除", normal, func() {
 			m.confirm("移除授权？", root.Path+"\n\n以后不能在这里新建会话，已启动的 Agent 继续运行。", "移除", true, func() {
@@ -295,7 +309,10 @@ func (m *Manager) roots() []fyne.CanvasObject {
 		if live.RootsLocked {
 			remove.Disable()
 		}
-		body = append(body, row(root.Path, root.Name, quiet, remove))
+		rows = append(rows, row(root.Path, root.Name, quiet, remove))
+	}
+	if len(rows) > 0 {
+		body = append(body, card(rows...))
 	}
 	return body
 }
@@ -374,10 +391,10 @@ func (m *Manager) settings() []fyne.CanvasObject {
 	} else if m.state != nil && m.state.Version != "" {
 		backend = m.state.Version
 	}
-	body := []fyne.CanvasObject{section("启动"), toggle, muted(detail)}
+	body := []fyne.CanvasObject{section("启动"), card(container.NewVBox(toggle, muted(detail)))}
 	if m.platform == "" {
 		body = append(body, section("关闭窗口"),
-			muted("关闭窗口后连接服务继续运行，手机仍可连接。要断开手机，请在概览中停止连接服务。"))
+			card(muted("关闭窗口后连接服务继续运行，手机仍可连接。要断开手机，请在概览中停止连接服务。")))
 	}
-	return append(body, section("版本"), row("桌面管理器", Version, quiet), row("DeskHelm", backend, quiet))
+	return append(body, section("版本"), card(row("桌面管理器", Version, quiet), row("DeskHelm", backend, quiet)))
 }

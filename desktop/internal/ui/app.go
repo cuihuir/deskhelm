@@ -54,16 +54,17 @@ type Manager struct {
 	loading   bool
 	closing   bool
 
-	nav     []*widget.Button
+	nav     []*navItem
 	content *fyne.Container
 	stop    chan struct{}
 }
 
 func New(app fyne.App, backend control.Backend, platform string) *Manager {
 	m := &Manager{app: app, backend: backend, platform: platform, stop: make(chan struct{})}
-	app.Settings().SetTheme(contrasted{theme.DefaultTheme()})
+	app.Settings().SetTheme(palette{theme.DefaultTheme()})
 	m.window = app.NewWindow("DeskHelm")
 	m.content = container.NewStack()
+	m.window.SetPadded(false)
 	m.window.SetContent(m.frame())
 	m.window.Resize(fyne.NewSize(900, 640))
 	m.window.SetCloseIntercept(m.close)
@@ -82,32 +83,15 @@ func (m *Manager) frame() fyne.CanvasObject {
 		icon  fyne.Resource
 	}{
 		{"概览", theme.HomeIcon()},
-		{"手机与连接", theme.ComputerIcon()},
+		{"连接", phoneIcon},
 		{"会话", theme.ListIcon()},
-		{"工作目录", theme.FolderIcon()},
+		{"目录", theme.FolderIcon()},
 		{"设置", theme.SettingsIcon()},
 	}
-	rows := container.New(&navLayout{})
 	for index, entry := range entries {
-		button := widget.NewButtonWithIcon(entry.label, entry.icon, func() { m.open(page(index)) })
-		button.Alignment = widget.ButtonAlignLeading
-		m.nav = append(m.nav, button)
-		rows.Add(button)
+		m.nav = append(m.nav, newNavItem(entry.label, entry.icon, func() { m.open(page(index)) }))
 	}
-	side := container.NewHBox(container.NewPadded(rows), widget.NewSeparator())
-	return container.NewBorder(nil, nil, side, nil, m.content)
-}
-
-// navLayout stacks the pages at one width.
-type navLayout struct{}
-
-func (navLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
-	size := layout.NewVBoxLayout().MinSize(objects)
-	return size.Max(fyne.NewSize(150, 0))
-}
-
-func (navLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	layout.NewVBoxLayout().Layout(objects, size)
+	return container.NewBorder(nil, nil, rail(m.nav), nil, m.content)
 }
 
 func (m *Manager) open(target page) {
@@ -222,15 +206,8 @@ func (m *Manager) call(label, method string, params map[string]any) {
 // Rendering ----------------------------------------------------------------
 
 func (m *Manager) render() {
-	for index, button := range m.nav {
-		importance := widget.LowImportance
-		if page(index) == m.page {
-			importance = widget.MediumImportance
-		}
-		if button.Importance != importance {
-			button.Importance = importance
-			button.Refresh()
-		}
+	for index, item := range m.nav {
+		item.set(page(index) == m.page)
 	}
 	var title string
 	var body []fyne.CanvasObject
@@ -258,11 +235,11 @@ func (m *Manager) render() {
 		dismiss.Importance = widget.LowImportance
 		heading = append(heading, container.NewBorder(nil, nil, nil, dismiss, warning(m.notice)))
 	}
-	scroll := container.NewVScroll(container.New(layout.NewCustomPaddedLayout(4, 12, 4, 16), container.NewVBox(body...)))
+	scroll := container.NewVScroll(container.New(layout.NewCustomPaddedLayout(0, 16, 16, 16), container.New(layout.NewCustomPaddedVBoxLayout(cardGap), body...)))
 	if len(m.content.Objects) == 1 && m.scrollPage() == m.page {
 		scroll.Offset = m.content.Objects[0].(*pageView).scroll.Offset
 	}
-	view := newPageView(m.page, container.NewBorder(container.NewPadded(container.NewVBox(heading...)), nil, nil, nil, scroll), scroll)
+	view := newPageView(m.page, container.NewBorder(container.New(layout.NewCustomPaddedLayout(10, 4, 12, 16), container.NewVBox(heading...)), nil, nil, nil, scroll), scroll)
 	m.content.Objects = []fyne.CanvasObject{view}
 	m.content.Refresh()
 }

@@ -283,3 +283,20 @@ func TestQRKeepsItsQuietZoneAndModules(t *testing.T) {
 		}
 	}
 }
+
+func TestRailIsNarrowAndOpensPagesByPointerAndKeyboard(t *testing.T) {
+	m, _ := start(t, "")
+	fyne.DoAndWait(func() {
+		if width := rail(m.nav).MinSize().Width; width != railWidth {
+			t.Error("rail width: ", width)
+		}
+		test.Tap(m.nav[pageRoots])
+		if m.page != pageRoots || !m.nav[pageRoots].selected || m.nav[pageOverview].selected {
+			t.Error("tap did not open the page")
+		}
+		m.nav[pageSettings].TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
+		if m.page != pageSettings || !m.nav[pageSettings].selected {
+			t.Error("the keyboard did not open the page")
+		}
+	})
+}
