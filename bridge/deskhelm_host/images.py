@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import fcntl
 import os
 from pathlib import Path
 import re
@@ -14,6 +13,7 @@ import time
 from typing import Any
 from urllib.parse import unquote
 
+from deskhelm_protocol.local import WINDOWS, is_link, lock_file
 from deskhelm_protocol.model import MAX_TEXT_CHARS
 from deskhelm_protocol.paths import runtime_directory
 from .attachments import LIFETIME_SECONDS, MAX_FILE_BYTES, MAX_STORE_BYTES, _private_directory
@@ -54,8 +54,8 @@ def store_image(data: bytes, name: str) -> dict[str, Any] | None:
     ref = secrets.token_hex(32)
     try:
         root = _root()
-        with (root / ".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        lock = lock_file(root / ".lock", wait=True)
+        try:
             files = []
             total = len(data)
             cutoff = time.time() - LIFETIME_SECONDS
@@ -78,6 +78,8 @@ def store_image(data: bytes, name: str) -> dict[str, Any] | None:
             with tempfile.NamedTemporaryFile(dir=root, prefix=".part-", delete=False) as output:
                 output.write(data)
             os.replace(output.name, root / ref)
+        finally:
+            os.close(lock)
     except OSError:
         return None
     return {"ref": ref, "name": name, "media_type": mime, "bytes": len(data)}
@@ -86,21 +88,12 @@ def store_image(data: bytes, name: str) -> dict[str, Any] | None:
 def _read(root: Path, relative: Path, *, private: bool = False) -> bytes | None:
     if relative.is_absolute() or not relative.parts or ".." in relative.parts or len(relative.parts) > 64:
         return None
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    directory = os.open(root, flags | os.O_DIRECTORY)
-    try:
-        for component in relative.parts[:-1]:
-            child = os.open(component, flags | os.O_DIRECTORY, dir_fd=directory)
-            os.close(directory)
-            directory = child
-        fd = os.open(relative.name, flags, dir_fd=directory)
-    finally:
-        os.close(directory)
-    with os.fdopen(fd, "rb") as handle:
-        info = os.fstat(fd)
+    with os.fdopen(_open_windows(root, relative) if WINDOWS else _open(root, relative), "rb") as handle:
+        info = os.fstat(handle.fileno())
         if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_FILE_BYTES:
             return None
-        if private and (info.st_uid != os.getuid() or info.st_mode & 0o077
+        # On Windows the profile's access list stands in for the owner and mode.
+        if private and ((not WINDOWS and (info.st_uid != os.getuid() or info.st_mode & 0o077))
                         or info.st_mtime < time.time() - LIFETIME_SECONDS):
             return None
         if not media_type(handle.read(16)):
@@ -108,6 +101,43 @@ def _read(root: Path, relative: Path, *, private: bool = False) -> bytes | None:
         handle.seek(0)
         data = handle.read(MAX_FILE_BYTES + 1)
         return data if len(data) == info.st_size else None
+
+
+def _open(root: Path, relative: Path) -> int:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    directory = os.open(root, flags | os.O_DIRECTORY)
+    try:
+        for component in relative.parts[:-1]:
+            child = os.open(component, flags | os.O_DIRECTORY, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        return os.open(relative.name, flags, dir_fd=directory)
+    finally:
+        os.close(directory)
+
+
+def _open_windows(root: Path, relative: Path) -> int:
+    """Windows has no descriptor-relative open: refuse every link on the way, then check what opened."""
+    if relative.drive or relative.root or any(":" in part for part in relative.parts):
+        raise OSError("the path leaves its root")
+    current = root
+    info = current.lstat()
+    for component in relative.parts:
+        if is_link(info) or not stat.S_ISDIR(info.st_mode):
+            raise OSError("the path leaves its root")
+        current = current / component
+        info = current.lstat()
+    if is_link(info):
+        raise OSError("the path leaves its root")
+    fd = os.open(current, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    try:
+        # A file swapped for a link in between is another file.
+        if not os.path.samestat(os.fstat(fd), info):
+            raise OSError("the path changed while it was opened")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 def read_image(ref: str) -> bytes | None:
@@ -122,7 +152,7 @@ def file_image(path: str | Path, root: Path | None = None) -> dict[str, Any] | N
     try:
         file = Path(path)
         if root is None:
-            root = Path("/") if file.is_absolute() else Path.cwd()
+            root = Path(file.anchor) if file.is_absolute() else Path.cwd()
         relative = file.relative_to(root) if file.is_absolute() else file
         data = _read(root, relative)
         return store_image(data, file.name) if data else None
@@ -167,6 +197,10 @@ def _markdown_targets(text: str):
         offset += len(line)
 
 
+# A Windows path: one drive at most, and no stream or scheme after it.
+_DRIVE_PATH = re.compile(r"(?:[A-Za-z]:[\\/])?[^:]*")
+
+
 def project_images(content: dict[str, Any], root: Path) -> dict[str, Any]:
     text = content.get("text", "")
     images = list(content.get("images", []))
@@ -175,7 +209,9 @@ def project_images(content: dict[str, Any], root: Path) -> dict[str, Any]:
         if index >= 32 or len(images) >= 8:
             break
         target = unquote(value)
-        if ":" in target or target.startswith("//") or "\\" in target:
+        if target.startswith(("//", "\\\\")) or (
+            not _DRIVE_PATH.fullmatch(target) if WINDOWS else ":" in target or "\\" in target
+        ):
             continue
         image = file_image(target, root)
         if image:

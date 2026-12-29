@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
-import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -15,6 +14,7 @@ import tempfile
 import time
 import unicodedata
 
+from deskhelm_protocol.local import WINDOWS, is_link, lock_file
 from deskhelm_protocol.model import SessionKey, attachment_scope
 from deskhelm_protocol.paths import runtime_directory
 
@@ -42,7 +42,12 @@ class Attachment:
 def _private_directory(path: Path) -> None:
     path.mkdir(mode=0o700, exist_ok=True)
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if WINDOWS:
+        # The profile's access list keeps other users out; a link could lead elsewhere.
+        private = not is_link(info)
+    else:
+        private = info.st_uid == os.getuid() and not info.st_mode & 0o077
+    if not stat.S_ISDIR(info.st_mode) or not private:
         raise OSError("attachment storage is not private")
 
 
@@ -53,10 +58,11 @@ def _command_folder(command_id: str) -> str:
 def _file(directory: Path) -> Path:
     # Only a fully published directory has exactly one file under its command hash.
     (bucket,) = directory.iterdir()
-    if not _REF.fullmatch(bucket.name) or bucket.is_symlink():
+    if not _REF.fullmatch(bucket.name) or is_link(bucket.lstat()):
         raise ValueError("invalid attachment")
     (file,) = bucket.iterdir()
-    if not stat.S_ISREG(file.lstat().st_mode):
+    info = file.lstat()
+    if not stat.S_ISREG(info.st_mode) or is_link(info):
         raise ValueError("invalid attachment")
     return file
 
@@ -94,14 +100,14 @@ def stage_attachment(value: object, issuer: str, target: SessionKey, command_id:
     destination = root / ref
     # One lock across the Web, LAN and public listeners makes the quota and
     # publication atomic. A crashed writer can only leave a staging directory.
-    with (root / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    lock = lock_file(root / ".lock", wait=True)
+    try:
         cutoff = time.time() - LIFETIME_SECONDS
         total = count = 0
         for entry in root.iterdir():
             if entry.name == ".lock":
                 continue
-            if entry.is_symlink() or not entry.is_dir():
+            if is_link(entry.lstat()) or not entry.is_dir():
                 raise OSError("unexpected upload entry")
             if entry.name.startswith(".part-"):
                 shutil.rmtree(entry)
@@ -128,6 +134,8 @@ def stage_attachment(value: object, issuer: str, target: SessionKey, command_id:
         finally:
             if temporary.exists():
                 shutil.rmtree(temporary)
+    finally:
+        os.close(lock)
     return ref
 
 
@@ -136,7 +144,7 @@ def resolve_attachment(ref: str, command_id: str) -> Attachment:
         raise ValueError("invalid attachment")
     folder = runtime_directory() / "uploads" / ref
     try:
-        if folder.is_symlink() or folder.stat().st_mtime < time.time() - LIFETIME_SECONDS:
+        if is_link(folder.lstat()) or folder.stat().st_mtime < time.time() - LIFETIME_SECONDS:
             raise ValueError("expired attachment")
         path = _file(folder)
         if path.parent.name != _command_folder(command_id):

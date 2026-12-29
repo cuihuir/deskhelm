@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import stat
 import sys
 import time
 
@@ -23,21 +24,32 @@ _NONCE = 32
 _KEY = 32
 
 
-def lock_file(path: Path) -> int:
-    """Hold an exclusive lock until the descriptor closes. BlockingIOError: taken."""
+def is_link(info: os.stat_result) -> bool:
+    """A symbolic link or, on Windows, any reparse point such as a junction."""
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def lock_file(path: Path, *, wait: bool = False) -> int:
+    """Hold an exclusive lock until the descriptor closes. BlockingIOError: taken, unless waiting."""
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         if WINDOWS:
             import msvcrt
 
-            try:
-                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
-            except OSError as error:
-                raise BlockingIOError(error.errno, "the lock is taken") from error
+            while True:
+                try:
+                    msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as error:
+                    if not wait:
+                        raise BlockingIOError(error.errno, "the lock is taken") from error
+                    time.sleep(0.05)
         else:
             import fcntl
 
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(descriptor, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
     except BaseException:
         os.close(descriptor)
         raise
