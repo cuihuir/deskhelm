@@ -175,6 +175,141 @@ def check_subagents(codex):
     check("右滑返回主会话，且不发送任何命令", bool(find("子代理 2")) and gone("检查测试，已完成") and codex.performed.empty())
 
 
+def alerts():
+    """This app's notifications in the shade: tag -> its record."""
+    records = shell("dumpsys notification --noredact").split("NotificationRecord(")[1:]
+    found = {}
+    for record in records:
+        head = record.split("\n", 1)[0]
+        if "pkg=io.deskhelm.android" in head:
+            found.setdefault(re.search(r" tag=(.*?) ", head)[1], record)
+    return found
+
+
+def alert(want, present=True, timeout=10):
+    end = time.monotonic() + timeout
+    while True:
+        hit = next((tag for tag, record in alerts().items() if want in record), None)
+        if bool(hit) == present:
+            return hit or True
+        if time.monotonic() > end:
+            return None
+        time.sleep(0.4)
+
+
+def shade(want):
+    """Taps an element of the opened notification shade."""
+    shell("cmd statusbar expand-notifications")
+    end = time.monotonic() + 12
+    while time.monotonic() < end:
+        shell(f"rm -f {DUMP}; uiautomator dump {DUMP}")
+        raw = adb("exec-out", "cat", DUMP, check=False)
+        found = [n.attrib for n in ET.fromstring(raw).iter("node") if want in (n.get("text") or "")] if raw.startswith(b"<?xml") else []
+        if found:
+            tap(found[0])
+            return
+        time.sleep(0.5)
+    raise AssertionError(f"通知栏没有：{want}")
+
+
+def check_notifications(codex, claude):
+    def turn(name, text):
+        codex.emit(F.TURN_STARTED, {"turn_ref": name})
+        codex.emit(F.MESSAGE, {"message_ref": name + "-m", "role": "assistant", "phase": "complete"}, {"text": text})
+        codex.emit(F.TURN_TERMINAL, {**DONE, "turn_ref": name})
+
+    def home():
+        shell("input keyevent HOME")
+        time.sleep(1)
+
+    home()
+    turn("quiet", "no watcher")
+    time.sleep(2)
+    check("默认关闭时没有通知和后台服务", not alerts())
+    shell("am start -W -n io.deskhelm.android/.MainActivity")
+    tap(next(n for n in nodes() if "菜单" in n["content-desc"] and n["clickable"] == "true"))
+    tap("设置")
+    tap("会话通知")
+    end = time.monotonic() + 8
+    while time.monotonic() < end:
+        shell(f"rm -f {DUMP}; uiautomator dump {DUMP}")
+        raw = adb("exec-out", "cat", DUMP, check=False)
+        ask = [n.attrib for n in ET.fromstring(raw).iter("node") if n.get("resource-id", "").endswith("permission_allow_button")]
+        if ask:
+            tap(ask[0])
+            break
+    check("授权后开启常驻连接", bool(alert("会话通知已开启")))
+    check("开关保持开启", next(n for n in nodes() if n["text"] == "会话通知")["checked"] == "true")
+    shot("notify-settings")
+    shell("input keyevent BACK")
+    time.sleep(1)
+    shell("input keyevent BACK") if shown("关闭会话菜单") else None
+    choose("Codex")
+    turn("seen", "on screen")
+    time.sleep(1.5)
+    check("正在看的会话不提醒", not alert("这一轮已完成", timeout=0))
+    home()
+    turn("away", "All tests pass")
+    check("后台时一轮结束会提醒", bool(alert("All tests pass")))
+    codex.emit(F.TURN_STARTED, {"turn_ref": "next"})
+    check("新一轮开始后撤下旧提醒", bool(alert("All tests pass", present=False)))
+    W.emit_ticket(codex, "n-approve", "rm -rf build", "approval")
+    tag = alert("rm -rf build")
+    record = alerts().get(tag, "")
+    check("等待批准会提醒并带操作", bool(tag) and "批准一次" in record and "拒绝" in record)
+    try:
+        shell("locksettings set-pin 1234; settings put secure lock_screen_show_notifications 1; "
+              "settings put secure lock_screen_allow_private_notifications 0")
+        shell("input keyevent SLEEP; sleep 1; input keyevent WAKEUP")
+        time.sleep(2)
+        shell(f"rm -f {DUMP}; uiautomator dump {DUMP}")
+        locked = adb("exec-out", "cat", DUMP, check=False).decode(errors="replace")
+        shot("notify-locked")
+        check("锁屏只显示状态，不显示命令和操作", "等待批准" in locked and "rm -rf build" not in locked and "批准一次" not in locked)
+    finally:
+        shell("wm dismiss-keyguard; sleep 1; input text 1234; input keyevent ENTER; sleep 2; locksettings clear --old 1234; "
+              "settings delete secure lock_screen_allow_private_notifications")
+    shell("cmd statusbar expand-notifications")
+    time.sleep(1.5)
+    shot("notify-shade")
+    shade("批准一次")
+    decided = codex.take(E.RESPOND)
+    check("在通知上批准只发送一次", decided["decision"] == "approve" and codex.performed.empty())
+    codex.emit(F.REQUEST_RESOLVED, {"provider_ref": "n-approve", "by": "deskhelm"})
+    check("处理后通知消失", bool(alert("rm -rf build", present=False)))
+    W.emit_ticket(codex, "n-native", "git push", "approval")
+    alert("git push")
+    codex.emit(F.REQUEST_RESOLVED, {"provider_ref": "n-native", "by": "native"})
+    check("电脑上处理后手机撤下通知", bool(alert("git push", present=False)) and codex.performed.empty())
+    shell("cmd statusbar collapse")
+    W.emit_ticket(codex, "n-ask", "Which branch?", "input")
+    alert("Which branch?")
+    shade("Which branch?")
+    find("Which branch?", part=True)
+    check("点开提问进入对应会话并撤下通知", bool(alert("Which branch?", present=False)) and shown("指令"))
+    codex.emit(F.REQUEST_RESOLVED, {"provider_ref": "n-ask", "by": "native"})
+    codex.emit(F.TURN_TERMINAL, {**DONE, "turn_ref": "next"})
+    # Swiped away from the recent apps, only the service is left.
+    home()
+    task = re.search(r"Task\{\S+ #(\d+) [^\n]*io.deskhelm.android", shell("dumpsys activity activities"))
+    shell(f"am stack remove {task[1]}") if task else None
+    time.sleep(2)
+    turn("gone", "Still connected")
+    check("划掉应用后仍能提醒", bool(alert("Still connected")))
+    shade("Still connected")
+    check("从通知重新打开应用并看到最新内容", bool(find("Still connected", part=True)) and shown("指令") and not shown("回到最新消息"))
+    shade("关闭通知")
+    check("可从常驻通知关闭", bool(alert("会话通知已开启", present=False)))
+    shell("cmd statusbar collapse")
+    time.sleep(1)
+    home()
+    turn("off", "after off")
+    time.sleep(2)
+    check("关闭后不再提醒", not alerts())
+    shell("am start -W -n io.deskhelm.android/.MainActivity")
+    find("指令", timeout=20)
+
+
 def run(codex, grok, claude, link):
     find("指令", timeout=20)
     if not any(n["text"] == "GPT-5.5 Codex" for n in nodes()):
@@ -222,6 +357,7 @@ def run(codex, grok, claude, link):
     shell("input keyevent BACK")
     check("关闭查看器不发起新轮次", gone("关闭") and codex.performed.empty())
     check_subagents(codex)
+    check_notifications(codex, claude)
     shot("1-idle")
     tap("访问权限：只读")
     tap("完全访问 · 免审批")
@@ -400,6 +536,7 @@ def main():
             since = shell("date +%s").strip()
             adb("reverse", "--no-rebind", f"tcp:{web.port}", f"tcp:{web.port}")
             forwarded = True
+            shell("cmd statusbar collapse")
             if shell("pm clear io.deskhelm.android").strip() != "Success":
                 raise RuntimeError("无法清空测试应用，已停止检查")
             shell("settings put secure show_ime_with_hard_keyboard 0")

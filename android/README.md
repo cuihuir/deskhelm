@@ -206,6 +206,15 @@ for a different fingerprint creates a separate profile. **忘记这台电脑**
 removes that profile and its local state. Use the device management menu in the pairing
 terminal to invalidate the device credential on the host.
 
+## Session notifications
+
+Turn on **设置 → 通知 → 会话通知** and allow notifications. The app then keeps its
+connection in the background, with one ongoing notification, and tells you when a session
+of the connected computer waits for approval, asks a question or ends a turn. Approve once or
+reject on the notification. A question opens its session. The lock screen shows the state and
+the agent's name only. Some phones restrict background apps and can delay or stop this.
+([ADR 0076](../docs/decisions/0076-session-notifications.md))
+
 ## Enable new sessions from a paired phone
 
 On a Linux desktop with Kitty and the desired vendor command on `PATH`,

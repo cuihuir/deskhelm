@@ -154,6 +154,8 @@ final class TranscriptView extends FrameLayout {
     private String showingKey = "";
     private String showingEpoch = "";
     private int scrollRequest;
+    // Where the page is about to scroll. Until then its own offset says nothing about the reader.
+    private Position unsettled;
     private String pendingReveal = "";
 
     TranscriptView(OperatorUi ui, Actions actions) {
@@ -197,6 +199,7 @@ final class TranscriptView extends FrameLayout {
         });
         latest.setOnClickListener(view -> {
             scrollRequest++;
+            unsettled = null;
             pendingReveal = "";
             if (OperatorUi.animationsEnabled()) {
                 scroll.fling(0);
@@ -225,6 +228,7 @@ final class TranscriptView extends FrameLayout {
     }
 
     Position position() {
+        if (unsettled != null) return unsettled;
         return new Position(scroll.getScrollY(), jump.isStarted() || nearBottom());
     }
 
@@ -379,6 +383,7 @@ final class TranscriptView extends FrameLayout {
 
     void revealTicket(String approvalId) {
         jump.cancel();
+        unsettled = null;
         pendingReveal = approvalId;
         int request = ++scrollRequest;
         ViewTreeObserver observer = scroll.getViewTreeObserver();
@@ -402,10 +407,24 @@ final class TranscriptView extends FrameLayout {
 
     private void restore(Position position) {
         int request = ++scrollRequest;
-        scroll.post(() -> {
+        unsettled = position == null ? new Position(0, true) : position;
+        Runnable settle = () -> {
             if (request != scrollRequest) return;
+            unsettled = null;
             int y = position == null || position.follow ? list.getHeight() : position.scrollY;
             scroll.scrollTo(0, y);
+        };
+        // A retained connection has items before the first layout.
+        if (scroll.isLaidOut()) {
+            scroll.post(settle);
+            return;
+        }
+        scroll.addOnLayoutChangeListener(new OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View view, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                view.removeOnLayoutChangeListener(this);
+                view.post(settle);
+            }
         });
     }
 

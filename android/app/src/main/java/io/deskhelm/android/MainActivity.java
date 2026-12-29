@@ -77,6 +77,7 @@ public final class MainActivity extends Activity {
     private static final int CAMERA_PERMISSION = 1;
     private static final int QR_SCAN = 2;
     private static final int ATTACHMENT_PICK = 3;
+    private static final int NOTIFICATION_PERMISSION = 4;
     private static final int NO_LEARNING = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
     private static final String ID_SEPARATOR = "\u001f";
@@ -96,6 +97,11 @@ public final class MainActivity extends Activity {
     private TextView pairConnection;
     private AppUpdates updates;
     private TextView updateStatus;
+    private Switch notifySwitch;
+    private TextView notifyHint;
+    private static final String NOTIFY_HINT = "等待批准、有提问或一轮结束时提醒，可在通知上批准或拒绝。"
+            + "应用会在后台保持连接，并显示一条常驻通知，会多耗一些电。锁屏时不显示具体内容。";
+    private static final String NOTIFY_DENIED = "系统未允许通知。请在系统设置中允许 DeskHelm 发送通知，再打开此开关。";
     private Button checkUpdates;
     private AlertDialog updateDialog;
     private AlertDialog progressDialog;
@@ -447,8 +453,9 @@ public final class MainActivity extends Activity {
         }
     }
 
-    // Retain the client and local state through configuration changes in memory only.
-    private static final class State implements OperatorClient.Listener {
+    // Retain the client and local state in memory only: through configuration changes, and
+    // without an Activity while SessionWatch runs.
+    static final class State implements OperatorClient.Listener {
         final OperatorClient client;
         final Map<String, HostState> workspaces = new HashMap<>();
         final Map<String, String> drafts = new LinkedHashMap<>();
@@ -465,9 +472,129 @@ public final class MainActivity extends Activity {
         boolean observedExpanded;
         Screen screen = Screen.CONVERSATION;
         String agent = "";
+        // A tapped notification waits here until its session is in view: host, session key, ticket.
+        String[] opening;
+        private static State current;
+        private final Context context;
+        private SessionWatch watcher;
+        private SessionAlerts alerts;
 
-        State(Context context) {
+        private State(Context context) {
+            this.context = context;
             client = new OperatorClient(context, this);
+        }
+
+        static State shared(Context context) {
+            if (current == null) {
+                current = new State(context.getApplicationContext());
+                current.client.restore();
+            }
+            return current;
+        }
+
+        boolean onScreen() {
+            return activity != null && activity.started;
+        }
+
+        void watch(SessionWatch service) {
+            watcher = service;
+            if (alerts == null) alerts = new SessionAlerts(context);
+            client.resume();
+            announce();
+        }
+
+        void unwatch(SessionWatch service) {
+            if (watcher != service) return;
+            watcher = null;
+            if (alerts != null) alerts.clear();
+            alerts = null;
+            // It can also be turned off from its own notification.
+            if (activity != null && activity.notifySwitch != null) activity.notifySwitch.setChecked(false);
+            release();
+        }
+
+        /** Lets go of the connection once neither the app nor SessionWatch needs it. */
+        void release() {
+            if (watcher != null || onScreen()) return;
+            client.suspend();
+            if (activity != null) return;
+            attachmentReader.shutdownNow();
+            client.close();
+            if (current == this) current = null;
+        }
+
+        String watchStatus() {
+            if (view == null) return "正在连接…";
+            String name = "";
+            for (OperatorClient.Host host : view.hosts) if (host.id.equals(view.hostId)) name = host.label;
+            if (view.ready) return name.isEmpty() ? "已连接" : "已连接 " + name;
+            if (view.hostId.isEmpty() && view.hosts.isEmpty() && !"restoring".equals(view.status)) return "还没有配对电脑";
+            switch (view.status) {
+                case "unauthorized":
+                case "connection_untrusted": return "连接已失效，请打开应用重新配对";
+                case "bridge_unavailable": return "电脑上的 Bridge 未运行";
+                default: return "正在重新连接…";
+            }
+        }
+
+        void announce() {
+            if (watcher == null) return;
+            watcher.update();
+            // While the connection is away the last notifications stay as they are.
+            if (view == null || !view.ready) return;
+            boolean reading = onScreen() && screen == Screen.CONVERSATION && !drawerOpen
+                    && view.hostId.equals(activity.displayedHost);
+            alerts.update(view.hostId, view.snapshot, reading ? activity.displayedKey : "");
+        }
+
+        static void decide(Context context, Intent intent) {
+            State state = current;
+            if (state == null || state.alerts == null) return;
+            String key = String.valueOf(intent.getStringExtra("key"));
+            String approval = String.valueOf(intent.getStringExtra("approval"));
+            String kind = String.valueOf(intent.getStringExtra("kind"));
+            String host = String.valueOf(intent.getStringExtra("host"));
+            if (!state.hostId().equals(host) || !"approve".equals(kind) && !"reject".equals(kind)) return;
+            String refused = "";
+            JSONObject session = findSession(state.snapshot(), key);
+            JSONObject ticket = liveTicket(session, approval);
+            if (context.getSystemService(android.app.KeyguardManager.class).isDeviceLocked()) refused = "请先解锁手机";
+            else if (!state.view.ready || !"active".equals(string(session, "lifecycle"))) refused = resultFallback("command_not_sent");
+            else if (ticket == null || !ticket.optBoolean("answerable") || "input".equals(string(ticket, "kind"))
+                    || !string(state.snapshot(), "epoch").equals(intent.getStringExtra("epoch"))) return;
+            if (!refused.isEmpty()) {
+                state.alerts.outcome(host, state.snapshot(), key, approval, refused, true);
+                return;
+            }
+            HostState workspace = state.host();
+            if (workspace.delivered.containsKey(approval)
+                    || workspace.pending.values().stream().anyMatch(entry -> approval.equals(entry.approvalId))) return;
+            String commandId = UUID.randomUUID().toString();
+            JSONObject body = put(new JSONObject(), "kind", kind);
+            for (String field : new String[]{"agent_id", "session_id", "project_id"}) put(body, field, string(session, field));
+            put(body, "command_id", commandId);
+            put(body, "approval_id", approval);
+            workspace.pending.put(commandId, new Pending(key, kind, approval, "", string(state.snapshot(), "epoch"),
+                    state.view.generation, null));
+            state.alerts.outcome(host, state.snapshot(), key, approval, "正在提交", false);
+            state.client.send(body, host, state.view.generation);
+            state.repaint();
+        }
+
+        /** Shows the session a tapped notification is about, once it is known. */
+        void openTapped() {
+            if (opening == null || view == null || !view.ready) return;
+            String[] target = opening;
+            opening = null;
+            if (!target[0].equals(hostId())) return;
+            JSONObject session = findSession(snapshot(), target[1]);
+            if (session == null || presenceOnly(session)) return;
+            host().selected = target[1];
+            screen = Screen.CONVERSATION;
+            drawerOpen = false;
+            if (activity == null) return;
+            activity.render();
+            if (liveTicket(session, target[2]) != null && activity.transcript != null) activity.transcript.revealTicket(target[2]);
         }
 
         String hostId() {
@@ -520,6 +647,8 @@ public final class MainActivity extends Activity {
             }
             host().apply(next);
             repaint();
+            openTapped();
+            announce();
         }
 
         @Override
@@ -536,6 +665,12 @@ public final class MainActivity extends Activity {
                 return;
             }
             workspace.settle(visible ? snapshot() : null, commandId, code, command);
+            if (visible && alerts != null && !command.approvalId.isEmpty()) {
+                Notice result = workspace.notice(command.key);
+                boolean unsent = "command_not_sent".equals(code) || "client_busy".equals(code) || "undelivered".equals(code);
+                alerts.outcome(hostId, snapshot(), command.key, command.approvalId,
+                        result == null ? "已交给 Agent" : result.text, unsent);
+            }
             if (visible && activity != null && hostId.equals(activity.displayedHost)
                     && command.key.equals(activity.displayedKey)) {
                 activity.syncPrompt(command.key);
@@ -550,7 +685,8 @@ public final class MainActivity extends Activity {
         }
 
         void repaint() {
-            if (activity != null) activity.render();
+            // While only SessionWatch listens, drawing a hidden page would cost for nothing.
+            if (activity != null && (activity.started || watcher == null)) activity.render();
         }
 
         MainActivity finishAttachmentRead(AttachmentWork work) {
@@ -572,7 +708,7 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Object retained = getLastNonConfigurationInstance();
-        model = retained instanceof State ? (State) retained : new State(getApplicationContext());
+        model = retained instanceof State ? (State) retained : State.shared(this);
         model.activity = this;
         updates = AppUpdates.get(this);
         ui = new OperatorUi(this);
@@ -582,8 +718,8 @@ public final class MainActivity extends Activity {
                 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        if (!(retained instanceof State)) model.client.restore();
         render();
+        if (savedInstanceState == null) openFromNotification(getIntent());
     }
 
     @Override
@@ -593,11 +729,30 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        openFromNotification(intent);
+    }
+
+    private void openFromNotification(Intent intent) {
+        String host = intent.getStringExtra("host");
+        String key = intent.getStringExtra("key");
+        if (host == null || key == null) return;
+        String ticket = intent.getStringExtra("ticket");
+        model.opening = new String[] {host, key, ticket == null ? "" : ticket};
+        model.openTapped();
+    }
+
+    @Override
     protected void onStart() {
         super.onStart();
         started = true;
+        model.activity = this;
+        SessionWatch.start(this);
         model.client.resume();
         render();
+        model.announce();
     }
 
     @Override
@@ -621,7 +776,7 @@ public final class MainActivity extends Activity {
         closeAgentFeed();
         rememberPosition();
         handler.removeCallbacks(expire);
-        if (!isChangingConfigurations()) model.client.suspend();
+        if (!isChangingConfigurations() && model.activity == this) model.release();
         super.onStop();
     }
 
@@ -631,12 +786,10 @@ public final class MainActivity extends Activity {
         if (updateDialog != null) updateDialog.dismiss();
         if (progressDialog != null) progressDialog.dismiss();
         closeAgentFeed();
-        if (model.activity == this) model.activity = null;
+        boolean last = model.activity == this;
+        if (last) model.activity = null;
         clearOverlayBack();
-        if (!isChangingConfigurations()) {
-            model.attachmentReader.shutdownNow();
-            model.client.close();
-        }
+        if (last && !isChangingConfigurations()) model.release();
         super.onDestroy();
     }
 
@@ -680,6 +833,8 @@ public final class MainActivity extends Activity {
             renderSecondary();
         }
         syncOverlayBack();
+        // Reading a session settles its notifications.
+        if (started) model.announce();
     }
 
     private void syncOverlayBack() {
@@ -877,6 +1032,15 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == NOTIFICATION_PERMISSION) {
+            boolean granted = SessionWatch.allowed(this);
+            if (granted) SessionWatch.setEnabled(this, true);
+            if (notifySwitch != null) {
+                notifySwitch.setChecked(granted);
+                notifyHint.setText(granted ? NOTIFY_HINT : NOTIFY_DENIED);
+            }
+            return;
+        }
         if (request != CAMERA_PERMISSION) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
             launchScanner();
@@ -1643,7 +1807,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private static List<JSONObject> liveTickets(JSONObject session) {
+    static List<JSONObject> liveTickets(JSONObject session) {
         List<JSONObject> tickets = new ArrayList<>();
         if (presenceOnly(session)) return tickets;
         JSONArray approvals = array(session, "approvals");
@@ -1658,7 +1822,10 @@ public final class MainActivity extends Activity {
     }
 
     private String ticketDetail(JSONObject session, JSONObject ticket) {
-        JSONObject snapshot = model.snapshot();
+        return ticketDetail(model.snapshot(), session, ticket);
+    }
+
+    static String ticketDetail(JSONObject snapshot, JSONObject session, JSONObject ticket) {
         JSONArray items = array(snapshot == null ? null : snapshot.optJSONObject("transcripts"), string(session, "key"));
         String id = string(ticket, "approval_id");
         JSONObject match = null;
@@ -2216,6 +2383,33 @@ public final class MainActivity extends Activity {
             });
         }
         ui.add(secondaryBody, themes, 10);
+        ui.divider(secondaryBody, 24);
+        ui.add(secondaryBody, ui.heading("通知", 16), 20);
+        notifySwitch = new Switch(this);
+        notifySwitch.setText("会话通知");
+        notifySwitch.setTextColor(ui.text);
+        notifySwitch.setTextSize(16);
+        notifySwitch.setMinHeight(ui.dp(48));
+        boolean watching = SessionWatch.enabled(this);
+        notifySwitch.setChecked(watching);
+        ui.add(secondaryBody, notifySwitch, 4);
+        notifyHint = ui.label(watching && !SessionWatch.allowed(this) ? NOTIFY_DENIED : NOTIFY_HINT, 14, ui.secondary);
+        notifyHint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.add(secondaryBody, notifyHint, 4);
+        notifySwitch.setOnCheckedChangeListener((button, on) -> {
+            if (on == SessionWatch.enabled(this)) return;
+            if (!on || SessionWatch.allowed(this)) {
+                SessionWatch.setEnabled(this, on);
+                notifyHint.setText(NOTIFY_HINT);
+            } else if (Build.VERSION.SDK_INT >= 33) {
+                // The switch turns on once the permission is there.
+                button.setChecked(false);
+                requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION);
+            } else {
+                button.setChecked(false);
+                notifyHint.setText(NOTIFY_DENIED);
+            }
+        });
         ui.divider(secondaryBody, 24);
         String name = getString(R.string.app_name);
         LinearLayout about = ui.row();
@@ -3320,11 +3514,11 @@ public final class MainActivity extends Activity {
         return busy(session) ? ui.accent : ui.success;
     }
 
-    private static String sessionProject(JSONObject session) {
+    static String sessionProject(JSONObject session) {
         return first(string(session, "project_id"), first(string(session, "label"), "会话"));
     }
 
-    private static String sessionAgent(JSONObject session) {
+    static String sessionAgent(JSONObject session) {
         return first(string(session, "label"), string(session, "agent_id"));
     }
 

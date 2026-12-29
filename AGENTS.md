@@ -791,6 +791,10 @@ current terminal. Bare `deskhelm` resolves that launcher's `link` options throug
 private inherited Unix socket. Its own socket and launch options take
 precedence. Deployment-specific endpoints and keys stay outside Git.
 
+Android 会话通知（ADR 0076）默认关闭。`SessionWatch` 前台服务在后台持有同一条连接，`SessionAlerts`
+判断提醒内容。锁屏只显示状态。通知上的批准须核对主机、epoch 和 `approval_id`，不重试，设备锁定时拒绝。
+关闭时 App 退到后台仍断开连接。改动后运行安装版检查。
+
 Android keeps an encrypted, bounded set of paired computers and one active
 connection. Fence drafts, requests, callbacks and receipts by host and
 connection generation. Migrate a single saved pairing before deleting the
@@ -849,7 +853,7 @@ Build the native Android operator from the repository root with
 Use a USB-targeted `adb -d` for field checks when network devices are
 also connected. Field-test LAN pairing over the phone's Wi-Fi. Keep manual
 Web credentials and drafts in memory. Encrypt the paired credential with
-Android Keystore. Suspend the stream in the background and
+Android Keystore. Unless session notifications are on, suspend the stream in the background and
 resynchronize before enabling controls. See `android/README.md`.
 For installed UI checks on a disposable emulator only, use `uv run --locked
 --extra images --with playwright python tools/check-android-app.py --emulator

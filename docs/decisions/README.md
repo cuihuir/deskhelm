@@ -230,3 +230,6 @@ keeps bounded image snapshots outside the Bridge and authorizes each preview aga
 
 [0075 · 在连接菜单管理多个网关](0075-gateway-menu.md)
 一个连接服务同时持有多个公网网关，各自启用或停用并记住选择。
+
+[0076 · Android 会话通知](0076-session-notifications.md)
+可选的前台服务保持连接，在通知上批准或拒绝，锁屏只显示状态。
