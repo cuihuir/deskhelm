@@ -43,7 +43,8 @@ LangString Busy ${LANG_ENGLISH} "Files are in use. Quit DeskHelm and try again."
 ; Codex app is left alone: ending it would end the user's work.
 !macro StopOwn
   DetailPrint "DeskHelm ..."
-  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -Command "$$d = '$INSTDIR\'; Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, 'OrdinalIgnoreCase') -and $$_.Name -notlike 'deskhelm-codex*' -and $$_.Name -ne 'uninstall' } | Stop-Process -Force; Start-Sleep -Milliseconds 700"`
+  ; This installer is 32-bit, and there Get-Process hides 64-bit paths.
+  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -Command "$$d = '$INSTDIR\'; Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$d, 'OrdinalIgnoreCase') -and $$_.Name -notlike 'deskhelm-codex*' -and $$_.Name -ne 'uninstall.exe' } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force }; Start-Sleep -Milliseconds 700"`
   Pop $0
 !macroend
 
@@ -72,15 +73,21 @@ FunctionEnd
 
 Section
   !insertmacro StopOwn
+  ; A runtime in use cannot be renamed. Find out before anything is changed.
+  RMDir /r "$INSTDIR\python.old"
+  ${If} ${FileExists} "$INSTDIR\python\python.exe"
+    ClearErrors
+    Rename "$INSTDIR\python" "$INSTDIR\python.old"
+    ${If} ${Errors}
+      MessageBox MB_ICONSTOP "$(Busy)" /SD IDOK
+      SetErrorLevel 3
+      Abort
+    ${EndIf}
+  ${EndIf}
   !insertmacro SetAsideProxy
   ; An upgrade must not leave modules of the earlier version behind.
+  RMDir /r "$INSTDIR\python.old"
   RMDir /r "$INSTDIR\app"
-  RMDir /r "$INSTDIR\python"
-  ${If} ${FileExists} "$INSTDIR\python\python.exe"
-    MessageBox MB_ICONSTOP "$(Busy)" /SD IDOK
-    SetErrorLevel 3
-    Abort
-  ${EndIf}
   ClearErrors
   SetOutPath "$INSTDIR"
   File /r "${STAGE}\files\*.*"
@@ -123,6 +130,7 @@ Section "Uninstall"
   Delete /REBOOTOK "$INSTDIR\deskhelm-codex.*.old"
   RMDir /r "$INSTDIR\app"
   RMDir /r "$INSTDIR\python"
+  RMDir /r "$INSTDIR\python.old"
   RMDir /r "$INSTDIR\licenses"
   Delete "$INSTDIR\deskhelm-desktop.exe"
   Delete "$INSTDIR\deskhelm-cert.exe"
