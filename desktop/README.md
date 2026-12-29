@@ -39,7 +39,23 @@ build/deskhelm-desktop
 ```
 
 程序先找 `~/.local/bin/deskhelm`，再找 `PATH`。`--deskhelm` 指定其他命令，`--socket` 指定其他 Bridge 的
-绝对路径。若提示连接服务是旧版本，在终端运行 `deskhelm`，输入 `q` 停止后重新启动。
+绝对路径。
+
+关闭窗口后管理器留在托盘，可从托盘重新打开、打开本机 Web 或退出。桌面没有托盘时，关闭窗口即退出管理器。
+两种情况下连接服务都继续运行。GNOME 需要 AppIndicator 扩展才有托盘。同一个 Bridge 只运行一个管理器，
+再次启动会显示已有窗口。
+
+若提示连接服务是旧版本，在终端运行 `deskhelm`，输入 `q` 停止后重新启动。
+
+### 添加到应用菜单（Linux）
+
+```bash
+build/deskhelm-desktop --install     # 重复执行即更新
+~/.local/bin/deskhelm-desktop --uninstall
+```
+
+只写入当前用户的 `~/.local/bin/deskhelm-desktop`、菜单项和图标，不覆盖其他来源的同名文件。更新后需退出
+正在运行的管理器再打开。卸载不改动设置和连接服务。
 
 ## 测试
 
@@ -55,4 +71,5 @@ cd .. && uv run --locked python -m unittest tests.test_serve_manage tests.test_s
 ## 代码
 
 - `internal/control`：与后台交换请求，按平台选择实现。
+- `internal/desktop`：单实例、托盘检测和应用菜单安装，目前只有 Linux 实现。
 - `internal/ui`：窗口和页面，不含连接、授权或配对规则。

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"image/color"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -64,10 +65,16 @@ func running() *control.State {
 	}}
 }
 
+type fakeDesktop struct{ tray bool }
+
+func (f *fakeDesktop) Activated() <-chan struct{} { return nil }
+func (f *fakeDesktop) Connected() bool            { return f.tray }
+func (f *fakeDesktop) TrayHost() bool             { return f.tray }
+
 func start(t *testing.T, platform string) (*Manager, *fakeBackend) {
 	t.Helper()
 	backend := &fakeBackend{answers: map[string]any{"state": running()}, errors: map[string]error{}}
-	m := New(test.NewTempApp(t), backend, platform)
+	m := New(test.NewTempApp(t), backend, platform, &fakeDesktop{})
 	if platform == "" {
 		m.apply(running(), nil, nil)
 	}
@@ -281,5 +288,82 @@ func TestQRKeepsItsQuietZoneAndModules(t *testing.T) {
 				t.Fatal("module differs at", x, y)
 			}
 		}
+	}
+}
+
+func TestRailIsNarrowAndOpensPagesByPointerAndKeyboard(t *testing.T) {
+	m, _ := start(t, "")
+	fyne.DoAndWait(func() {
+		if width := rail(m.nav).MinSize().Width; width != railWidth {
+			t.Error("rail width: ", width)
+		}
+		test.Tap(m.nav[pageRoots])
+		if m.page != pageRoots || !m.nav[pageRoots].selected || m.nav[pageOverview].selected {
+			t.Error("tap did not open the page")
+		}
+		m.nav[pageSettings].TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
+		if m.page != pageSettings || !m.nav[pageSettings].selected {
+			t.Error("the keyboard did not open the page")
+		}
+	})
+}
+
+func TestClosingWithATrayHidesAndEndsThePairingCode(t *testing.T) {
+	m, backend := start(t, "")
+	m.desktop = &fakeDesktop{tray: true}
+	backend.answers["pair_issue"] = control.Pairing{URI: "deskhelm://pair?v=1&code=sample", Address: "192.168.1.2:8767", ExpiresIn: 120}
+	backend.answers["pair_status"] = map[string]string{"state": "pending"}
+	fyne.DoAndWait(func() { m.open(pageConnections) })
+	eventually(t, "idle", func() bool { return !m.loading })
+	tap(t, m, "配对手机")
+	eventually(t, "code", func() bool { return m.pairing != nil })
+	fyne.DoAndWait(func() { m.close(); m.close() })
+	tap(t, m, "知道了")
+	eventually(t, "hidden", func() bool { return m.hidden && m.pairing == nil && backend.called("pair_clear") == 1 })
+	fyne.DoAndWait(m.show)
+	fyne.DoAndWait(func() {
+		if m.hidden || m.ended || shows(m, "秒后失效") {
+			t.Error("the window did not come back clean")
+		}
+		m.close()
+		if !m.hidden || m.window.Canvas().Overlays().Top() != nil {
+			t.Error("the notice came twice")
+		}
+		m.quit()
+		m.quit()
+		m.show()
+		if !m.ended || backend.called("stop") != 0 {
+			t.Error("quitting touched the service")
+		}
+	})
+}
+
+func TestTrayMenuFollowsTheService(t *testing.T) {
+	m, backend := start(t, "")
+	backend.errors["web_sign_in"] = errors.New("连接服务已断开")
+	fyne.DoAndWait(func() {
+		items := m.trayMenu(m.trayStatus()).Items
+		if !strings.Contains(items[0].Label, "运行中") || items[3].Disabled || !items[len(items)-1].IsQuit {
+			t.Error("unexpected menu for a running service")
+		}
+		m.hide()
+		items[3].Action()
+	})
+	eventually(t, "the refusal in the window", func() bool { return !m.hidden && shows(m, "连接服务已断开") })
+	fyne.DoAndWait(func() {
+		m.apply(&control.State{Service: "stopped"}, nil, nil)
+		if items := m.trayMenu(m.trayStatus()).Items; !items[3].Disabled || !strings.Contains(items[0].Label, "未运行") {
+			t.Error("offered Web without a service")
+		}
+	})
+}
+
+func TestMenuIconMatchesTheWebPage(t *testing.T) {
+	source, err := os.ReadFile("../../../bridge/deskhelm_web/assets/icon.svg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(source) != string(MenuIcon) {
+		t.Error("icons/app.svg differs from the web page's icon")
 	}
 }

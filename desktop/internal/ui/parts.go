@@ -38,21 +38,6 @@ func soften(label *widget.Label) fyne.CanvasObject {
 	return container.NewThemeOverride(label, readable{theme.Current()})
 }
 
-// contrasted darkens Fyne's status colors, which are hard to read on white.
-type contrasted struct{ fyne.Theme }
-
-func (c contrasted) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
-	if variant == theme.VariantLight {
-		switch name {
-		case theme.ColorNameSuccess:
-			return color.NRGBA{R: 0x1b, G: 0x7a, B: 0x34, A: 0xff}
-		case theme.ColorNameWarning:
-			return color.NRGBA{R: 0x9a, G: 0x52, B: 0x00, A: 0xff}
-		}
-	}
-	return c.Theme.Color(name, variant)
-}
-
 type readable struct{ fyne.Theme }
 
 func (r readable) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
@@ -88,5 +73,70 @@ func row(name, detail string, importance widget.Importance, actions ...fyne.Canv
 	if len(actions) > 0 {
 		right = container.NewCenter(container.NewHBox(actions...))
 	}
-	return container.NewBorder(nil, widget.NewSeparator(), nil, right, container.New(layout.NewCustomPaddedVBoxLayout(-12), text...))
+	return container.NewBorder(nil, nil, nil, right, container.New(layout.NewCustomPaddedVBoxLayout(-12), text...))
+}
+
+const (
+	cardRadius = 14
+	cardGap    = 10
+)
+
+// card groups rows on one rounded surface, divided by hairlines.
+func card(rows ...fyne.CanvasObject) fyne.CanvasObject {
+	list := container.NewVBox()
+	for index, entry := range rows {
+		if index > 0 {
+			list.Add(widget.NewSeparator())
+		}
+		list.Add(entry)
+	}
+	return container.NewStack(newSurface(colorCard, cardRadius), container.New(layout.NewCustomPaddedLayout(6, 6, 8, 12), list))
+}
+
+// tile is a small card on the overview: an icon and a name, then the state.
+func tile(icon fyne.Resource, name, detail string, importance widget.Importance, action fyne.CanvasObject) fyne.CanvasObject {
+	status := wrapped(detail)
+	var state fyne.CanvasObject = status
+	if importance == quiet {
+		state = soften(status)
+	} else {
+		status.Importance = importance
+	}
+	title := widget.NewLabel(name)
+	title.Truncation = fyne.TextTruncateEllipsis
+	head := container.NewBorder(nil, nil, container.New(layout.NewCustomPaddedLayout(0, 0, 8, 0), widget.NewIcon(icon)), action, title)
+	return container.NewStack(newSurface(colorCard, cardRadius),
+		container.New(layout.NewCustomPaddedLayout(8, 8, 6, 8), container.New(layout.NewCustomPaddedVBoxLayout(-6), head, state)))
+}
+
+// tiles lays them out in two equal columns.
+func tiles(items ...fyne.CanvasObject) fyne.CanvasObject {
+	return container.New(pairLayout{}, items...)
+}
+
+type pairLayout struct{}
+
+func (pairLayout) cell(objects []fyne.CanvasObject) (cell fyne.Size) {
+	for _, object := range objects {
+		cell = cell.Max(object.MinSize())
+	}
+	return cell
+}
+
+func (l pairLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	cell, rows := l.cell(objects), float32((len(objects)+1)/2)
+	return fyne.NewSize(2*cell.Width+cardGap, rows*cell.Height+(rows-1)*cardGap)
+}
+
+func (l pairLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	width := (size.Width - cardGap) / 2
+	for _, object := range objects {
+		// Wrapped text knows its height only at its final width.
+		object.Resize(fyne.NewSize(width, object.Size().Height))
+	}
+	height := l.cell(objects).Height
+	for index, object := range objects {
+		object.Move(fyne.NewPos(float32(index%2)*(width+cardGap), float32(index/2)*(height+cardGap)))
+		object.Resize(fyne.NewSize(width, height))
+	}
 }

@@ -23,7 +23,8 @@ const Version = "0.1.0"
 
 const (
 	refreshInterval = 2 * time.Second
-	closeNoticeKey  = "close-notice-shown"
+	// hiddenRefresh is how many intervals pass between reads for the tray alone.
+	hiddenRefresh = 5
 )
 
 type page int
@@ -41,6 +42,7 @@ type Manager struct {
 	window   fyne.Window
 	backend  control.Backend
 	platform string
+	desktop  Desktop
 
 	// Everything below belongs to the UI goroutine.
 	page      page
@@ -53,17 +55,22 @@ type Manager struct {
 	notice    string
 	loading   bool
 	closing   bool
+	hidden    bool
+	ended     bool
+	tray      *trayStatus
 
-	nav     []*widget.Button
+	nav     []*navItem
 	content *fyne.Container
 	stop    chan struct{}
 }
 
-func New(app fyne.App, backend control.Backend, platform string) *Manager {
-	m := &Manager{app: app, backend: backend, platform: platform, stop: make(chan struct{})}
-	app.Settings().SetTheme(contrasted{theme.DefaultTheme()})
+func New(app fyne.App, backend control.Backend, platform string, desktop Desktop) *Manager {
+	m := &Manager{app: app, backend: backend, platform: platform, desktop: desktop, stop: make(chan struct{})}
+	app.Settings().SetTheme(palette{theme.DefaultTheme()})
+	app.SetIcon(appIcon)
 	m.window = app.NewWindow("DeskHelm")
 	m.content = container.NewStack()
+	m.window.SetPadded(false)
 	m.window.SetContent(m.frame())
 	m.window.Resize(fyne.NewSize(900, 640))
 	m.window.SetCloseIntercept(m.close)
@@ -73,6 +80,7 @@ func New(app fyne.App, backend control.Backend, platform string) *Manager {
 
 func (m *Manager) Run() {
 	go m.refreshLoop()
+	go m.watchActivation()
 	m.window.ShowAndRun()
 }
 
@@ -82,32 +90,15 @@ func (m *Manager) frame() fyne.CanvasObject {
 		icon  fyne.Resource
 	}{
 		{"概览", theme.HomeIcon()},
-		{"手机与连接", theme.ComputerIcon()},
+		{"连接", phoneIcon},
 		{"会话", theme.ListIcon()},
-		{"工作目录", theme.FolderIcon()},
+		{"目录", theme.FolderIcon()},
 		{"设置", theme.SettingsIcon()},
 	}
-	rows := container.New(&navLayout{})
 	for index, entry := range entries {
-		button := widget.NewButtonWithIcon(entry.label, entry.icon, func() { m.open(page(index)) })
-		button.Alignment = widget.ButtonAlignLeading
-		m.nav = append(m.nav, button)
-		rows.Add(button)
+		m.nav = append(m.nav, newNavItem(entry.label, entry.icon, func() { m.open(page(index)) }))
 	}
-	side := container.NewHBox(container.NewPadded(rows), widget.NewSeparator())
-	return container.NewBorder(nil, nil, side, nil, m.content)
-}
-
-// navLayout stacks the pages at one width.
-type navLayout struct{}
-
-func (navLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
-	size := layout.NewVBoxLayout().MinSize(objects)
-	return size.Max(fyne.NewSize(150, 0))
-}
-
-func (navLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	layout.NewVBoxLayout().Layout(objects, size)
+	return container.NewBorder(nil, nil, rail(m.nav), nil, m.content)
 }
 
 func (m *Manager) open(target page) {
@@ -125,8 +116,12 @@ func (m *Manager) open(target page) {
 func (m *Manager) refreshLoop() {
 	ticker := time.NewTicker(refreshInterval)
 	defer ticker.Stop()
-	for {
-		fyne.DoAndWait(m.refreshSoon)
+	for count := 0; ; count++ {
+		fyne.DoAndWait(func() {
+			if !m.hidden || count%hiddenRefresh == 0 {
+				m.refreshSoon()
+			}
+		})
 		select {
 		case <-m.stop:
 			return
@@ -204,6 +199,7 @@ func (m *Manager) act(label string, work func() error, done func()) {
 			chooseLAN := errors.As(err, &refused) && refused.Code == "choose_lan"
 			if err != nil && !chooseLAN {
 				m.notice = err.Error()
+				m.surface()
 			}
 			m.render()
 			if chooseLAN {
@@ -222,15 +218,9 @@ func (m *Manager) call(label, method string, params map[string]any) {
 // Rendering ----------------------------------------------------------------
 
 func (m *Manager) render() {
-	for index, button := range m.nav {
-		importance := widget.LowImportance
-		if page(index) == m.page {
-			importance = widget.MediumImportance
-		}
-		if button.Importance != importance {
-			button.Importance = importance
-			button.Refresh()
-		}
+	m.updateTray()
+	for index, item := range m.nav {
+		item.set(page(index) == m.page)
 	}
 	var title string
 	var body []fyne.CanvasObject
@@ -258,11 +248,11 @@ func (m *Manager) render() {
 		dismiss.Importance = widget.LowImportance
 		heading = append(heading, container.NewBorder(nil, nil, nil, dismiss, warning(m.notice)))
 	}
-	scroll := container.NewVScroll(container.New(layout.NewCustomPaddedLayout(4, 12, 4, 16), container.NewVBox(body...)))
+	scroll := container.NewVScroll(container.New(layout.NewCustomPaddedLayout(0, 16, 16, 16), container.New(layout.NewCustomPaddedVBoxLayout(cardGap), body...)))
 	if len(m.content.Objects) == 1 && m.scrollPage() == m.page {
 		scroll.Offset = m.content.Objects[0].(*pageView).scroll.Offset
 	}
-	view := newPageView(m.page, container.NewBorder(container.NewPadded(container.NewVBox(heading...)), nil, nil, nil, scroll), scroll)
+	view := newPageView(m.page, container.NewBorder(container.New(layout.NewCustomPaddedLayout(10, 4, 12, 16), container.NewVBox(heading...)), nil, nil, nil, scroll), scroll)
 	m.content.Objects = []fyne.CanvasObject{view}
 	m.content.Refresh()
 }
@@ -351,37 +341,8 @@ func (m *Manager) openWeb() {
 		}
 		if err != nil {
 			m.notice = "无法打开浏览器。可在终端运行 deskhelm 查看登录链接。"
+			m.surface()
 			m.render()
 		}
 	})
-}
-
-// close leaves the connection service running, and says so the first time.
-func (m *Manager) close() {
-	if m.closing {
-		return
-	}
-	m.closing = true
-	finish := func() {
-		close(m.stop)
-		m.window.SetCloseIntercept(nil)
-		m.window.Hide()
-		// Ending the backend process also ends a displayed pairing code.
-		go func() {
-			m.backend.Close()
-			fyne.Do(m.app.Quit)
-		}()
-	}
-	running := m.state != nil && m.state.Service == "running"
-	if !running || m.app.Preferences().Bool(closeNoticeKey) {
-		finish()
-		return
-	}
-	notice := dialog.NewInformation("窗口即将关闭", "手机仍可连接，会话继续运行。\n再次打开 DeskHelm 可以管理或停止连接服务。", m.window)
-	notice.SetDismissText("知道了")
-	notice.SetOnClosed(func() {
-		m.app.Preferences().SetBool(closeNoticeKey, true)
-		finish()
-	})
-	notice.Show()
 }

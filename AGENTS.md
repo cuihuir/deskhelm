@@ -742,7 +742,9 @@ Run these from the Agent project directory; every Bridge command takes
   directory, device and pairing rule in `bridge/deskhelm_cli`, shared with the
   terminal menu; the GUI never reads terminal output and never takes the menu
   over. Keep this interface off every network listener and Web credential,
-  and never log tokens or pairing codes. Platforms without a backend say so
+  and never log tokens or pairing codes. Closing hides the window only while
+  a tray host exists and always ends a displayed pairing code. The session
+  bus offers only window activation and the tray menu. Platforms without a backend say so
   and offer no action. Run `tests.test_serve_manage` with `tests.test_serve`
   and `tests.test_serve_reopen`, then `go vet ./...` and `go test ./...` in
   `desktop/`. Check the real window on a virtual display with isolated `HOME`
