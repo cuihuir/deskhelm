@@ -163,6 +163,8 @@ func (m *Manager) take(step step) {
 		m.startService(nil)
 	case stepResume:
 		m.toggleRemote()
+	case stepFirewall:
+		m.call("正在等待 Windows 许可", "lan_allow", nil)
 	case stepCodex:
 		m.linkCodex(true)
 	case stepPhone:

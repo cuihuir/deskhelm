@@ -11,6 +11,7 @@ const (
 	stepRepair
 	stepResume
 	stepCodex
+	stepFirewall
 	stepPhone
 	stepLaunch
 	stepOpen
@@ -52,6 +53,8 @@ func nextStep(state *control.State, failure error, platform string) next {
 		return next{stepRepair, "会话发现未运行", "新打开的会话不会出现在列表中。", "修复连接"}
 	case state.CodexHost != nil && !*state.CodexHost:
 		return next{stepRepair, "Codex 接入服务未运行", "手机暂时看不到 Codex 桌面应用的会话，Codex 本身不受影响。", "修复连接"}
+	case state.LANBlocked && state.Connections.LAN.Running:
+		return next{stepFirewall, "Windows 防火墙挡住了手机", "允许后，同一局域网的手机才能连接。Windows 会请求一次管理员许可。", "允许连接"}
 	case state.CodexLink == "off":
 		return next{stepCodex, "接入 Codex 桌面应用", "接入后，手机可以查看和操作 Codex 里打开的会话。", "接入 Codex"}
 	case state.Connections.Paused && state.Lacks("terminal"):

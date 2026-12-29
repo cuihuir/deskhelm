@@ -22,6 +22,7 @@ func main() {
 	install := flag.Bool("install", false, "copy this program to ~/.local/bin and add it to the application menu")
 	uninstall := flag.Bool("uninstall", false, "remove what --install added")
 	background := flag.Bool("background", false, "start in the tray without a window, where a tray shows icons")
+	allowLAN := flag.Bool("allow-lan", false, "admit phones on the local network through Windows Firewall; needs an administrator")
 	flag.Parse()
 	if *version {
 		fmt.Println(ui.Version)
@@ -38,6 +39,10 @@ func main() {
 		fmt.Println("已从应用菜单移除，设置和连接服务未改动。")
 		return
 	}
+	if *allowLAN {
+		exitOn(desktop.AllowLAN())
+		return
+	}
 	if options.Socket != "" && !filepath.IsAbs(options.Socket) {
 		fmt.Fprintln(os.Stderr, "deskhelm-desktop: --socket must be absolute")
 		os.Exit(2)
@@ -50,6 +55,9 @@ func main() {
 	backend := control.Open(options)
 	if startup := desktop.LoginStartup(options.Socket); startup != nil {
 		backend = control.WithStartup(backend, startup)
+	}
+	if access := desktop.LAN(); access != nil {
+		backend = control.WithLANAccess(backend, access)
 	}
 	if link := desktop.CodexApp(options.Socket); link != nil {
 		backend = control.WithCodex(backend, link)

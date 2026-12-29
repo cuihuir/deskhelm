@@ -318,7 +318,15 @@ func (m *Manager) confirm(title, message, action string, danger bool, confirmed 
 // Shared actions -----------------------------------------------------------
 
 func (m *Manager) startService(params map[string]any) {
-	m.call("正在启动连接服务", "start", params)
+	blocked := m.state != nil && m.state.LANBlocked
+	m.act("正在启动连接服务", func() error {
+		if blocked {
+			// Before the listener opens, or Windows asks its own question. The
+			// overview offers this again after a refusal.
+			_ = m.backend.Call("lan_allow", nil, nil)
+		}
+		return m.backend.Call("start", params, nil)
+	}, nil)
 }
 
 func (m *Manager) chooseLAN(addresses []control.Address) {

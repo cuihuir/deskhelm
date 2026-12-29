@@ -137,6 +137,7 @@ func TestPrimaryActionFollowsTheMissingStep(t *testing.T) {
 		{stepRepair, func(s *control.State) { s.Bridge = false }},
 		{stepRepair, func(s *control.State) { s.Discovery = &off }},
 		{stepRepair, func(s *control.State) { s.CodexHost, s.CodexLink = &off, "off" }},
+		{stepFirewall, func(s *control.State) { s.LANBlocked, s.CodexLink = true, "off" }},
 		{stepCodex, func(s *control.State) { s.CodexLink = "off" }},
 		{stepResume, func(s *control.State) { s.Connections.Paused, s.Connections.LAN.Devices = true, nil }},
 		{stepPhone, func(s *control.State) { s.Connections.LAN.Devices = nil }},
@@ -470,6 +471,16 @@ func TestRemoteAccessIsPausedFromTheTrayAndResumedInTheWindow(t *testing.T) {
 	})
 	tap(t, m, "恢复远程访问")
 	eventually(t, "resumed", func() bool { return backend.called("remote_resume") == 1 })
+}
+
+func TestARefusedFirewallChangeStillStartsTheService(t *testing.T) {
+	m, backend := start(t, "")
+	backend.errors["lan_allow"] = errors.New("refused")
+	fyne.DoAndWait(func() {
+		m.apply(&control.State{Service: "stopped", LANBlocked: true}, nil, nil)
+		m.startService(nil)
+	})
+	eventually(t, "started", func() bool { return backend.called("lan_allow") == 1 && backend.called("start") == 1 })
 }
 
 func TestCodexIsLinkedOnceAndTheUserIsToldToReopenIt(t *testing.T) {
