@@ -65,6 +65,23 @@ _APPROVAL_TIMEOUT_MS = 300_000
 _VERSION = re.compile(r"\d+\.\d+\.\d+[0-9A-Za-z.\-]{0,32}")
 
 
+def _same_directory(left: str, right: str) -> bool:
+    """Whether two spellings name one directory. The app keeps its own; Codex rewrites it."""
+
+    def plain(path: str) -> str:
+        slashed = path.replace("\\", "/")
+        if slashed.startswith("//?/UNC/"):
+            slashed = "//" + slashed[8:]
+        elif slashed.startswith("//?/"):
+            slashed = slashed[4:]
+        if re.match(r"[A-Za-z]:(/|$)|//", slashed):
+            # Windows ignores case and takes either slash.
+            return slashed.rstrip("/").lower()
+        return path.rstrip("/") or path
+
+    return plain(left) == plain(right)
+
+
 def default_endpoint() -> Path:
     return runtime_directory() / ENDPOINT_NAME
 
@@ -89,6 +106,7 @@ class _Thread:
         self.thread_id = thread_id
         self.cwd = cwd
         self.connection: _Connection | None = None
+        self.selection: dict[str, Any] = {}
         self.channel: NativeTuiChannel | None = None
         self._callbacks: NativeTuiCallbacks | None = None
         self._requested: Callable[[ProxiedApprovalRequest], None] | None = None
@@ -117,17 +135,28 @@ class _Thread:
         self._callbacks = callbacks
         return self
 
-    def moved_by(self, params: object) -> bool:
-        """Whether a request of the app takes this thread to another workspace."""
-        if self.channel is None or not isinstance(params, dict):
-            return False
+    def destination(self, params: dict[str, Any]) -> str | None:
+        """Where a request of the app takes this thread: None stays, "" is nowhere this host knows.
+
+        Workspace roots only widen what a turn may write, so they move nothing.
+        """
         environments = params.get("environments")
-        # The app names the thread's own directory on each of its turns.
-        if isinstance(environments, list) and environments and all(
-            isinstance(environment, dict) and environment.get("cwd") == self.cwd for environment in environments
-        ):
-            params = {name: value for name, value in params.items() if name != "environments"}
-        return self.channel.changes_workspace(params)
+        named = [] if environments is None else [
+            environment.get("cwd") if isinstance(environment, dict) else None for environment in environments
+        ] if isinstance(environments, list) else [None]
+        if params.get("cwd") is not None:
+            named.append(params["cwd"])
+        if any(not isinstance(cwd, str) or not cwd for cwd in named):
+            return ""
+        others = [cwd for cwd in named if not _same_directory(cwd, self.cwd)]
+        if not others:
+            return None
+        return others[0] if all(_same_directory(cwd, others[0]) for cwd in named) else ""
+
+    def moved(self, cwd: str) -> dict[str, Any]:
+        """This thread's selection in another directory. Its access is unknown until Codex reports it."""
+        selection = {name: value for name, value in self.selection.items() if name != "approvalsReviewer"}
+        return {**selection, "cwd": cwd, "thread": {**selection["thread"], "cwd": cwd, "turns": []}}
 
     # On a connection -----------------------------------------------------
 
@@ -135,6 +164,7 @@ class _Thread:
         # A fresh channel: answers to an earlier connection's requests are not its own.
         assert self._callbacks is not None
         self.connection = connection
+        self.selection = result
         self.channel = NativeTuiChannel(self, self._callbacks)
         self.channel.experimental = connection.experimental
         self.channel.confirm(self.channel.epoch, result, thread)
@@ -250,9 +280,9 @@ class _Connection:
                 for thread in tuple(self.threads.values()):
                     if thread.channel is not None:
                         thread.channel.flush()
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             # A proxy that misbehaves loses this host, never the app.
-            pass
+            self.host.note(f"the connection to the app failed: {type(error).__name__}")
         finally:
             self._lost()
 
@@ -312,15 +342,16 @@ class _Connection:
         )
         current = self.threads.get(thread_id)
         if current is not None:
-            if eligible and current.cwd == cwd:
+            if eligible and _same_directory(current.cwd, cwd):
                 # The app resumed a thread it already had open; its session stays.
                 return
-            self._retire(current)
+            self._retire(current, "the app opened its thread elsewhere")
         returning = self._returning.pop(thread_id, None)
-        if returning is not None and (not eligible or returning.cwd != cwd):
+        if returning is not None and (not eligible or not _same_directory(returning.cwd, cwd)):
             returning.close()
             returning = None
         if not eligible or (returning is None and len(self.threads) >= _MAX_THREADS):
+            self.host.note("a thread of the app is not shared: " + ("too many are open" if eligible else "not a user thread in one directory"))
             return
         thread = returning or self.host.create(thread_id, cwd, self.runtime_version)
         self.threads[thread_id] = thread
@@ -348,7 +379,7 @@ class _Connection:
             if thread.channel is None:
                 continue
             if unloaded and thread.channel.matches(params):
-                self._retire(thread)
+                self._retire(thread, "Codex unloaded its thread")
             else:
                 thread.channel.notify(message)
 
@@ -360,12 +391,19 @@ class _Connection:
         for thread in tuple(self.threads.values()):
             if thread.channel is None or not thread.channel.matches(params):
                 continue
-            if method in ("thread/unsubscribe", "thread/archive") or (
-                method in ("turn/start", "thread/settings/update") and thread.moved_by(params)
-            ):
-                self._retire(thread)
+            if method in ("thread/unsubscribe", "thread/archive"):
+                self._retire(thread, f"the app sent {method}")
+            elif method in ("turn/start", "thread/settings/update"):
+                cwd = thread.destination(params)
+                if cwd is None:
+                    continue
+                self._retire(thread, f"{method} named another directory" if cwd else f"{method} named no single directory")
+                if cwd:
+                    # A project is part of a session's identity, so the thread goes on as a new one.
+                    self._open(thread.moved(str(Path(cwd))))
 
-    def _retire(self, thread: _Thread) -> None:
+    def _retire(self, thread: _Thread, why: str) -> None:
+        self.host.note(f"a session ended: {why}")
         self.threads.pop(thread.thread_id, None)
         with self._lock:
             for request in tuple(self._requests.values()):
@@ -575,6 +613,8 @@ class CodexDesktopHost:
         self._listener: LocalListener | None = None
         self._lock_fd: int | None = None
         self._threads: list[Thread] = []
+        # Why sessions come and go, without content, paths or ids.
+        self.note: Callable[[str], None] = lambda text: None
 
     def start(self) -> None:
         self.endpoint.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -693,6 +733,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, RuntimeError) as error:
         print(f"deskhelm codex desktop: {error}", file=sys.stderr)
         return 1
+    host.note = lambda text: print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}", file=sys.stderr, flush=True)
     signal.signal(signal.SIGTERM, lambda *_: host.stopping.set())
     print("deskhelm codex desktop: waiting for the Codex app", file=sys.stderr, flush=True)
     try:

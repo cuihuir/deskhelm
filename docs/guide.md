@@ -68,15 +68,15 @@ On Windows, conversations open in the linked Codex app appear on the phone by th
 
 ### Start Codex in any terminal on Linux
 
-With the vendor CLI installed, enable the shell integration once. Bash users can
-substitute `bash` for `zsh`.
+The installer enables this for Bash or Zsh. If you skipped it with `DESKHELM_NO_SHELL_INIT=1`
+or changed shells, enable it once. Bash users can substitute `bash` for `zsh`.
 
 ```sh
 deskhelm shell-init --install zsh
 ```
 
 Open a new
-terminal in your project, run `deskhelm`, and enter `0` to hide the menu. Then run
+terminal in your project and start your agent. Local services start on demand, unless you ran `deskhelm stop`.
 
 ```sh
 codex

@@ -9,12 +9,12 @@ import unittest
 from unittest.mock import patch
 from uuid import UUID
 
-from deskhelm_cli import shell
+from deskhelm_cli import discovery, shell
 
 
 class CodexShellTests(unittest.TestCase):
     def test_enable_once_preserves_existing_startup_file(self):
-        with TemporaryDirectory() as temp, patch.dict(os.environ, {"ZDOTDIR": temp}), redirect_stdout(io.StringIO()):
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {"ZDOTDIR": temp, "HOME": temp}), redirect_stdout(io.StringIO()):
             rc = Path(temp) / ".zshrc"
             rc.write_bytes(b"export EXISTING=yes")
             rc.chmod(0o640)
@@ -24,6 +24,44 @@ class CodexShellTests(unittest.TestCase):
             self.assertEqual(shell.initialize(["--install", "zsh"]), 0)
             self.assertEqual(rc.read_bytes(), once)
             self.assertEqual(rc.stat().st_mode & 0o777, 0o640)
+
+    def test_a_fresh_account_joins_before_its_next_login(self):
+        """~/.local/bin did not exist at login, so it is not on PATH yet."""
+        for program, name in (("bash", ".bashrc"), ("zsh", ".zshrc")):
+            executable = shutil.which(program)
+            if executable is None:
+                continue
+            with self.subTest(shell=program), TemporaryDirectory() as temp:
+                command = Path(temp) / ".local/bin/deskhelm"
+                command.parent.mkdir(parents=True)
+                body = Path(temp) / "body"
+                body.write_text(shell._FUNCTION)
+                command.write_text(f'#!/bin/sh\ncat "{body}"\n')
+                command.chmod(0o755)
+                env = {"HOME": temp, "ZDOTDIR": temp, "PATH": "/usr/bin:/bin", "TERM": "dumb"}
+                with patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()):
+                    self.assertEqual(shell.initialize(["--install", program]), 0)
+                self.assertTrue((Path(temp) / name).is_file())
+                result = subprocess.run([executable, "-ic", "typeset -f codex >/dev/null && command -v deskhelm"],
+                                        env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, str(command)), result.stderr)
+
+    def test_a_terminal_starts_the_services_unless_the_user_stopped_them(self):
+        with TemporaryDirectory() as temp, patch.object(discovery, "runtime_directory", return_value=Path(temp)):
+            with patch.object(discovery, "manage", return_value=0) as start:
+                self.assertTrue(discovery.ready())
+                start.assert_called_once_with(quiet=True)
+                (Path(temp) / "discovery.off").touch()
+                self.assertFalse(discovery.ready())
+                start.assert_called_once()
+            with redirect_stdout(io.StringIO()):
+                (Path(temp) / "discovery.off").unlink()
+                self.assertEqual(discovery.manage(stop=True), 0)
+            self.assertTrue((Path(temp) / "discovery.off").exists())
+            with patch.object(discovery, "ensure_bridge"), patch.object(discovery, "bridge_protocol", return_value="v2"), \
+                    patch.object(discovery, "_request", return_value=True):
+                self.assertEqual(discovery.manage(quiet=True), 0)
+                self.assertTrue(discovery.ready())
 
     def test_hook_in_bash_and_zsh(self):
         with TemporaryDirectory() as temp:
@@ -58,8 +96,7 @@ class CodexShellTests(unittest.TestCase):
         with (patch.object(shell.shutil, "which", return_value="/bin/codex"),
               patch.object(shell.sys.stdin, "isatty", return_value=True),
               patch.object(shell.sys.stdout, "isatty", return_value=True),
-              patch.object(shell, "_request", return_value=True) as service,
-              patch.object(shell, "bridge_protocol", return_value="v2") as probe,
+              patch.object(shell, "ready", return_value=True) as service,
               patch("deskhelm_codex_adapter.host.run_codex_host", return_value=3) as host,
               patch.object(shell.os, "execv", side_effect=SystemExit) as vendor):
             self.assertEqual(shell.launch([]), 3)
@@ -97,11 +134,10 @@ class CodexShellTests(unittest.TestCase):
                     shell.launch(args)
                 vendor.assert_called_with("/bin/codex", ["codex", *args])
             self.assertEqual(service.call_count, 3 + len(launches))
-            probe.return_value = "none"
+            service.return_value = False
             with self.assertRaises(SystemExit):
                 shell.launch(["--yolo"])
             vendor.assert_called_with("/bin/codex", ["codex", "--yolo"])
-            service.side_effect = TimeoutError
             with self.assertRaises(SystemExit):
                 shell.launch([])
             self.assertEqual(host.call_count, 3 + len(launches))

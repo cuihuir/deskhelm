@@ -66,10 +66,9 @@ DeskHelm 接入你已经在用的 Codex、Claude Code 和 Grok 会话。它不�
 
 ```sh
 curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.sh | bash
-~/.local/bin/deskhelm shell-init --install zsh   # 或 bash
 ```
 
-在项目目录打开新终端，运行 `deskhelm`，输入 `0` 收起菜单，然后照常启动 `codex` 或 `claude`。
+在项目目录打开新终端，照常启动 `codex` 或 `claude`。要连接手机或浏览器时，在另一个终端运行 `deskhelm`。
 
 ### 连接
 

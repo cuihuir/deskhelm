@@ -148,11 +148,18 @@ main() {
     ln -sT -- "$launcher" "$command_path"
   fi
   printf 'Installed DeskHelm at %s\n' "$command_path"
-  printf 'Optional: run "%s" init to start local DeskHelm services at login.\n' "$command_path"
-  case ":${PATH-}:" in
-    *":$bin_dir:"*) printf 'Run deskhelm --help to get started.\n' ;;
-    *) printf 'Run "%s" --help, or add "%s" to your PATH.\n' "$command_path" "$bin_dir" ;;
-  esac
+  local user_shell=${SHELL-}
+  user_shell=${user_shell##*/}
+  if [[ -n "${DESKHELM_NO_SHELL_INIT-}" ]]; then
+    printf 'Shell integration skipped. Enable it with "%s" shell-init --install bash (or zsh).\n' "$command_path"
+  elif [[ "$user_shell" == bash || "$user_shell" == zsh ]]; then
+    # An installation without the integration still works; only plain codex stays unjoined.
+    "$command_path" shell-init --install "$user_shell" </dev/null ||
+      printf 'Enable the integration later with "%s" shell-init --install %s.\n' "$command_path" "$user_shell"
+  else
+    printf 'Start Codex with "%s" codex. Bash and Zsh can also join a plain codex.\n' "$command_path"
+  fi
+  printf 'Then run codex in a project, and deskhelm to connect your phone or browser.\n'
 }
 
 main "$@"

@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from deskhelm_client import BridgeClient
-from deskhelm_codex_adapter.desktop_host import CodexDesktopHost
+from deskhelm_codex_adapter.desktop_host import CodexDesktopHost, _same_directory
 from deskhelm_core.server import BridgeServer
 from deskhelm_protocol import local
 
@@ -266,15 +266,46 @@ class CodexDesktopHostTests(unittest.TestCase):
         proxy.codex({"method": "thread/closed", "params": {"threadId": "thread-beta"}})
         proxy.codex({"method": "thread/status/changed", "params": {"threadId": "thread-gamma", "status": {"type": "notLoaded"}}})
         proxy.app({"id": 5, "method": "turn/start", "params": {
-            "threadId": "thread-delta", "environments": [{"cwd": str(self.root / "else")}]}}, digest=True)
+            "threadId": "thread-delta", "environments": True}}, digest=True)
         _wait(lambda: not self.sessions())
         for key in (alpha, beta, gamma, delta):
             self.assertEqual(self.client.console().approvals(key), [])
 
-        # A thread the app moved comes back only when the app opens it again.
+        # A thread that left comes back when the app opens it again.
         proxy.thread("thread-delta", str(self.root / "else"))
         moved = _wait(lambda: self.sessions().get("else"))
         self.assertNotEqual(moved.session_id, delta.session_id)
+
+    def test_sending_a_message_keeps_the_session_or_follows_it_to_its_new_directory(self):
+        proxy = self.proxy()
+        alpha, = self.open(proxy, "alpha")
+        cwd = str(self.root / "alpha")
+        for number, params in enumerate((
+            {"environments": [{"cwd": cwd + "/"}]}, {"environments": []}, {"cwd": cwd}, {},
+            {"runtimeWorkspaceRoots": [cwd, "/elsewhere"], "environments": [{"cwd": cwd}]},
+        )):
+            proxy.app({"id": number, "method": "turn/start", "params": {"threadId": "thread-alpha", **params}}, digest=True)
+        time.sleep(0.4)
+        self.assertEqual(self.sessions(), {"alpha": alpha})
+
+        # A chat without a project gets its directory from its first message.
+        proxy.app({"id": 9, "method": "turn/start", "params": {
+            "threadId": "thread-alpha", "environments": [{"cwd": str(self.root / "first words")}]}}, digest=True)
+        proxy.codex({"method": "turn/started", "params": {"threadId": "thread-alpha", "turn": {"id": "t1", "status": "inProgress"}}})
+        proxy.codex({"method": "item/completed", "params": {"threadId": "thread-alpha", "turnId": "t1", "item": {
+            "type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "first words"}]}}})
+        moved = _wait(lambda: self.sessions().get("first words"))
+        self.assertNotEqual(moved.session_id, alpha.session_id)
+        _wait(lambda: set(self.sessions()) == {"first words"})
+        _wait(lambda: self.client.console().sessions[moved]["activity"] == "working")
+
+    def test_a_windows_directory_has_several_spellings(self):
+        known = "C:\\Users\\Li\\Proj"
+        for other in ("c:\\users\\li\\proj", "C:/Users/Li/Proj", "C:\\Users\\Li\\Proj\\", "\\\\?\\C:\\Users\\Li\\Proj"):
+            self.assertTrue(_same_directory(known, other), other)
+        self.assertTrue(_same_directory("\\\\host\\share\\a", "\\\\?\\UNC\\HOST\\share\\a\\"))
+        for left, right in ((known, known + "2"), (known, known + "\\sub"), ("/work/a", "/work/A"), ("/work/a\\b", "/work/a/b")):
+            self.assertFalse(_same_directory(left, right), right)
 
     def test_a_second_host_and_a_peer_without_the_key_are_refused(self):
         with self.assertRaisesRegex(RuntimeError, "already runs"):

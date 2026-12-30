@@ -42,6 +42,19 @@ def running() -> bool:
         return False
 
 
+def ready() -> bool:
+    """Whether a terminal can join: start the local services unless the user stopped them."""
+    if not SUPPORTED or (runtime_directory() / "discovery.off").exists():
+        return False
+    try:
+        if (_request(runtime_directory() / "discovery.sock", b"?")
+                and bridge_protocol(default_socket_path(), require_presence=True) == "v2"):
+            return True
+    except (OSError, RuntimeError):
+        pass
+    return manage(quiet=True) == 0
+
+
 def manage(*, stop: bool = False, quiet: bool = False) -> int:
     import fcntl
 
@@ -51,7 +64,10 @@ def manage(*, stop: bool = False, quiet: bool = False) -> int:
         runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (runtime / "discovery.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            off = runtime / "discovery.off"
             if stop:
+                # An agent started later must not bring back what the user stopped.
+                off.touch(mode=0o600)
                 was_running = _request(path, b"q")
                 if was_running:
                     # The service closed its listener before acknowledging.
@@ -60,6 +76,7 @@ def manage(*, stop: bool = False, quiet: bool = False) -> int:
                 if not quiet:
                     print("Native session discovery stopped." if was_running else "Native session discovery is stopped.")
                 return 0
+            off.unlink(missing_ok=True)
             bridge = default_socket_path()
             ensure_bridge(bridge)
             if bridge_protocol(bridge, require_presence=True) != "v2":

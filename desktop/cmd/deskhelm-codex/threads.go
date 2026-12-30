@@ -3,7 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"reflect"
+	"path/filepath"
+	"strings"
 )
 
 const threadLimit = 256 << 10
@@ -12,7 +13,6 @@ const threadLimit = 256 << 10
 type workspaceParams struct {
 	ThreadID     string          `json:"threadId,omitempty"`
 	Cwd          *string         `json:"cwd,omitempty"`
-	Roots        json.RawMessage `json:"runtimeWorkspaceRoots,omitempty"`
 	Environments json.RawMessage `json:"environments,omitempty"`
 }
 
@@ -22,7 +22,6 @@ type thread struct {
 	fields map[string]json.RawMessage
 	turn   string // the turn in progress
 	cwd    string
-	roots  any
 }
 
 type turnHead struct {
@@ -75,35 +74,72 @@ func openThread(raw json.RawMessage) (string, *thread) {
 		cwd = opened.fields["cwd"]
 	}
 	_ = json.Unmarshal(cwd, &opened.cwd)
-	if roots := opened.result["runtimeWorkspaceRoots"]; given(roots) {
-		_ = json.Unmarshal(roots, &opened.roots)
-	}
 	return id, opened
 }
 
-// moves reports whether a request of the app changes this thread's workspace.
-func (t *thread) moves(params *workspaceParams) bool {
-	if params.Cwd != nil && *params.Cwd != t.cwd {
+// follow keeps the thread at the directory a request of the app names, so a
+// host that starts later finds it there. It reports false when the request
+// names no single directory.
+func (t *thread) follow(params *workspaceParams) bool {
+	var named []string
+	if given(params.Environments) && !emptyList(params.Environments) {
+		environments := environmentDirectories(params.Environments)
+		if len(environments) == 0 {
+			return false
+		}
+		for _, environment := range environments {
+			if environment.Cwd == nil || *environment.Cwd == "" {
+				return false
+			}
+			named = append(named, *environment.Cwd)
+		}
+	}
+	if params.Cwd != nil {
+		named = append(named, *params.Cwd)
+	}
+	for _, cwd := range named {
+		if !sameDirectory(cwd, named[0]) {
+			return false
+		}
+	}
+	if len(named) == 0 || sameDirectory(named[0], t.cwd) {
 		return true
 	}
-	if given(params.Roots) {
-		var roots any
-		if json.Unmarshal(params.Roots, &roots) != nil || !reflect.DeepEqual(roots, t.roots) {
-			return true
-		}
-	}
-	if !given(params.Environments) {
+	t.cwd = filepath.Clean(named[0])
+	cwd, err := json.Marshal(t.cwd)
+	if err != nil {
 		return false
 	}
-	// The app names the thread's own directory on every turn. Only another
-	// directory, or a shape this program does not know, is a move.
-	environments := environmentDirectories(params.Environments)
-	for _, environment := range environments {
-		if environment.Cwd == nil || *environment.Cwd != t.cwd {
-			return true
-		}
+	t.result["cwd"], t.fields["cwd"] = cwd, cwd
+	// Its access is unknown until Codex reports it.
+	delete(t.result, "approvalsReviewer")
+	return true
+}
+
+func emptyList(raw json.RawMessage) bool {
+	var list []json.RawMessage
+	return json.Unmarshal(raw, &list) == nil && len(list) == 0
+}
+
+// sameDirectory compares spellings. The app keeps its own; Codex rewrites it.
+func sameDirectory(left, right string) bool { return plainPath(left) == plainPath(right) }
+
+func plainPath(path string) string {
+	slashed := strings.ReplaceAll(path, `\`, "/")
+	if rest, ok := strings.CutPrefix(slashed, "//?/UNC/"); ok {
+		slashed = "//" + rest
+	} else {
+		slashed = strings.TrimPrefix(slashed, "//?/")
 	}
-	return len(environments) == 0
+	drive := len(slashed) >= 2 && slashed[1] == ':' && (len(slashed) == 2 || slashed[2] == '/')
+	if drive || strings.HasPrefix(slashed, "//") {
+		// Windows ignores case and takes either slash.
+		return strings.ToLower(strings.TrimRight(slashed, "/"))
+	}
+	if trimmed := strings.TrimRight(path, "/"); trimmed != "" {
+		return trimmed
+	}
+	return path
 }
 
 type environmentDirectory struct {

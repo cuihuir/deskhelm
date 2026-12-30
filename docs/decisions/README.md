@@ -251,3 +251,6 @@ Windows 粘贴一段邀请即可连接自建网关，隧道由自带的 Go 程�
 
 [0082 · 界面语言](0082-interface-languages.md)
 各端可选中文、英文或跟随系统，请求自带语言，电脑端按请求返回文案。
+
+[0083 · 首次启动即可接入](0083-join-codex-from-first-launch.md)
+安装时启用终端集成，直接运行 codex 或 claude 会按需启动本机服务。

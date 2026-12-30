@@ -54,7 +54,7 @@ class StartupTests(unittest.TestCase):
         self.control.assert_not_called()
         self.assertFalse(self.path.exists())
         self.assertEqual(main(argv), 0)
-        self.assertEqual((self.home / ".zshrc").read_text(), shell._INIT_LINE + "\n")
+        self.assertEqual((self.home / ".zshrc").read_text(), shell._INSTALLED_LINE + "\n")
         unit = self.path.read_text()
         self.assertIn("ExecStart=%h/.local/bin/deskhelm --background\n", unit)
         self.assertIn("WantedBy=default.target", unit)

@@ -11,20 +11,26 @@ import shutil
 import stat
 import sys
 
-from deskhelm_host.bridge_process import bridge_protocol
-from deskhelm_protocol.paths import default_socket_path, runtime_directory
+from deskhelm_protocol.language import tr
+from deskhelm_protocol.paths import default_socket_path
 
 from . import startup
-from .discovery import _request
+from .discovery import ready
 
 
 _INIT_LINE = 'command -v deskhelm >/dev/null 2>&1 && eval "$(command deskhelm shell-init)"'
+# A fresh account gets ~/.local/bin on PATH only at its next login, so name the installed command.
+_INSTALLED = '"$HOME/.local/bin/deskhelm"'
+_INSTALLED_LINE = f'[ -x {_INSTALLED} ] && eval "$({_INSTALLED} shell-init)"'
 _YOLO = ("--yolo", "--dangerously-bypass-approvals-and-sandbox")
 
 _FUNCTION = r"""
+if ! command -v deskhelm >/dev/null 2>&1 && [[ -x "$HOME/.local/bin/deskhelm" ]]; then
+  PATH="$PATH:$HOME/.local/bin"
+fi
 if [[ $- == *i* ]] && ! alias codex >/dev/null 2>&1 && ! typeset -f codex >/dev/null 2>&1; then
   function codex {
-    if [[ -t 0 && -t 1 && -S "${XDG_RUNTIME_DIR:-/tmp/deskhelm-${UID}}/deskhelm/discovery.sock" ]] &&
+    if [[ -t 0 && -t 1 && ! -e "${XDG_RUNTIME_DIR:-/tmp/deskhelm-${UID}}/deskhelm/discovery.off" ]] &&
        command -v deskhelm >/dev/null 2>&1; then
       case ${1-} in
         ''|--yolo|--dangerously-bypass-approvals-and-sandbox|-m*|--model|--model=*|resume)
@@ -44,7 +50,7 @@ if [[ $- == *i* ]] && ! alias claude >/dev/null 2>&1 && ! typeset -f claude >/de
     local deskhelm_runtime="${XDG_RUNTIME_DIR:-/tmp/deskhelm-${UID}}/deskhelm"
     local deskhelm_check=""
     if [[ -t 0 && -t 1 ]]; then
-      if [[ -S "$deskhelm_runtime/discovery.sock" ]]; then
+      if [[ ! -e "$deskhelm_runtime/discovery.off" ]]; then
         deskhelm_check=--check-stdin
       elif [[ -S "$deskhelm_runtime/bridge.sock" && $# -gt 0 ]]; then
         # Explicit DeskHelm launches can hold a UUID while discovery is off.
@@ -119,7 +125,11 @@ def initialize(args: list[str]) -> int:
         return 0
     path = (Path(os.environ.get("ZDOTDIR") or Path.home()) / ".zshrc"
             if shell == "zsh" else Path.home() / ".bashrc")
-    line = _INIT_LINE.encode("ascii")
+    installed = (Path.home() / ".local/bin/deskhelm").exists()
+    text = _INSTALLED_LINE if installed else _INIT_LINE
+    line = text.encode("ascii")
+    # The line of earlier releases works wherever the command is already on PATH.
+    lines = {line, _INIT_LINE.encode("ascii")} if shutil.which("deskhelm") else {line}
     try:
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK, 0o600)
         with os.fdopen(fd, "rb+") as config:
@@ -128,7 +138,7 @@ def initialize(args: list[str]) -> int:
                 raise OSError("expected a shell startup file owned by this user")
             fcntl.flock(fd, fcntl.LOCK_EX)
             for existing in config:
-                if existing.rstrip(b"\r\n") == line:
+                if existing.rstrip(b"\r\n") in lines:
                     break
             else:
                 end = config.seek(0, os.SEEK_END)
@@ -139,7 +149,7 @@ def initialize(args: list[str]) -> int:
     except OSError as error:
         print(f"deskhelm: cannot enable shell integration in {path}: {error}", file=sys.stderr)
         return 1
-    print(f"Codex and Claude integration enabled in {path}. Open a new terminal, or run the following here:\n{_INIT_LINE}")
+    print(tr("已在 {path} 启用 Codex 和 Claude 接入。请打开新终端，或在当前终端运行：\n  exec {shell}", path=path, shell=shell))
     return startup.configure(options.autostart)
 
 
@@ -156,21 +166,15 @@ def launch(args: list[str]) -> int:
     if executable is None:
         print("deskhelm: codex is not on PATH", file=sys.stderr)
         return 127
-    bridge = default_socket_path()
     options = _interactive_launch(args)
     if options is not None and sys.stdin.isatty() and sys.stdout.isatty():
-        try:
-            active = (_request(runtime_directory() / "discovery.sock", b"?", timeout=0.5)
-                      and bridge_protocol(bridge, timeout=0.5, require_presence=True) == "v2")
-        except (OSError, RuntimeError):
-            active = False
-        if active:
+        if ready():
             from deskhelm_codex_adapter.host import run_codex_host
             from deskhelm_host.__main__ import session_for
 
             cwd = Path.cwd()
             session, digest = session_for("codex", cwd, project_id=cwd.name or "codex")
-            return run_codex_host(cwd=cwd, session=session, digest=digest, socket_path=bridge,
+            return run_codex_host(cwd=cwd, session=session, digest=digest, socket_path=default_socket_path(),
                                   client_id=f"deskhelm-host-codex-{digest}", codex=executable,
                                   start_bridge=False, native_launch=True, yolo=options.yolo,
                                   native_args=tuple(args), native_resume=options.resume, native_model=options.model)

@@ -16,7 +16,7 @@ import tempfile
 from typing import NoReturn
 from uuid import UUID
 
-from deskhelm_host.bridge_process import bridge_protocol, ensure_bridge
+from deskhelm_host.bridge_process import ensure_bridge
 from deskhelm_protocol.paths import default_socket_path, runtime_directory
 
 from .discovery import _read_cli
@@ -146,7 +146,7 @@ def launch(args: list[str]) -> int:
     argv = ["claude", *args]
     options = _interactive_options(args)
     if options is not None and _foreground() and _environment_allows_mod():
-        from deskhelm_cli.discovery import _request
+        from deskhelm_cli.discovery import ready
 
         native_id = _explicit_native_id(options)
         if native_id is not None:
@@ -158,8 +158,7 @@ def launch(args: list[str]) -> int:
         bridge = default_socket_path()
         runtime = runtime_directory()
         try:
-            if (_request(runtime / "discovery.sock", b"?", timeout=0.5)
-                    and bridge_protocol(bridge, timeout=0.5, require_presence=True) == "v2"):
+            if ready():
                 _launch_with_mod(executable, argv, bridge, runtime, _runtime_version(executable))
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
             # The original invocation remains available when integration is unavailable.

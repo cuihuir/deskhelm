@@ -27,6 +27,7 @@ from deskhelm_host.exit import stop_by_signal
 from deskhelm_host.link import BridgeLink
 from deskhelm_protocol import ApprovalSupport, InputSupport, SessionKey
 from deskhelm_protocol.paths import runtime_directory
+from deskhelm_protocol.language import tr
 from deskhelm_voice_host.launch import VOICE_ENVIRONMENT, voice_host_command
 
 from .app_server import detect_codex_version
@@ -75,7 +76,8 @@ def accepts_remote_tui_options(codex: str, *extra_options: str) -> bool:
         probe = subprocess.run(
             [codex, "--remote", "unix:///dev/null", *extra_options, "--help"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=3.0, check=False,
+            # The first run after an install reads the whole program from disk.
+            timeout=START_TIMEOUT_SECONDS, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -134,6 +136,7 @@ def run_codex_host(
                 native_args += ("--yolo",)
         if (resume_thread_id is not None or not _WORKLOAD_IDENTITY_MARKERS.isdisjoint(os.environ)
                 or not accepts_remote_tui_options(codex, "--cd", ".")):
+            print(tr("deskhelm: 这次启动无法接入，Codex 照常运行，手机和 Web 上显示为“仅发现”。"), file=sys.stderr)
             return _exec_native_codex(codex, native_args)
         # This invocation owns private sockets. An unrelated terminal in the
         # same directory can use a separate session without replacing these.

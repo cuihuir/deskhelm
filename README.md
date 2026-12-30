@@ -66,10 +66,9 @@ Preview for the Codex desktop app. Needs 64-bit Windows 10 or later, tested on W
 
 ```sh
 curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.sh | bash
-~/.local/bin/deskhelm shell-init --install zsh   # or bash
 ```
 
-Open a new terminal in your project, run `deskhelm`, enter `0` to hide the menu, then start `codex` or `claude` as usual.
+Open a new terminal in your project and start `codex` or `claude` as usual. Run `deskhelm` in another terminal when you want to connect a phone or browser.
 
 ### Connect
 

@@ -657,4 +657,8 @@ ENGLISH: dict[str, str] = {
         "foreground",
     "先复制命令。等任务结束后退出 Claude Code，在原项目目录运行该命令。":
         "Copy the command first. When the task ends, quit Claude Code and run the command in the original project directory.",
+    "已在 {path} 启用 Codex 和 Claude 接入。请打开新终端，或在当前终端运行：\n  exec {shell}":
+        "Codex and Claude integration is on in {path}. Open a new terminal, or run this here:\n  exec {shell}",
+    "deskhelm: 这次启动无法接入，Codex 照常运行，手机和 Web 上显示为“仅发现”。":
+        "deskhelm: this launch can't be joined. Codex runs as usual and shows as “Discovered only” on the phone and Web.",
 }

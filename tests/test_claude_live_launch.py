@@ -54,8 +54,7 @@ class ClaudeLiveLaunchTests(unittest.TestCase):
             patch.dict(os.environ, {}, clear=True),
             patch.object(live_launch.shutil, "which", return_value="/bin/claude"),
             patch.object(live_launch, "_foreground", return_value=True) as foreground,
-            patch("deskhelm_cli.discovery._request", return_value=False) as discovery_probe,
-            patch.object(live_launch, "bridge_protocol", return_value="none") as bridge_probe,
+            patch("deskhelm_cli.discovery.ready", return_value=False) as discovery_probe,
             patch.object(live_launch, "_launch_with_mod") as integrated,
             patch.object(live_launch.os, "execv", side_effect=SystemExit) as vendor,
         ):
@@ -64,19 +63,14 @@ class ClaudeLiveLaunchTests(unittest.TestCase):
                     live_launch.launch(args)
                 vendor.assert_called_with("/bin/claude", ["claude", *args])
             self.assertEqual(discovery_probe.call_count, 1)
-            bridge_probe.assert_not_called()
-            discovery_probe.return_value = True
-            with self.assertRaises(SystemExit):
-                live_launch.launch(["--continue"])
-            bridge_probe.assert_called_once()
             with patch.dict(os.environ, {"CLAUDE_CODE_CHILD_SESSION": "1"}):
                 with self.assertRaises(SystemExit):
                     live_launch.launch([])
-            self.assertEqual(discovery_probe.call_count, 2)
+            self.assertEqual(discovery_probe.call_count, 1)
             foreground.return_value = False
             with self.assertRaises(SystemExit):
                 live_launch.launch([])
-            self.assertEqual(discovery_probe.call_count, 2)
+            self.assertEqual(discovery_probe.call_count, 1)
             integrated.assert_not_called()
 
     def test_future_and_unlabelled_versions_allow_vendor_capability_proof(self):
@@ -84,8 +78,7 @@ class ClaudeLiveLaunchTests(unittest.TestCase):
             patch.dict(os.environ, {}, clear=True),
             patch.object(live_launch.shutil, "which", return_value="/bin/claude"),
             patch.object(live_launch, "_foreground", return_value=True),
-            patch("deskhelm_cli.discovery._request", return_value=True),
-            patch.object(live_launch, "bridge_protocol", return_value="v2"),
+            patch("deskhelm_cli.discovery.ready", return_value=True),
             patch.object(live_launch, "_read_cli") as version_command,
             patch.object(live_launch, "_launch_with_mod", side_effect=SystemExit) as integrated,
             patch.object(live_launch.os, "execv") as vendor,
@@ -110,7 +103,7 @@ class ClaudeLiveLaunchTests(unittest.TestCase):
             patch.object(live_launch, "_runtime_version", return_value="Claude test version"),
             patch.object(live_launch, "ensure_bridge") as ensure,
             patch.object(live_launch, "_launch_with_mod", side_effect=SystemExit(23)) as integrated,
-            patch("deskhelm_cli.discovery._request") as discovery_probe,
+            patch("deskhelm_cli.discovery.ready") as discovery_probe,
             patch("deskhelm_host.__main__.agent_main") as headless,
         ):
             with self.assertRaises(SystemExit) as raised:
@@ -178,7 +171,7 @@ class ClaudeLiveLaunchTests(unittest.TestCase):
             patch.object(live_launch.shutil, "which", return_value="/bin/claude"),
             patch.object(live_launch, "_foreground", return_value=True),
             patch("deskhelm_claude_adapter.command.native_session_reserved", return_value=True) as reserved,
-            patch("deskhelm_cli.discovery._request", return_value=False) as discovery_probe,
+            patch("deskhelm_cli.discovery.ready", return_value=False) as discovery_probe,
             patch.object(live_launch.os, "execv", side_effect=SystemExit) as vendor,
         ):
             for args in (
@@ -275,6 +268,8 @@ class ClaudeLiveLaunchTests(unittest.TestCase):
             runtime.mkdir(mode=0o700)
             bridge_path = runtime / "bridge.sock"
             bridge.bind(str(bridge_path))
+            # The user stopped discovery.
+            (runtime / "discovery.off").touch()
             init = directory / "init"
             init.write_text(shell._FUNCTION)
             vendor = directory / "claude"

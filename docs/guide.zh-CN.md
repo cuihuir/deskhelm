@@ -58,13 +58,13 @@ DeskHelm/deskhelm-desktop --install
 
 Windows 上接入 Codex 后，在桌面应用里打开的会话会自动出现在手机上。下面是 Linux 终端的用法。
 
-先安装相应厂商的 CLI，然后启用一次 Shell 集成。Bash 用户把 `zsh` 改成 `bash`。
+安装脚本会为 Bash 或 Zsh 启用集成。如果用 `DESKHELM_NO_SHELL_INIT=1` 跳过了，或换了 Shell，手动启用一次即可。Bash 用户把 `zsh` 改成 `bash`。
 
 ```sh
 deskhelm shell-init --install zsh
 ```
 
-打开新终端，进入项目目录，运行 `deskhelm`，输入 `0` 收起菜单，再启动 Codex 或 Claude。
+打开新终端，进入项目目录，直接启动 Codex 或 Claude。本机服务会按需启动，运行过 `deskhelm stop` 时除外。
 
 ```sh
 codex

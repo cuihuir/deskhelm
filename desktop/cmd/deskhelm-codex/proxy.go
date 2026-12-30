@@ -187,7 +187,7 @@ func (p *proxy) noteApp(message *rpc, line []byte) bool {
 			return true
 		}
 		if cached, known := p.threads.values[params.ThreadID]; known {
-			if method == "thread/unsubscribe" || method == "thread/archive" || cached.moves(&params) {
+			if method == "thread/unsubscribe" || method == "thread/archive" || !cached.follow(&params) {
 				p.threads.take(params.ThreadID)
 			}
 		}
@@ -339,7 +339,9 @@ func digestEnvelope(from string, message *rpc, params *workspaceParams) []byte {
 	if message.Method != nil {
 		digest["method"] = *message.Method
 	}
-	if given(params.Environments) {
+	if emptyList(params.Environments) {
+		params.Environments = nil
+	} else if given(params.Environments) {
 		// Each environment's directory and nothing else of it.
 		directories, err := json.Marshal(environmentDirectories(params.Environments))
 		if err != nil || len(directories) <= len("[]") {

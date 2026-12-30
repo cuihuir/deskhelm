@@ -704,8 +704,9 @@ Run these from the Agent project directory; every Bridge command takes
   `resume` in new shells (ADR 0054). Record tested Codex CLI versions as
   evidence. Route by the remote TUI interface and confirmed session, without
   a version allowlist. Preserve native argv on a pre-TUI fallback.
-  `eval "$(deskhelm shell-init)"` enables it for one shell. Route only with
-  a live discovery service and Bridge. Let the native CLI resolve the resume
+  `eval "$(deskhelm shell-init)"` enables it for one shell. Route through
+  the local services, starting them unless `deskhelm stop` left `discovery.off`
+  (ADR 0083). Let the native CLI resolve the resume
   picker, `--last` or an explicit target. Bind the confirmed thread in its
   original workspace. At startup, hand a selection from another project to
   native Codex before forwarding the resume. Pass initial prompts and unsupported
@@ -718,7 +719,7 @@ Run these from the Agent project directory; every Bridge command takes
   boundary with `uv run --locked python -m unittest tests.test_codex_shell`.
 - After installing shell integration, start `deskhelm`, enter `0`, and run `claude` or
   `claude --resume <UUID>` in the original project. The foreground route
-  requires a live discovery service and Bridge on Linux. Leave unsupported
+  uses the local services on Linux and starts them on demand (ADR 0083). Leave unsupported
   or noninteractive arguments with the native CLI. Verify same-UUID
   terminal → operator → terminal continuity, single prompt delivery, zero turns
   during observation, and first-answer behavior for exercised permission paths.
