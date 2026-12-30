@@ -353,7 +353,8 @@ class CodexNativeChannelBindingTests(unittest.TestCase):
         self.assertIs(receipt.result(1), EffectOutcome.ACCEPTED)
         request, = self.sent
         self.assertEqual(request["method"], "thread/settings/update")
-        self.assertEqual(request["params"], {"threadId": "a", "permissions": ":danger-full-access", "approvalPolicy": "never"})
+        self.assertEqual(request["params"], {"threadId": "a", "permissions": ":danger-full-access",
+                                             "approvalPolicy": "never", "approvalsReviewer": "user"})
         self.callbacks.receive({"id": request["id"], "result": {}})
         self.assertIs(change(key), EffectOutcome.UNDELIVERED)
         event = {"method": "thread/settings/updated", "params": {"threadId": "other", "threadSettings": {
@@ -376,8 +377,46 @@ class CodexNativeChannelBindingTests(unittest.TestCase):
         self.driver._adapter._access_deadline = 0
         self.callbacks.flush(self.sender)
         self.assertEqual(self.driver._access, "unknown")
-        self.assertIs(change(key2), EffectOutcome.UNDELIVERED)
+        # Which access applies is open, so a prompt waits. Choosing again settles it.
+        self.assertIs(self._submit(key2, "p"), EffectOutcome.UNDELIVERED)
         self.assertEqual(len(self.sent), 3)
+        change(key2)
+        self.callbacks.flush(self.sender)
+        event["params"]["threadId"] = "b"
+        self.callbacks.receive(event)
+        self.assertEqual(self.driver._access, "full")
+
+    def test_the_apps_own_permission_format_keeps_the_session_usable(self):
+        """Codex 0.180.0 reports a bare sandbox without a profile. Synthetic values, checked against the real program."""
+        key = self._select("a", cwd=str(self.cwd), runtimeWorkspaceRoots=[str(self.cwd)], approvalsReviewer="user",
+                           approvalPolicy="on-request", activePermissionProfile={"id": ":read-only", "extends": None},
+                           sandbox={"type": "readOnly", "networkAccess": False})
+
+        def report(policy, sandbox, reviewer="user"):
+            self.callbacks.receive({"method": "thread/settings/updated", "params": {"threadId": "a", "threadSettings": {
+                "approvalPolicy": policy, "approvalsReviewer": reviewer, "sandboxPolicy": sandbox, "activePermissionProfile": None}}})
+            return self.driver._access
+
+        full, read_only = {"type": "dangerFullAccess"}, {"type": "readOnly", "networkAccess": False}
+        workspace = {"type": "workspaceWrite", "writableRoots": ["/other"], "networkAccess": False,
+                     "excludeTmpdirEnvVar": False, "excludeSlashTmp": False}
+        self.assertEqual(report("never", full), "full")
+        self.assertEqual(report("never", full, "auto_review"), "full")
+        self.assertEqual(report("on-request", read_only), "read-only")
+        # Full access that still asks, and automatic review, are not what those names promise.
+        self.assertEqual(report("on-request", full), "unknown")
+        self.assertEqual(report("on-request", read_only, "auto_review"), "unknown")
+        self.assertEqual(report("on-request", workspace), "unknown")
+        # A policy without a name of ours stops neither another choice nor a prompt.
+        change = self.driver.perform_bound(key, EffectKind.CONFIGURE, {"command_id": "c", "access": "workspace"})
+        self.callbacks.flush(self.sender)
+        self.assertIs(change.result(1), EffectOutcome.ACCEPTED)
+        self.assertEqual(report("on-request", workspace), "pending")
+        self.callbacks.receive({"id": self.sent[-1]["id"], "error": {"code": -32600}})
+        self.assertEqual(self.driver._access, "unknown")
+        self._submit(key, "p")
+        self.callbacks.flush(self.sender)
+        self.assertEqual(self.sent[-1]["method"], "turn/start")
 
     def test_subagents_are_kept_apart_and_dropped_with_their_selection(self):
         self._select("a")

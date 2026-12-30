@@ -212,6 +212,8 @@ class CodexAppServerAdapter:
     _access_target: str = field(default="", init=False)
     _access_deadline: float = field(default=0.0, init=False)
     _access_idle: bool = field(default=False, init=False)
+    # A change was sent and never confirmed, so a prompt could run with either access.
+    _access_unconfirmed: bool = field(default=False, init=False)
     on_model_settings_changed: Callable[[], None] | None = None
     require_tui_selection: bool = False
     native_tui_factory: Callable[[NativeTuiCallbacks], TuiApprovalProxy] | None = None
@@ -662,7 +664,7 @@ class CodexAppServerAdapter:
         A prompt that does not steer only starts a turn. While one runs it is
         undelivered, and the Bridge keeps it queued (ADR 0059).
         """
-        if self._access_rpc is not None or self._access == "unknown":
+        if self._access_rpc is not None or self._access_unconfirmed:
             raise ControlUndelivered("Codex access is unconfirmed")
         if self._native_active_turn_unconfirmed:
             raise ControlUndelivered("Codex has not reported its current turn yet")
@@ -805,6 +807,7 @@ class CodexAppServerAdapter:
         self._access = ""
         self._access_idle = False
         self._access_rpc = None
+        self._access_unconfirmed = False
         if not result or not (self.require_tui_selection or self.native_tui_factory):
             return
         cwd = result.get("cwd")
@@ -823,7 +826,7 @@ class CodexAppServerAdapter:
                     or not self._access_idle or self._active_turn_id or self._native_active_turn_unconfirmed
                     or self._turn_submission_pending or self._waiting_on_approval or self._pending_approvals
                     or self._pending_user_inputs or self._pending_questions or self._access_rpc is not None
-                    or self._access not in ACCESS_SANDBOX or mode not in ACCESS_SANDBOX or mode == self._access):
+                    or not self._access or mode not in ACCESS_SANDBOX or mode == self._access):
                 raise ControlUndelivered("Codex access change unavailable")
             self._access_rpc = self._queue_request_locked(
                 "thread/settings/update", access_params(thread, mode), _ACCESS, thread_id=thread,
@@ -1571,6 +1574,8 @@ class CodexAppServerAdapter:
                         and params.get("threadId") == self._attached_thread_id == self._subscribed_thread_id):
                     mode = reported_access(settings) if isinstance(settings, dict) else ""
                     # 只有当前订阅的实际策略能确认；空 RPC 回执不代表生效。
+                    # 厂商报告了其他策略时只是无法归类，不拦截发送。
+                    self._access_unconfirmed = False
                     if self._access_rpc is not None and mode != self._access_target:
                         # 旧通知或并发终端设置不能提前解除等待。
                         self._access = mode or "unknown"
@@ -2149,6 +2154,7 @@ class CodexAppServerAdapter:
             if self._access_rpc is not None and now >= self._access_deadline:
                 self._access_rpc = None
                 self._access = "unknown"
+                self._access_unconfirmed = True
                 self._publish_access_locked(tr("未能确认 Codex 权限。请在电脑终端核对并重新选择权限。"))
             expired = tuple(
                 request_id

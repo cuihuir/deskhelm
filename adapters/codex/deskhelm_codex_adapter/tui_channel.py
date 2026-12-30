@@ -16,7 +16,7 @@ _REQUEST_PARAMS = {
     "model/list": {"limit", "includeHidden"},
     "skills/list": {"cwds", "forceReload"},
     "mcpServerStatus/list": {"threadId", "limit", "detail"},
-    "thread/settings/update": {"threadId", "permissions", "approvalPolicy"},
+    "thread/settings/update": {"threadId", "permissions", "approvalPolicy", "approvalsReviewer"},
     "thread/read": {"threadId", "includeTurns"},
     "turn/start": {"threadId", "input", "model", "effort", "clientUserMessageId"},
     "turn/steer": {"threadId", "input", "expectedTurnId", "clientUserMessageId"},
@@ -226,7 +226,8 @@ class NativeTuiChannel:
         elif mine and method in _MIRRORED_NOTIFICATIONS:
             if method == "thread/settings/updated":
                 settings = message["params"].get("threadSettings")
-                self.access = reported_access(settings) if isinstance(settings, dict) else ""
+                if self.access:
+                    self.access = (reported_access(settings) if isinstance(settings, dict) else "") or "unknown"
             self._call(self._callbacks.receive, message)
 
     def _note_subagents(self, item: object) -> None:

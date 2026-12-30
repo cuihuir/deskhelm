@@ -38,6 +38,7 @@ from .app_server import user_thread
 from .controls import ControlUndelivered
 from .driver import CodexSession
 from .tui_channel import NativeTuiCallbacks, NativeTuiChannel
+from .tui_permissions import ACCESS_SANDBOX, access_result
 from .tui_proxy import (
     _APPROVAL_METHODS,
     _SERVER_REQUEST_RESOLVED,
@@ -154,9 +155,10 @@ class _Thread:
         return others[0] if all(_same_directory(cwd, others[0]) for cwd in named) else ""
 
     def moved(self, cwd: str) -> dict[str, Any]:
-        """This thread's selection in another directory. Its access is unknown until Codex reports it."""
-        selection = {name: value for name, value in self.selection.items() if name != "approvalsReviewer"}
-        return {**selection, "cwd": cwd, "thread": {**selection["thread"], "cwd": cwd, "turns": []}}
+        """This thread's selection in another directory, with the access Codex last reported."""
+        access = self.channel.access if self.channel is not None else ""
+        known = access_result(access) if access in ACCESS_SANDBOX else {"approvalPolicy": None, "sandbox": None}
+        return {**self.selection, **known, "cwd": cwd, "runtimeWorkspaceRoots": [cwd], "thread": {**self.selection["thread"], "cwd": cwd, "turns": []}}
 
     # On a connection -----------------------------------------------------
 

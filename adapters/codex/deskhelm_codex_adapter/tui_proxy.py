@@ -982,7 +982,7 @@ class CodexTuiProxy:
         if method in ("turn/start", "turn/steer", "turn/interrupt") and not matches:
             self._retire_native_selection(channel)
         permissions = self.launch_permissions
-        if permissions is not None and channel.access:
+        if permissions is not None and channel.access in ACCESS_SANDBOX:
             permissions = CodexLaunchPermissions(permissions.cwd, ACCESS_SANDBOX[channel.access], native_defaults=True)
         if matches and method in ("turn/start", "thread/settings/update"):
             if channel.changes_workspace(params) or (permissions is not None and permissions.changes_policy(params)):
