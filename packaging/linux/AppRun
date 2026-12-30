@@ -1,0 +1,53 @@
+#!/bin/bash
+# Install or update DeskHelm for this user, then open the installed manager (ADR 0084).
+# Services outlive this program and terminals call deskhelm by path, so neither can run from the mounted image.
+set -u
+here=$(dirname "$(readlink -f "$0")")
+case ${1-} in
+  --help | -h)
+    echo "Opens the DeskHelm manager. The first run installs DeskHelm to ~/.local, without a network or administrator rights."
+    echo "  --install-only   install or update without opening the manager"
+    exit 0 ;;
+esac
+
+data=${XDG_DATA_HOME-}
+[[ "$data" == /* ]] || data=$HOME/.local/share
+command=$HOME/.local/bin/deskhelm manager=$HOME/.local/bin/deskhelm-desktop current=$data/deskhelm/current
+tag=$(sed -n "s/^release_tag='\(.*\)'$/\1/p" "$here/install.sh")
+
+say() {
+  echo "$1"
+  # Started from a file manager, this is the only place to say it.
+  [[ -t 1 ]] || { command -v notify-send >/dev/null && notify-send -a DeskHelm DeskHelm "$1"; } || true
+}
+if [[ ${LC_ALL:-${LC_MESSAGES:-${LANG-}}} == zh* ]]; then
+  installed="已安装 DeskHelm ${tag#v}。打开新终端后，codex 和 claude 会自动接入。"
+  failed="未能安装 DeskHelm，请在终端运行这个 AppImage 查看原因。"
+  other="这台电脑已有另一种方式安装的 DeskHelm，未做改动。"
+else
+  installed="DeskHelm ${tag#v} is installed. Open a new terminal and codex and claude join by themselves."
+  failed="Couldn't install DeskHelm. Run this AppImage in a terminal to see why."
+  other="DeskHelm is installed here in another way and was left as it is."
+fi
+
+if [[ (-e "$command" || -L "$command") && $(readlink -- "$command") != "$current/tools/deskhelm-user-launcher" ]]; then
+  say "$other"
+else
+  have=$(readlink -- "$current" 2>/dev/null)
+  have=${have#releases/}
+  # Opening an old download must not take a newer installation back.
+  if [[ ! -x "$command" || "$(printf '%s\n' "${have:-v0}" "$tag" | sort -V | tail -1)" != "$have" ]]; then
+    if DESKHELM_BUNDLE="$here/release" bash "$here/install.sh"; then
+      say "$installed"
+    else
+      say "$failed"
+      [[ -x "$command" ]] || exit 1
+    fi
+  fi
+  if ! cmp -s "$here/deskhelm-desktop" "$manager" && [[ $(readlink -- "$current") == "releases/$tag" ]]; then
+    "$here/deskhelm-desktop" --install || true
+  fi
+fi
+[[ ${1-} == --install-only ]] && exit 0
+[[ -x "$manager" ]] || manager=$here/deskhelm-desktop
+exec "$manager" "$@"

@@ -71,16 +71,23 @@ install_release() {
   fi
 
   if [[ ! -d "$source_dir" ]]; then
-    download "$archive_url" "$scratch/release.tar.gz"
     mkdir -p -- "$scratch/source" "$data_dir/releases"
-    tar --extract --gzip --file "$scratch/release.tar.gz" \
-      --directory "$scratch/source" --strip-components=1 --no-same-owner --no-same-permissions
-    printf '%s\n' "$release_commit" > "$scratch/source/.deskhelm-release"
+    if [[ -n "${DESKHELM_BUNDLE-}" ]]; then
+      # An AppImage brings this release complete with its Python.
+      [[ $(<"$DESKHELM_BUNDLE/.deskhelm-release") == "$release_commit" ]] || fail "The bundled release is not $release_tag."
+      cp -R --no-preserve=ownership -- "$DESKHELM_BUNDLE/." "$scratch/source/"
+      chmod -R u+w -- "$scratch/source"
+    else
+      download "$archive_url" "$scratch/release.tar.gz"
+      tar --extract --gzip --file "$scratch/release.tar.gz" \
+        --directory "$scratch/source" --strip-components=1 --no-same-owner --no-same-permissions
+      printf '%s\n' "$release_commit" > "$scratch/source/.deskhelm-release"
+    fi
     # The editable install and venv both embed absolute paths.
     mv -T --no-clobber -- "$scratch/source" "$source_dir"
     [[ ! -e "$scratch/source" ]] || fail "$source_dir is already in use."
     check_source
-    sync_project
+    [[ -n "${DESKHELM_BUNDLE-}" ]] || sync_project
   fi
 
   local installed_version

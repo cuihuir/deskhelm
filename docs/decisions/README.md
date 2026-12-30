@@ -254,3 +254,6 @@ Windows 粘贴一段邀请即可连接自建网关，隧道由自带的 Go 程�
 
 [0083 · 首次启动即可接入](0083-join-codex-from-first-launch.md)
 安装时启用终端集成，直接运行 codex 或 claude 会按需启动本机服务。
+
+[0084 · AppImage](0084-appimage.md)
+一个文件包含全部内容，首次打开时装到用户目录，再打开管理器。

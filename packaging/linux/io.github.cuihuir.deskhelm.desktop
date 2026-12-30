@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DeskHelm
+Comment=Manage connections between your phone and coding agents on this computer
+Comment[zh]=管理手机与电脑上编程助手的连接
+Exec=deskhelm-desktop
+Icon=io.github.cuihuir.deskhelm
+Terminal=false
+Categories=Development;
