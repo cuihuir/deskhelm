@@ -15,6 +15,8 @@ data=${XDG_DATA_HOME-}
 command=$HOME/.local/bin/deskhelm manager=$HOME/.local/bin/deskhelm-desktop current=$data/deskhelm/current
 tag=$(sed -n "s/^release_tag='\(.*\)'$/\1/p" "$here/install.sh")
 
+sum() { sha256sum 2>/dev/null < "$1"; }
+
 say() {
   echo "$1"
   # Started from a file manager, this is the only place to say it.
@@ -44,7 +46,7 @@ else
       [[ -x "$command" ]] || exit 1
     fi
   fi
-  if ! cmp -s "$here/deskhelm-desktop" "$manager" && [[ $(readlink -- "$current") == "releases/$tag" ]]; then
+  if [[ "$(sum "$here/deskhelm-desktop")" != "$(sum "$manager" 2>/dev/null)" ]] && [[ $(readlink -- "$current") == "releases/$tag" ]]; then
     "$here/deskhelm-desktop" --install || true
   fi
 fi
