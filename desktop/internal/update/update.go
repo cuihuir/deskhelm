@@ -38,7 +38,7 @@ type Source struct {
 	Client *http.Client
 	Latest string
 	Files  string // the prefix every download must have
-	Asset  string // empty where updates are installed by hand
+	Asset  string // names the installer of a {version}; empty where updates are installed by hand
 }
 
 func GitHub(asset string) Source {
@@ -95,10 +95,11 @@ func (s Source) Check(ctx context.Context) (*Release, error) {
 	if s.Asset == "" {
 		return release, nil
 	}
+	name := strings.ReplaceAll(s.Asset, "{version}", version)
 	for _, asset := range body.Assets {
 		digest, hashed := strings.CutPrefix(asset.Digest, "sha256:")
-		if asset.Name == s.Asset && asset.State == "uploaded" && hashed && len(digest) == 64 &&
-			asset.URL == s.Files+body.Tag+"/"+s.Asset && asset.Size > 0 && asset.Size <= maxInstaller {
+		if asset.Name == name && asset.State == "uploaded" && hashed && len(digest) == 64 &&
+			asset.URL == s.Files+body.Tag+"/"+name && asset.Size > 0 && asset.Size <= maxInstaller {
 			release.url, release.digest, release.size = asset.URL, digest, asset.Size
 			return release, nil
 		}

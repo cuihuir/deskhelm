@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -22,12 +23,12 @@ func TestOnlyAVerifiedInstallerOfThisProjectIsKept(t *testing.T) {
 		fmt.Fprint(w, installer)
 	}))
 	defer server.Close()
-	source := Source{server.Client(), server.URL + "/latest", server.URL + "/files/", "DeskHelm-Setup.exe"}
+	source := Source{server.Client(), server.URL + "/latest", server.URL + "/files/", "DeskHelm-{version}-setup.exe"}
 	good := fmt.Sprintf("%x", sha256.Sum256([]byte(installer)))
 	body := func(tag, url, digest string, size int) string {
-		return fmt.Sprintf(`{"tag_name":%q,"assets":[{"name":"DeskHelm-Setup.exe","state":"uploaded","browser_download_url":%q,"digest":"sha256:%s","size":%d}]}`, tag, url, digest, size)
+		return fmt.Sprintf(`{"tag_name":%q,"assets":[{"name":"DeskHelm-1.2.3-setup.exe","state":"uploaded","browser_download_url":%q,"digest":"sha256:%s","size":%d}]}`, tag, url, digest, size)
 	}
-	url := server.URL + "/files/v1.2.3/DeskHelm-Setup.exe"
+	url := server.URL + "/files/v1.2.3/DeskHelm-1.2.3-setup.exe"
 	reply = body("v1.2.3", url, good, len(installer))
 	release, err := source.Check(context.Background())
 	if err != nil || release.Version != "1.2.3" {
@@ -39,9 +40,10 @@ func TestOnlyAVerifiedInstallerOfThisProjectIsKept(t *testing.T) {
 	}
 	os.Remove(path)
 	for name, bad := range map[string]string{
-		"elsewhere": body("v1.2.3", "https://example.invalid/DeskHelm-Setup.exe", good, 9),
+		"elsewhere": body("v1.2.3", "https://example.invalid/DeskHelm-1.2.3-setup.exe", good, 9),
 		"tag":       body("nightly", url, good, 9),
 		"no digest": body("v1.2.3", url, "", 9),
+		"old name":  strings.ReplaceAll(body("v1.2.3", url, good, 9), "DeskHelm-1.2.3-setup", "DeskHelm-1.2.2-setup"),
 		"no asset":  `{"tag_name":"v1.2.3","assets":[]}`,
 		"draft":     `{"tag_name":"v1.2.3","draft":true}`,
 	} {

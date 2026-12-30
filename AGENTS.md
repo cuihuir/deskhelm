@@ -654,7 +654,8 @@ Setup:
 - `bash install.sh` installs the current source checkout for one Linux user.
   Render the release copy with `uv run --no-project python
   tools/release-installer.py TAG`; it reads the tagged template and embeds
-  its source commit. Ship the signed Android app as `DeskHelm.apk`.
+  its source commit. Name packages with
+  `tools/name-release-files.py`; both updaters look for the versioned names.
   See [the release procedure](docs/software/releases.md).
 - `uv sync --extra ptt --locked`: synchronize the root environment with the
   optional `evdev` listener. Resynchronize after pulling so the editable
@@ -840,7 +841,7 @@ possible. Do not show a disabled control, except while an action runs.
 
 The manager checks GitHub releases (ADR 0081). It downloads only after the user
 confirms and installs only a file that matches the release digest. Test an
-update on Windows with `DeskHelm-Setup.exe /S /UPDATE /SERVICE`.
+update on Windows with the installer and `/S /UPDATE /SERVICE`.
 
 Windows holds gateway tunnels with `deskhelm-tunnel` and imports them from a
 pasted `deskhelm relay invite` text (ADR 0080). An invitation holds a private

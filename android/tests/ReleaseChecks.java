@@ -109,6 +109,11 @@ public final class ReleaseChecks {
         for (String name : new String[]{"0.8.0", "0.7.99", "0.9.0-rc.1", "1", "2.0.1/other", "9999999999.0.0"}) {
             check(!ReleaseApk.newer(name, "0.8.0"));
         }
+        check("0.15.3".equals(ReleaseApk.apkVersion("DeskHelm-0.15.3-android.apk")));
+        for (String name : new String[]{"DeskHelm.apk", "DeskHelm-android.apk", "DeskHelm-1.0-android.apk", "DeskHelm--android.apk",
+                "DeskHelm-0.15.3-linux-x86_64.AppImage", "DeskHelm-0.15.3/../x-android.apk"}) {
+            check(ReleaseApk.apkVersion(name) == null);
+        }
         check(ReleaseApk.releaseHost(new URL("https://release-assets.githubusercontent.com/file")));
         for (String url : new String[]{"http://release-assets.githubusercontent.com/file",
                 "https://release-assets.githubusercontent.com.invalid/file", "https://example.org/file",

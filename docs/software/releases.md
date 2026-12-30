@@ -17,7 +17,7 @@ APK's own list, including when a Linux-only release reuses an earlier APK.
 
 Since 0.8.0 the Android updater reads the latest stable GitHub release.
 Keep the tag in `vX.Y.Z` form and check that the API returns the completed
-`DeskHelm.apk` asset with a `sha256:` digest matching the staged APK.
+`DeskHelm-<app version>-android.apk` asset with a `sha256:` digest matching the staged APK.
 Test upgrades using the previous public APK on a disposable emulator.
 After the upgrade checks, run the installed UI checks on an isolated AVD
 (`-gpu host` on Linux if software rendering crashes). This command **clears
@@ -94,16 +94,17 @@ Debian, Ubuntu and Fedora systems, including an upgrade from the previous releas
 
 Before tagging, run `python tools/name-release-files.py --links` so the
 documentation links to this version's files. Once the stage holds every package, run
-`python tools/name-release-files.py "$stage"`. It adds a copy of each package with its version in the
-name and writes `SHA256SUMS`. People download the versioned files.
+`python tools/name-release-files.py "$stage"`. It renames each package to carry its
+version and writes `SHA256SUMS`. Upload everything in the stage. Only `install.sh` keeps a fixed name, because
+the install command always fetches the latest one. Managers up to 0.15.2 and apps up to 0.15.0 update only from
+`DeskHelm-Setup.exe` and `DeskHelm.apk`; `--for-old-updaters` keeps those two for a release that must reach them.
 
-Always upload the fixed names too: installed managers look for `DeskHelm-Setup.exe` and the app for `DeskHelm.apk`. The installer is not code signed, so the release notes must say
+The installer is not code signed, so the release notes must say
 that Windows can warn about an unknown publisher. On a Windows machine check
 installation, an upgrade while the Codex app is open, and removal.
 
 A release that changes nothing under `android/` keeps `versionCode` and
-`versionName` and skips step 2. Download the previous release's
-`DeskHelm.apk`, check it against that release's `SHA256SUMS` and signer, and
-attach it unchanged, so `releases/latest/download/DeskHelm.apk` still serves
-the app. The release notes say that the app is unchanged and link to the
+`versionName` and skips step 2. Take the previous release's
+app, check it against that release's `SHA256SUMS` and signer, and
+attach it unchanged under its own version. The release notes say that the app is unchanged and link to the
 release that built it.

@@ -8,8 +8,8 @@ import (
 	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
-// Asset is this system's installer.
-const Asset = "DeskHelm-Setup.exe"
+// Asset is this system's installer. Its name carries the release's version.
+const Asset = "DeskHelm-{version}-windows-x64-setup.exe"
 
 // Install fetches the installer and hands over to it. The installer ends this
 // program, replaces it and opens it again.

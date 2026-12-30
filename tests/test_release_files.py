@@ -17,20 +17,27 @@ class ReleaseFileTests(unittest.TestCase):
             text = (ROOT / name).read_text(encoding="utf-8")
             self.assertEqual(release.linked(text), text, f"run tools/name-release-files.py --links for {name}")
 
-    def test_updaters_keep_their_fixed_names(self):
-        with TemporaryDirectory() as directory:
-            stage = Path(directory)
-            image = "DeskHelm-x86_64.AppImage"
-            for number, fixed in enumerate([*release.names(), "install.sh"]):
-                (stage / fixed).write_text(str(number))
-            self.assertEqual(release.main([directory]), 0)
-            self.assertFalse((stage / image).exists())
-            self.assertTrue((stage / release.names()[image]).exists())
-            for fixed, versioned in release.names().items():
-                if fixed == image:
-                    continue
-                self.assertEqual((stage / fixed).read_bytes(), (stage / versioned).read_bytes())
-            self.assertEqual(len((stage / "SHA256SUMS").read_text().splitlines()), 8)
+    def test_only_versioned_packages_are_released(self):
+        for options, kept in (([], ()), (["--for-old-updaters"], release.OLD_UPDATERS)):
+            with self.subTest(options=options), TemporaryDirectory() as directory:
+                stage = Path(directory)
+                for number, fixed in enumerate([*release.names(), "install.sh"]):
+                    (stage / fixed).write_text(str(number))
+                self.assertEqual(release.main([directory, *options]), 0)
+                expected = {*release.names().values(), *kept, "install.sh"}
+                self.assertEqual({path.name for path in stage.iterdir()}, expected | {"SHA256SUMS"})
+                listed = (stage / "SHA256SUMS").read_text().splitlines()
+                self.assertEqual({line.split("  ")[1] for line in listed}, expected)
+                for fixed in kept:
+                    self.assertEqual((stage / fixed).read_bytes(), (stage / release.names()[fixed]).read_bytes())
+
+    def test_updaters_look_for_the_released_names(self):
+        names = release.names()
+        manager = (ROOT / "desktop/internal/update/apply_windows.go").read_text(encoding="utf-8")
+        version = names["DeskHelm-Setup.exe"].split("-")[1]
+        self.assertIn(names["DeskHelm-Setup.exe"].replace(version, "{version}"), manager)
+        app = (ROOT / "android/app/src/main/java/io/deskhelm/android/ReleaseApk.java").read_text(encoding="utf-8")
+        self.assertIn('prefix = "DeskHelm-", suffix = "-android.apk"', app)
 
 
 if __name__ == "__main__":

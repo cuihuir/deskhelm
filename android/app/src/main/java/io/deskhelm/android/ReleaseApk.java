@@ -37,6 +37,14 @@ final class ReleaseApk {
         this.notes = ReleaseNotes.fromApk(file, version);
     }
 
+    /** The version an app download names, or null for any other file. */
+    static String apkVersion(String name) {
+        String prefix = "DeskHelm-", suffix = "-android.apk";
+        if (!name.startsWith(prefix) || !name.endsWith(suffix) || name.length() <= prefix.length() + suffix.length()) return null;
+        String version = name.substring(prefix.length(), name.length() - suffix.length());
+        return VERSION.matcher(version).matches() ? version : null;
+    }
+
     static boolean newer(String candidate, String installed) {
         if (!VERSION.matcher(candidate).matches() || !VERSION.matcher(installed).matches()) return false;
         String[] a = candidate.split("\\.");
@@ -111,10 +119,17 @@ final class ReleaseApk {
         JSONArray assets = release.getJSONArray("assets");
         for (int i = 0; i < assets.length(); i++) {
             JSONObject asset = assets.getJSONObject(i);
-            if (!"DeskHelm.apk".equals(asset.getString("name"))) continue;
+            String name = asset.getString("name");
+            String named = apkVersion(name);
+            if (named == null) continue;
+            // Releases that change only the computer carry the app's earlier version.
+            if (!newer(named, installed.versionName)) {
+                if (file.exists()) file.delete();
+                return null;
+            }
             String digest = asset.getString("digest");
             long size = asset.getLong("size");
-            String url = DOWNLOAD + tag + "/DeskHelm.apk";
+            String url = DOWNLOAD + tag + "/" + name;
             if (!url.equals(asset.getString("browser_download_url")) || !"uploaded".equals(asset.getString("state"))
                     || !digest.matches("sha256:[a-f0-9]{64}") || size <= 0 || size > MAX_BYTES) throw new IOException();
             String hash = digest.substring(7);
