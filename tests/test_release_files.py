@@ -20,12 +20,17 @@ class ReleaseFileTests(unittest.TestCase):
     def test_updaters_keep_their_fixed_names(self):
         with TemporaryDirectory() as directory:
             stage = Path(directory)
+            image = "DeskHelm-x86_64.AppImage"
             for number, fixed in enumerate([*release.names(), "install.sh"]):
                 (stage / fixed).write_text(str(number))
             self.assertEqual(release.main([directory]), 0)
+            self.assertFalse((stage / image).exists())
+            self.assertTrue((stage / release.names()[image]).exists())
             for fixed, versioned in release.names().items():
+                if fixed == image:
+                    continue
                 self.assertEqual((stage / fixed).read_bytes(), (stage / versioned).read_bytes())
-            self.assertEqual(len((stage / "SHA256SUMS").read_text().splitlines()), 7)
+            self.assertEqual(len((stage / "SHA256SUMS").read_text().splitlines()), 8)
 
 
 if __name__ == "__main__":

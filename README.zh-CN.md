@@ -6,7 +6,7 @@
 <p align="center">
   <a href="#windows"><img src="docs/images/platform-windows.svg" height="38" alt="Windows 预览版"></a>&nbsp;
   <a href="#linux"><img src="docs/images/platform-linux.svg" height="38" alt="Linux"></a>&nbsp;
-  <a href="https://github.com/cuihuir/deskhelm/releases/download/v0.15.1/DeskHelm-0.15.0-android.apk"><img src="docs/images/platform-android.svg" height="38" alt="Android"></a>&nbsp;
+  <a href="https://github.com/cuihuir/deskhelm/releases/download/v0.15.2/DeskHelm-0.15.0-android.apk"><img src="docs/images/platform-android.svg" height="38" alt="Android"></a>&nbsp;
   <a href="#连接"><img src="docs/images/platform-web.svg" height="38" alt="Web"></a>
 </p>
 
@@ -58,11 +58,15 @@ DeskHelm 接入你已经在用的 Codex、Claude Code 和 Grok 会话。它不�
 
 预览版，支持 Codex 桌面应用。需要 64 位 Windows 10 或更高版本，目前只在 Windows 11 上实测。
 
-1. 运行 [DeskHelm-0.15.1-windows-x64-setup.exe](https://github.com/cuihuir/deskhelm/releases/download/v0.15.1/DeskHelm-0.15.1-windows-x64-setup.exe)。它还没有代码签名，Windows 可能弹出提醒，请先核对[发布页](https://github.com/cuihuir/deskhelm/releases/latest)的 SHA-256。
+1. 运行 [DeskHelm-0.15.2-windows-x64-setup.exe](https://github.com/cuihuir/deskhelm/releases/download/v0.15.2/DeskHelm-0.15.2-windows-x64-setup.exe)。它还没有代码签名，Windows 可能弹出提醒，请先核对[发布页](https://github.com/cuihuir/deskhelm/releases/latest)的 SHA-256。
 2. 打开 DeskHelm，跟着概览页的按钮操作，直到接入 Codex。
 3. 完全退出 Codex，再重新打开。
 
 ### Linux
+
+下载 [DeskHelm-0.15.2-linux-x86_64.AppImage](https://github.com/cuihuir/deskhelm/releases/download/v0.15.2/DeskHelm-0.15.2-linux-x86_64.AppImage)，允许它作为程序运行（在文件属性里勾选，或用 `chmod +x`），然后打开。它会为当前用户安装 DeskHelm、加入应用菜单，并打开桌面管理器。支持 Fedora、Debian 12、Ubuntu 22.04 及以上。
+
+没有桌面环境，或习惯用命令时：
 
 ```sh
 curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.sh | bash
@@ -72,7 +76,7 @@ curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.
 
 ### 连接
 
-1. 在手机上安装 [DeskHelm-0.15.0-android.apk](https://github.com/cuihuir/deskhelm/releases/download/v0.15.1/DeskHelm-0.15.0-android.apk)。
+1. 在手机上安装 [DeskHelm-0.15.0-android.apk](https://github.com/cuihuir/deskhelm/releases/download/v0.15.2/DeskHelm-0.15.0-android.apk)。
 2. 显示配对码：Windows 打开「连接 → 配对手机」，Linux 运行 `deskhelm` 后输入 `2`。
 3. 让手机和电脑处于同一网络，用 App 扫码。
 

@@ -23,6 +23,7 @@ def names() -> dict[str, str]:
     return {
         "DeskHelm-Setup.exe": f"DeskHelm-{version}-windows-x64-setup.exe",
         "DeskHelm-linux-x86_64.tar.gz": f"DeskHelm-{version}-linux-x86_64.tar.gz",
+        "DeskHelm-x86_64.AppImage": f"DeskHelm-{version}-linux-x86_64.AppImage",
         "DeskHelm.apk": f"DeskHelm-{android}-android.apk",
     }
 
@@ -31,7 +32,7 @@ def linked(text: str) -> str:
     """The text with every download link and file name at this release."""
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     kinds = {"windows-x64-setup.exe": "DeskHelm-Setup.exe", "linux-x86_64.tar.gz": "DeskHelm-linux-x86_64.tar.gz",
-             "android.apk": "DeskHelm.apk"}
+             "linux-x86_64.AppImage": "DeskHelm-x86_64.AppImage", "android.apk": "DeskHelm.apk"}
     current = names()
     for kind, fixed in kinds.items():
         text = text.replace(fixed, current[fixed])
@@ -50,7 +51,11 @@ def main(argv: list[str]) -> int:
         return 2
     stage = Path(argv[0])
     for fixed, versioned in names().items():
-        shutil.copyfile(stage / fixed, stage / versioned)
+        if fixed == "DeskHelm-x86_64.AppImage":
+            # Nothing updates from it by name.
+            (stage / fixed).rename(stage / versioned)
+        else:
+            shutil.copyfile(stage / fixed, stage / versioned)
     listed = sorted(path for path in stage.iterdir() if path.name != "SHA256SUMS")
     (stage / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in listed))
     return 0

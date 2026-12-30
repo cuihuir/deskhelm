@@ -88,6 +88,10 @@ Build the same manager for Linux with `tools/build-linux-desktop.sh "$tag"
 "$stage/DeskHelm-linux-x86_64.tar.gz"`. It compiles in a Debian 12 container
 so that older distributions can run it.
 
+Then build the AppImage, which carries the release, Python and that manager (ADR 0084):
+`tools/build-appimage.sh "$tag" path/to/deskhelm-desktop "$stage/DeskHelm-x86_64.AppImage"`. Check it on clean
+Debian, Ubuntu and Fedora systems, including an upgrade from the previous release.
+
 Before tagging, run `python tools/name-release-files.py --links` so the
 documentation links to this version's files. Once the stage holds every package, run
 `python tools/name-release-files.py "$stage"`. It adds a copy of each package with its version in the

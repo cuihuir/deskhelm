@@ -7,7 +7,7 @@ later. Relay pairing requires TLS 1.3, available on Android 10 and later.
 ## Install the release
 
 Download **DeskHelm-0.15.0-android.apk** on your phone and open it to install. Get the Linux
-host installer from the same release. [Android download](https://github.com/cuihuir/deskhelm/releases/download/v0.15.1/DeskHelm-0.15.0-android.apk) · [Linux setup](../README.md#install-on-linux)
+host installer from the same release. [Android download](https://github.com/cuihuir/deskhelm/releases/download/v0.15.2/DeskHelm-0.15.0-android.apk) · [Linux setup](../README.md#install-on-linux)
 
 Android can upgrade an existing installation and keep its saved pairings
 when both APKs use the same signing key. If you used a differently signed
