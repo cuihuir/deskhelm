@@ -119,7 +119,7 @@ class ClaudeSession:
         cwd: Path,
         *,
         runtime_version: str = "claude-code",
-        adapter_version: str = "0.15.4",
+        adapter_version: str = "0.15.5",
         native_id: uuid.UUID | None = None,
         resume: bool = False,
         allow_access: bool = False,

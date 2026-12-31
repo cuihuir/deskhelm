@@ -6,13 +6,13 @@
 
 ## 安装
 
-先装电脑端，再在手机上安装签名版 [DeskHelm-0.15.4-android.apk](https://github.com/cuihuir/deskhelm/releases/download/v0.15.4/DeskHelm-0.15.4-android.apk)（Android 8.0 及以上，外网连接需 Android 10 及以上）。[全部文件与校验值](https://github.com/cuihuir/deskhelm/releases/latest) · [Android 安装说明](../android/README.md#install-the-release)
+先装电脑端，再在手机上安装签名版 [DeskHelm-0.15.5-android.apk](https://github.com/cuihuir/deskhelm/releases/download/v0.15.5/DeskHelm-0.15.5-android.apk)（Android 8.0 及以上，外网连接需 Android 10 及以上）。[全部文件与校验值](https://github.com/cuihuir/deskhelm/releases/latest) · [Android 安装说明](../android/README.md#install-the-release)
 
 ### Windows
 
 需要 64 位 Windows 10 或更高版本和 Codex 桌面应用。目前只在 Windows 11 上实测。
 
-1. 运行 [DeskHelm-0.15.4-windows-x64-setup.exe](https://github.com/cuihuir/deskhelm/releases/download/v0.15.4/DeskHelm-0.15.4-windows-x64-setup.exe)，不需要管理员权限。它没有代码签名，Windows 可能提示未知发布者，请先核对发布页的 SHA-256。
+1. 运行 [DeskHelm-0.15.5-windows-x64-setup.exe](https://github.com/cuihuir/deskhelm/releases/download/v0.15.5/DeskHelm-0.15.5-windows-x64-setup.exe)，不需要管理员权限。它没有代码签名，Windows 可能提示未知发布者，请先核对发布页的 SHA-256。
 2. 打开 DeskHelm，跟着概览页的按钮操作：启动连接服务、允许局域网连接、接入 Codex。允许局域网时，Windows 会请求一次管理员许可。
 3. 完全退出 Codex 再重新打开，打开一个会话。
 4. 在「连接」页点「配对手机」，用 App 扫码。
@@ -21,7 +21,7 @@
 
 ### Linux
 
-允许 [DeskHelm-0.15.4-linux-x86_64.AppImage](https://github.com/cuihuir/deskhelm/releases/download/v0.15.4/DeskHelm-0.15.4-linux-x86_64.AppImage) 作为程序运行，然后打开。安装不需要网络、管理员权限或另装 Python，已包含桌面管理器。打开新版会更新，打开旧版不会降级。加 `--install-only` 则不打开管理器。需要 glibc 2.34 以上，例如 Debian 12、Ubuntu 22.04、Fedora 35。
+允许 [DeskHelm-0.15.5-linux-x86_64.AppImage](https://github.com/cuihuir/deskhelm/releases/download/v0.15.5/DeskHelm-0.15.5-linux-x86_64.AppImage) 作为程序运行，然后打开。安装不需要网络、管理员权限或另装 Python，已包含桌面管理器。打开新版会更新，打开旧版不会降级。加 `--install-only` 则不打开管理器。需要 glibc 2.34 以上，例如 Debian 12、Ubuntu 22.04、Fedora 35。
 
 也可以用安装命令，两种方式可以互相升级：
 
@@ -33,10 +33,10 @@ curl -fsSL https://github.com/cuihuir/deskhelm/releases/latest/download/install.
 
 ### 桌面管理器
 
-用图形界面启动服务、配对手机、连接网关、查看会话列表和暂停远程访问。关闭窗口后留在托盘，手机仍可连接。Windows 安装包已包含它。Linux 上可以另外安装，与终端菜单共用同一套设置，下载 [DeskHelm-0.15.4-linux-x86_64.tar.gz](https://github.com/cuihuir/deskhelm/releases/download/v0.15.4/DeskHelm-0.15.4-linux-x86_64.tar.gz) 后运行：
+用图形界面启动服务、配对手机、连接网关、查看会话列表和暂停远程访问。关闭窗口后留在托盘，手机仍可连接。Windows 安装包已包含它。Linux 上可以另外安装，与终端菜单共用同一套设置，下载 [DeskHelm-0.15.5-linux-x86_64.tar.gz](https://github.com/cuihuir/deskhelm/releases/download/v0.15.5/DeskHelm-0.15.5-linux-x86_64.tar.gz) 后运行：
 
 ```sh
-tar -xzf DeskHelm-0.15.4-linux-x86_64.tar.gz
+tar -xzf DeskHelm-0.15.5-linux-x86_64.tar.gz
 DeskHelm/deskhelm-desktop --install
 ```
 
