@@ -27,14 +27,29 @@ final class ReleaseApk {
     final String sha256;
     final long size;
     final File file;
-    final ReleaseNotes notes;
 
     private ReleaseApk(File file, String version, String sha256, long size) {
         this.file = file;
         this.version = version;
         this.sha256 = sha256;
         this.size = size;
-        this.notes = ReleaseNotes.fromApk(file, version);
+    }
+
+    /** A newer published version. Nothing has been downloaded for it. */
+    static final class Offer {
+        final String version;
+        final ReleaseNotes notes;
+        private final String url;
+        private final String sha256;
+        final long size;
+
+        private Offer(String version, ReleaseNotes notes, String url, String sha256, long size) {
+            this.version = version;
+            this.notes = notes;
+            this.url = url;
+            this.sha256 = sha256;
+            this.size = size;
+        }
     }
 
     /** The version an app download names, or null for any other file. */
@@ -116,11 +131,12 @@ final class ReleaseApk {
         throw new IOException();
     }
 
-    interface Progress {
-        void update(String version, long received, long size);
+    private static File file(Context app) {
+        return new File(app.getCacheDir(), "deskhelm-release.apk");
     }
 
-    static ReleaseApk latest(Context app, Progress progress) throws Exception {
+    /** Asks GitHub for a newer version, or returns null. It never downloads. */
+    static Offer latest(Context app) throws Exception {
         HttpURLConnection http = open(LATEST, false);
         JSONObject release;
         try {
@@ -131,12 +147,9 @@ final class ReleaseApk {
         String tag = release.getString("tag_name");
         if (release.getBoolean("draft") || release.getBoolean("prerelease") || !tag.startsWith("v")
                 || !VERSION.matcher(tag.substring(1)).matches()) throw new IOException();
-        PackageManager pm = app.getPackageManager();
-        PackageInfo installed = pm.getPackageInfo(app.getPackageName(), signatureFlags());
-        String version = tag.substring(1);
-        File file = new File(app.getCacheDir(), "deskhelm-release.apk");
-        if (!newer(version, installed.versionName)) {
-            if (file.exists()) file.delete();
+        String installed = app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName;
+        if (!newer(tag.substring(1), installed)) {
+            file(app).delete();
             return null;
         }
         JSONArray assets = release.getJSONArray("assets");
@@ -146,8 +159,8 @@ final class ReleaseApk {
             String named = apkVersion(name);
             if (named == null) continue;
             // Releases that change only the computer carry the app's earlier version.
-            if (!newer(named, installed.versionName)) {
-                if (file.exists()) file.delete();
+            if (!newer(named, installed)) {
+                file(app).delete();
                 return null;
             }
             String digest = asset.getString("digest");
@@ -155,27 +168,33 @@ final class ReleaseApk {
             String url = DOWNLOAD + tag + "/" + name;
             if (!url.equals(asset.getString("browser_download_url")) || !"uploaded".equals(asset.getString("state"))
                     || !digest.matches("sha256:[a-f0-9]{64}") || size <= 0 || size > MAX_BYTES) throw new IOException();
-            String hash = digest.substring(7);
-            try {
-                progress.update(version, 0, size);
-                download(url, file, size, hash, version, progress);
-                String apkVersion = verify(pm, installed, file, version);
-                return apkVersion == null ? null : new ReleaseApk(file, apkVersion, hash, size);
-            } catch (Exception error) {
-                file.delete();
-                throw error;
-            }
+            return new Offer(named, ReleaseNotes.fromRelease(release.optString("body")), url, digest.substring(7), size);
         }
         throw new IOException();
     }
 
+    /** The verified package of an offer, or null when it is no newer than this app. */
+    static ReleaseApk download(Context app, Offer offer, java.util.function.LongConsumer progress) throws Exception {
+        PackageManager pm = app.getPackageManager();
+        PackageInfo installed = pm.getPackageInfo(app.getPackageName(), signatureFlags());
+        File file = file(app);
+        try {
+            download(offer.url, file, offer.size, offer.sha256, progress);
+            String version = verify(pm, installed, file, offer.version);
+            return version == null ? null : new ReleaseApk(file, version, offer.sha256, offer.size);
+        } catch (Exception error) {
+            file.delete();
+            throw error;
+        }
+    }
+
     private static void download(String url, File file, long size, String sha256,
-                                 String version, Progress progress) throws Exception {
+                                 java.util.function.LongConsumer progress) throws Exception {
         HttpURLConnection http = open(url, true);
         try (InputStream in = http.getInputStream(); FileOutputStream out = new FileOutputStream(file)) {
             long length = http.getContentLengthLong();
             if (length >= 0 && length != size) throw new IOException();
-            copyVerified(in, out, size, sha256, received -> progress.update(version, received, size));
+            copyVerified(in, out, size, sha256, progress);
         } finally {
             http.disconnect();
         }

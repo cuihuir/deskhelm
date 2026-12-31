@@ -11,9 +11,13 @@ Update `android/app/src/main/assets/update-notes.txt` and `update-notes.en.txt` 
 that changes the version. Put the exact `versionName` on line one, without
 the `v`, then 2–4 distinct Chinese sentences describing user-visible changes.
 Use plain UTF-8, one item per line, at most 48 UTF-16 units per item, without
-bullet prefixes. Include these items as bullets in the GitHub notes. Check
-the asset with `sh android/tests/check-pairing.sh`. The app reads the verified
-APK's own list, including when a Linux-only release reuses an earlier APK.
+bullet prefixes. Check the asset with `sh android/tests/check-pairing.sh`.
+The app shows this list after an upgrade and in its settings.
+
+The Android app and the desktop manager offer a new version with the changes
+from its GitHub release, before anything is downloaded. Write them as `- `
+items, one line each, under the headings `## English` and `## 简体中文`.
+Other text in the release is not shown there.
 
 Since 0.8.0 the Android updater reads the latest stable GitHub release.
 Keep the tag in `vX.Y.Z` form and check that the API returns the completed

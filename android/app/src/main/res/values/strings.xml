@@ -368,18 +368,21 @@
     <string name="launch_command_not_sent">No connection. The request was not sent.</string>
     <!-- App updates -->
     <string name="updates_title">App update</string>
-    <string name="updates_auto">Automatic updates</string>
-    <string name="updates_auto_on">Checks GitHub releases every 12 hours, then downloads and tries to install a new version.</string>
-    <string name="updates_auto_off">Automatic updates are off.</string>
+    <string name="updates_auto">Check for updates automatically</string>
+    <string name="updates_auto_on">Asks GitHub for a new version every 12 hours. You see what changed first and decide whether to update.</string>
+    <string name="updates_auto_off">Automatic checks are off.</string>
     <string name="updates_check">Check for updates</string>
     <string name="updates_hide">Hide</string>
     <string name="updates_progress">View progress</string>
     <string name="updates_install">Install update</string>
     <string name="updates_changes">What’s new</string>
+    <string name="updates_view">View update</string>
+    <string name="update_available">Version %1$s is available</string>
+    <string name="update_no_notes">This version has no list of changes.</string>
+    <string name="update_now">Update</string>
     <string name="updated_to">Updated to %1$s</string>
     <string name="update_downloaded">Downloaded · DeskHelm %1$s</string>
     <string name="update_allow">Allow</string>
-    <string name="update_install_now">Install now</string>
     <string name="update_needs_permission">Allow DeskHelm to install apps, then come back to continue. Your pairings are kept.</string>
     <string name="update_fetching">Getting version details</string>
     <string name="update_preparing">Preparing the system installer</string>
@@ -391,7 +394,7 @@
     <string name="update_limited">DeskHelm is a free open source project and checks for updates through GitHub’s free service. It limits how often each network can ask per hour, and yours has reached that for now. Nothing is wrong with the app. Try again after %1$s, or use another network.</string>
     <string name="update_failed">Could not get or verify the update. Try again later.</string>
     <string name="update_ready">Version %1$s is verified and ready to install.</string>
-    <string name="update_paused">Update paused. Finish your drafts or pending actions, then check for updates.</string>
+    <string name="update_paused">Update paused. Finish your drafts or pending actions, then continue.</string>
     <string name="update_paused_short">Update paused. Finish your drafts or pending actions first.</string>
     <string name="update_confirm">Confirm the update on the system install screen.</string>
     <string name="update_no_installer">Could not open the system install screen. Try again later.</string>

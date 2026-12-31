@@ -1,7 +1,5 @@
 package io.deskhelm.android;
 
-import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -9,10 +7,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
-/** Plain text from the installed app or a verified update, never a separate network request. */
+/** What a version changes, from the installed app or the published release, as plain text. */
 final class ReleaseNotes {
     static final String ASSET = "update-notes.txt";
     static final String ENGLISH_ASSET = "update-notes.en.txt";
@@ -21,6 +17,8 @@ final class ReleaseNotes {
     static final int MAX_ENGLISH_LINE = 100;
     static final ReleaseNotes NONE = new ReleaseNotes(Collections.emptyList(), Collections.emptyList());
     private static final int MAX_BYTES = 2048;
+    private static final int MAX_RELEASE_LINES = 12;
+    private static final int MAX_RELEASE_LINE = 600;
 
     interface Assets {
         InputStream open(String name) throws IOException;
@@ -44,17 +42,20 @@ final class ReleaseNotes {
                 read(assets, ENGLISH_ASSET, version, MAX_ENGLISH_LINE));
     }
 
-    static ReleaseNotes fromApk(File file, String version) {
-        try (ZipFile zip = new ZipFile(file)) {
-            return load(name -> {
-                ZipEntry entry = zip.getEntry("assets/" + name);
-                if (entry == null || entry.getSize() > MAX_BYTES) throw new FileNotFoundException();
-                return zip.getInputStream(entry);
-            }, version);
-        } catch (IOException ignored) {
-            // Optional release copy must never prevent an otherwise valid update.
-            return NONE;
+    /** The list under each language's heading of a GitHub release. */
+    static ReleaseNotes fromRelease(String body) {
+        List<String> chinese = new ArrayList<>(), english = new ArrayList<>(), section = null;
+        for (String line : body.split("\\r?\\n")) {
+            if (line.startsWith("## ")) {
+                String heading = line.substring(3).trim();
+                section = heading.equals("简体中文") ? chinese : heading.equals("English") ? english : null;
+            } else if (section != null && line.startsWith("- ") && section.size() < MAX_RELEASE_LINES) {
+                String note = line.substring(2).replaceAll("\\[([^\\]]*)\\]\\([^)]*\\)", "$1").replaceAll("\\*\\*|`", "").trim();
+                if (note.length() > MAX_RELEASE_LINE) note = note.substring(0, MAX_RELEASE_LINE) + "…";
+                if (!note.isEmpty()) section.add(note);
+            }
         }
+        return new ReleaseNotes(Collections.unmodifiableList(chinese), Collections.unmodifiableList(english));
     }
 
     private static List<String> read(Assets assets, String name, String version, int limit) {

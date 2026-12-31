@@ -42,9 +42,9 @@ DeskHelm/deskhelm-desktop --install
 
 ### 更新
 
-- **Windows**：管理器每 12 小时检查新版本，点「更新」后自动安装并重新打开，不会中断 Codex。0.13.0 需手动安装一次新版。
+- **Windows**：管理器每 12 小时检查新版本并显示更新日志，点「更新」后自动安装并重新打开，不会中断 Codex。0.13.0 需手动安装一次新版。
 - **Linux**：重新执行安装命令，等任务结束后重启电脑，再运行 `deskhelm` 并刷新浏览器。桌面管理器需重新下载安装。
-- **Android**：每 12 小时检查，校验后提示原地安装。可在「设置 → 关于 DeskHelm」手动检查或关闭。[更新说明](../android/README.md#automatic-updates)
+- **Android**：每 12 小时检查，有新版时先显示更新日志，点「更新」后才下载安装。可在「设置 → 关于 DeskHelm」手动检查或关闭。[更新说明](../android/README.md#updates)
 
 ### 试用 Web 演示
 

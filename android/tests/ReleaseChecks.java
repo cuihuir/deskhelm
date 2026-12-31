@@ -10,8 +10,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 public final class ReleaseChecks {
     private static final String ABC_SHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -54,28 +52,26 @@ public final class ReleaseChecks {
         check(translated.size() == lines.size() && translated.get(0).equals(installed));
         for (String line : lines) check(line.length() <= ReleaseNotes.MAX_LINE);
         for (String line : translated) check(line.length() <= ReleaseNotes.MAX_ENGLISH_LINE);
-        Path apk = Files.createTempFile("release-notes-", ".zip");
-        try {
-            try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(apk))) {
-                out.putNextEntry(new ZipEntry("assets/" + ReleaseNotes.ASSET));
-                Files.copy(asset, out);
-            }
-            // An APK from before the English notes shows its Chinese ones.
-            ReleaseNotes older = ReleaseNotes.fromApk(apk.toFile(), installed);
-            check(older.in("zh").equals(lines.subList(1, lines.size())) && older.in("en").equals(older.in("zh")));
-            check(ReleaseNotes.fromApk(apk.toFile(), "0.0.0").in("en").isEmpty());
-            try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(apk))) {
-                out.putNextEntry(new ZipEntry("assets/" + ReleaseNotes.ASSET));
-                Files.copy(asset, out);
-                out.putNextEntry(new ZipEntry("assets/" + ReleaseNotes.ENGLISH_ASSET));
-                Files.copy(english, out);
-            }
-            ReleaseNotes both = ReleaseNotes.fromApk(apk.toFile(), installed);
-            check(both.in("zh").equals(lines.subList(1, lines.size())));
-            check(both.in("en").equals(translated.subList(1, translated.size())));
-        } finally {
-            Files.delete(apk);
-        }
+        ReleaseNotes bundled = ReleaseNotes.load(name -> Files.newInputStream(asset.resolveSibling(name)), installed);
+        check(bundled.in("zh").equals(lines.subList(1, lines.size())));
+        check(bundled.in("en").equals(translated.subList(1, translated.size())));
+        // Releases before 0.15.0 carry Chinese notes only.
+        check(ReleaseNotes.load(name -> {
+            if (name.equals(ReleaseNotes.ENGLISH_ASSET)) throw new IOException();
+            return Files.newInputStream(asset);
+        }, installed).in("en").equals(bundled.in("zh")));
+    }
+
+    private static void checkPublishedNotes() {
+        ReleaseNotes notes = ReleaseNotes.fromRelease("# DeskHelm 1.2.3\r\n\r\n- Outside\r\n## English\r\n\r\n"
+                + "- **Faster.** See [the guide](https://example.org/a) and `deskhelm`.\r\nParagraph\r\n  - Nested\r\n- \r\n"
+                + "## 简体中文\r\n\r\n- **更快**：见[指南](https://example.org/b)。\r\n- 第二项\r\n"
+                + "## Downloads / 下载\r\n\r\n- Android: `DeskHelm.apk`\r\n");
+        check(notes.in("en").equals(List.of("Faster. See the guide and deskhelm.")));
+        check(notes.in("zh").equals(List.of("更快：见指南。", "第二项")));
+        check(ReleaseNotes.fromRelease("").in("zh").isEmpty() && ReleaseNotes.fromRelease("- 无标题").in("en").isEmpty());
+        ReleaseNotes many = ReleaseNotes.fromRelease("## 简体中文\n" + ("- " + "字".repeat(700) + "\n").repeat(20));
+        check(many.in("zh").size() == 12 && many.in("zh").get(0).length() == 601);
     }
 
     private static void checkProgress() throws Exception {
@@ -102,6 +98,7 @@ public final class ReleaseChecks {
 
     public static void main(String[] args) throws Exception {
         checkProgress();
+        checkPublishedNotes();
         checkNotes(Path.of(args[0]), Path.of(args[1]), Path.of(args[2]));
         check(ReleaseApk.newer("0.10.0", "0.9.9"));
         check(ReleaseApk.newer("1.0.0", "0.99.9"));

@@ -8,9 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
 func TestOnlyAVerifiedInstallerOfThisProjectIsKept(t *testing.T) {
@@ -101,5 +104,23 @@ func TestAUsedUpQuotaIsExplainedWithItsEnd(t *testing.T) {
 	status = http.StatusTooManyRequests
 	if _, err := source.Check(context.Background()); !errors.As(err, new(Limited)) {
 		t.Error(err)
+	}
+}
+
+func TestNotesComeFromTheSectionInTheInterfaceLanguage(t *testing.T) {
+	defer lang.Use(lang.System)
+	release := Release{Body: "# DeskHelm 1.2.3\r\n\r\n- Outside\r\n## English\r\n\r\n- **Faster.** See [the guide](https://example.org/a) and `deskhelm`.\r\nParagraph\r\n- \r\n" +
+		"## 简体中文\r\n\r\n- **更快**：见[指南](https://example.org/b)。\r\n- 第二项\r\n## Downloads / 下载\r\n\r\n- Android\r\n"}
+	lang.Use(lang.English)
+	if notes := release.Notes(); !slices.Equal(notes, []string{"Faster. See the guide and deskhelm."}) {
+		t.Error(notes)
+	}
+	lang.Use(lang.Chinese)
+	if notes := release.Notes(); !slices.Equal(notes, []string{"更快：见指南。", "第二项"}) {
+		t.Error(notes)
+	}
+	release.Body = "## 简体中文\n" + strings.Repeat("- "+strings.Repeat("字", 700)+"\n", 20)
+	if notes := release.Notes(); len(notes) != 12 || len([]rune(notes[0])) != 601 {
+		t.Error(len(notes))
 	}
 }

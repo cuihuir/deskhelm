@@ -35,6 +35,7 @@ public final class AppUpdates extends Application {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private MainActivity foreground;
+    private ReleaseApk.Offer offer;
     private ReleaseApk ready;
     private Intent confirmation;
     private boolean busy;
@@ -43,13 +44,12 @@ public final class AppUpdates extends Application {
     private boolean showProgress;
     private long received;
     private long total;
-    private boolean reviewed;
+    private boolean askedPermission;
     private boolean deferred;
     private String installedVersion = "";
     private ReleaseNotes installedNotes = ReleaseNotes.NONE;
     private boolean showInstalledNotes;
     private boolean pausedWithDraft;
-    private int checking;
     // A string resource and its values, or 0; worded when it is shown.
     private int status;
     private Object[] statusValues = {};
@@ -85,6 +85,7 @@ public final class AppUpdates extends Application {
     boolean busy() { return busy; }
     boolean fetching() { return fetching; }
     boolean canInstall() { return !busy && (ready != null || confirmation != null); }
+    boolean canReview() { return !busy && offer != null; }
     boolean showingProgress() { return showProgress; }
     long received() { return received; }
     long total() { return total; }
@@ -102,20 +103,11 @@ public final class AppUpdates extends Application {
     void setEnabled(boolean enabled) {
         prefs.edit().putBoolean("auto", enabled).apply();
         schedule();
-        if (!enabled && !manual) {
-            checking++;
-            if (confirmation != null) {
-                abandon(getPackageManager().getPackageInstaller(), prefs.getInt("session", -1));
-                confirmation = null;
-            }
-            ready = null;
-            deferred = false;
-            fetching = showProgress = false;
-            busy = false;
-            setStatus(0);
-        } else if (enabled) {
+        if (enabled) {
             prefs.edit().remove("checked").apply();
             check(false, null);
+        } else if (!busy && offer == null && ready == null && confirmation == null) {
+            setStatus(0);
         }
     }
 
@@ -145,6 +137,7 @@ public final class AppUpdates extends Application {
                 if (foreground == activity) check(false, null);
             });
         } else {
+            propose(false);
             check(false, null);
         }
         activity.refreshUpdates();
@@ -159,6 +152,7 @@ public final class AppUpdates extends Application {
 
     void checkNow() {
         if (fetching) {
+            // A check already running answers this request too.
             manual = true;
             showProgress = true;
             foreground.refreshUpdates();
@@ -166,11 +160,11 @@ public final class AppUpdates extends Application {
         }
         if (canInstall()) {
             deferred = false;
-            manual = true;
             advance();
             return;
         }
-        check(true, null);
+        if (offer != null) propose(true);
+        else check(true, null);
     }
 
     private void setStatus(int text, Object... values) {
@@ -179,76 +173,129 @@ public final class AppUpdates extends Application {
         if (foreground != null) foreground.refreshUpdates();
     }
 
+    /** Asks for a newer version and shows what it changes. Only the user's answer downloads it. */
     private void check(boolean requested, Runnable done) {
         long now = System.currentTimeMillis();
         long elapsed = now - prefs.getLong("checked", 0);
-        boolean recent = elapsed >= 0 && elapsed < INTERVAL && !prefs.getBoolean("waiting", false);
-        if (busy || confirmation != null || (foreground != null && foreground.showingUpdateDialog())
-                || (!requested && (!enabled() || recent || ready != null))) {
+        // An offer lost with its process before it was answered is asked for again.
+        boolean lost = offer == null && prefs.getBoolean("waiting", false);
+        boolean recent = elapsed >= 0 && elapsed < INTERVAL && !lost;
+        if (busy || ready != null || confirmation != null || (foreground != null && foreground.showingUpdateDialog())
+                || (!requested && (!enabled() || recent))) {
             if (done != null) main.post(done);
             return;
         }
-        int generation = ++checking;
         manual = requested;
-        fetching = true;
+        fetching = busy = true;
         showProgress = requested;
         received = total = 0;
-        reviewed = false;
-        busy = true;
-        ready = null;
         prefs.edit().putLong("checked", now).apply();
         setStatus(R.string.update_checking);
         worker.execute(() -> {
-            ReleaseApk result = null;
-            int message = R.string.update_latest;
-            String again = "";
+            ReleaseApk.Offer found = null;
+            Exception failure = null;
             try {
-                result = ReleaseApk.latest(this, (version, bytes, size) -> main.post(() -> {
-                    if (generation != checking || !fetching) return;
-                    received = bytes;
-                    total = size;
-                    if (bytes == size) setStatus(R.string.update_verifying);
-                    else setStatus(R.string.update_downloading, version);
-                }));
-            } catch (ReleaseApk.Limited limited) {
-                message = R.string.update_limited;
-                again = android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(limited.until));
-            } catch (SecurityException mismatch) {
-                message = R.string.update_wrong_signature;
+                found = ReleaseApk.latest(this);
             } catch (Exception failed) {
-                message = R.string.update_failed;
+                failure = failed;
             }
-            ReleaseApk apk = result;
-            int text = message;
-            String time = again;
+            ReleaseApk.Offer result = found;
+            Exception error = failure;
             main.post(() -> {
-                if (generation == checking) {
-                    fetching = busy = false;
-                    if (apk != null) showProgress = false;
-                    ready = apk;
-                    prefs.edit().putBoolean("waiting", apk != null).apply();
-                    if (apk == null) {
-                        manual = false;
-                        if (time.isEmpty()) setStatus(text);
-                        else setStatus(text, time);
-                    } else {
-                        setStatus(R.string.update_ready, apk.version);
-                        advance();
-                    }
+                fetching = busy = false;
+                if (error == null) {
+                    offer = result;
+                    prefs.edit().putBoolean("waiting", result != null && !declined(result)).apply();
                 }
-                // The single worker posts the installer handoff before this
-                // barrier. Keep the background job alive until that point.
-                if (done != null) worker.execute(() -> main.post(done));
+                if (offer != null) {
+                    showProgress = false;
+                    setStatus(R.string.update_available, offer.version);
+                    propose(manual);
+                } else if (error != null) {
+                    explain(error);
+                } else {
+                    setStatus(R.string.update_latest);
+                }
+                manual = false;
+                if (done != null) done.run();
             });
         });
+    }
+
+    private boolean declined(ReleaseApk.Offer offer) {
+        return offer.version.equals(prefs.getString("declined", ""));
+    }
+
+    /** Shows an offer. Without a request it interrupts nobody's work and asks once per version. */
+    private void propose(boolean requested) {
+        if (offer == null || busy || foreground == null || foreground.showingUpdateDialog()
+                || (!requested && (!enabled() || declined(offer) || !safe()))) return;
+        ReleaseApk.Offer shown = offer;
+        foreground.offerUpdate(shown, () -> download(shown), () ->
+                prefs.edit().putString("declined", shown.version).putBoolean("waiting", false).apply());
+    }
+
+    private void download(ReleaseApk.Offer accepted) {
+        if (busy) return;
+        if (!safe()) {
+            setStatus(R.string.update_paused);
+            return;
+        }
+        fetching = busy = showProgress = true;
+        askedPermission = deferred = false;
+        received = total = 0;
+        setStatus(R.string.update_downloading, accepted.version);
+        worker.execute(() -> {
+            ReleaseApk result = null;
+            Exception failure = null;
+            try {
+                result = ReleaseApk.download(this, accepted, bytes -> main.post(() -> {
+                    received = bytes;
+                    total = accepted.size;
+                    if (bytes == accepted.size) setStatus(R.string.update_verifying);
+                    else setStatus(R.string.update_downloading, accepted.version);
+                }));
+            } catch (Exception failed) {
+                failure = failed;
+            }
+            ReleaseApk apk = result;
+            Exception error = failure;
+            main.post(() -> {
+                fetching = busy = false;
+                if (error != null) {
+                    explain(error);
+                    return;
+                }
+                offer = null;
+                ready = apk;
+                prefs.edit().putBoolean("waiting", apk != null).apply();
+                if (apk == null) {
+                    setStatus(R.string.update_latest);
+                } else {
+                    showProgress = false;
+                    setStatus(R.string.update_ready, apk.version);
+                    advance();
+                }
+            });
+        });
+    }
+
+    private void explain(Exception error) {
+        if (error instanceof ReleaseApk.Limited) {
+            setStatus(R.string.update_limited, android.text.format.DateFormat.getTimeFormat(this)
+                    .format(new java.util.Date(((ReleaseApk.Limited) error).until)));
+        } else {
+            setStatus(error instanceof SecurityException ? R.string.update_wrong_signature : R.string.update_failed);
+        }
     }
 
     private boolean safe() {
         return foreground == null ? !pausedWithDraft : foreground.safeToUpdate();
     }
 
+    /** Continues an update the user accepted. */
     private void advance() {
-        if (deferred || busy || (!manual && !enabled()) || (confirmation == null && ready == null)) return;
+        if (deferred || busy || (confirmation == null && ready == null)) return;
         if (!safe()) {
             setStatus(R.string.update_paused);
             return;
@@ -267,20 +314,16 @@ public final class AppUpdates extends Application {
             }
             return;
         }
-        boolean needsPermission = !getPackageManager().canRequestPackageInstalls();
-        if (needsPermission || (manual && !reviewed)) {
-            if (foreground == null || foreground.showingUpdateDialog()) return;
-            if (reviewed) {
+        if (foreground == null) return;
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            if (foreground.showingUpdateDialog()) return;
+            if (askedPermission) {
                 deferInstall(R.string.update_permission_missing);
                 return;
             }
-            if (needsPermission) setStatus(R.string.update_permission_needed);
-            foreground.offerUpdate(ready, needsPermission, () -> {
-                reviewed = true;
-                if (!needsPermission) {
-                    advance();
-                    return;
-                }
+            setStatus(R.string.update_permission_needed);
+            foreground.askInstallPermission(ready.version, () -> {
+                askedPermission = true;
                 try {
                     if (foreground != null) foreground.startActivity(new Intent(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
@@ -290,27 +333,20 @@ public final class AppUpdates extends Application {
             }, () -> deferInstall(R.string.update_later));
             return;
         }
-        if (foreground == null && Build.VERSION.SDK_INT < 31) return;
-        busy = true;
-        showProgress = manual;
+        busy = showProgress = true;
         setStatus(R.string.update_installing, ready.version);
         ReleaseApk apk = ready;
-        int generation = checking;
-        boolean previewed = reviewed;
-        boolean requireConfirmation = manual;
-        worker.execute(() -> prepare(apk, generation, previewed, requireConfirmation));
+        worker.execute(() -> prepare(apk));
     }
 
-    private void prepare(ReleaseApk apk, int generation, boolean previewed, boolean requireConfirmation) {
+    private void prepare(ReleaseApk apk) {
         PackageInstaller installer = getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params =
                 new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(getPackageName());
         params.setSize(apk.size);
         if (Build.VERSION.SDK_INT >= 31) {
-            params.setRequireUserAction(requireConfirmation
-                    ? PackageInstaller.SessionParams.USER_ACTION_REQUIRED
-                    : PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
         }
         int id = -1;
         try {
@@ -322,24 +358,20 @@ public final class AppUpdates extends Application {
                 session.fsync(out);
             }
             // Installation can replace our process before an asynchronous edit reaches disk.
-            if (previewed) prefs.edit().putString("notes_seen", apk.version).commit();
+            prefs.edit().putString("notes_seen", apk.version).commit();
             int sessionId = id;
-            main.post(() -> commit(installer, sessionId, generation));
+            main.post(() -> commit(installer, sessionId));
         } catch (Exception failed) {
             if (id != -1) abandon(installer, id);
-            main.post(() -> {
-                if (generation == checking) finishUpdate(R.string.update_prepare_failed);
-            });
+            main.post(() -> finishUpdate(R.string.update_prepare_failed));
         }
     }
 
-    private void commit(PackageInstaller installer, int id, int generation) {
-        if (generation != checking || !safe() || (!manual && !enabled())) {
+    private void commit(PackageInstaller installer, int id) {
+        if (!safe()) {
             abandon(installer, id);
-            if (generation == checking) {
-                busy = showProgress = false;
-                setStatus(R.string.update_paused_short);
-            }
+            busy = showProgress = false;
+            setStatus(R.string.update_paused_short);
             return;
         }
         try (PackageInstaller.Session session = installer.openSession(id)) {
@@ -371,7 +403,7 @@ public final class AppUpdates extends Application {
         prefs.edit().remove("session").putBoolean("waiting", false).apply();
         confirmation = null;
         deferred = true;
-        reviewed = busy = showProgress = false;
+        askedPermission = busy = showProgress = false;
         setStatus(text);
     }
 
@@ -379,7 +411,6 @@ public final class AppUpdates extends Application {
         deferred = false;
         prefs.edit().remove("session").putBoolean("waiting", false).apply();
         busy = showProgress = false;
-        manual = false;
         ready = null;
         confirmation = null;
         setStatus(text);

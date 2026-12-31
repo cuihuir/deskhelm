@@ -17,33 +17,33 @@ its saved pairings and Keystore keys. After switching to the signed release,
 pair again and revoke the old device credentials from each host's pairing
 terminal.
 
-## Automatic updates
+## Updates
 
 If your app predates 0.8.0, install the latest public APK manually once.
-From 0.8.0, **Settings → About DeskHelm → Automatic updates** is on by default. The app
-checks the public GitHub latest release at startup when due and schedules a
-network job every 12 hours. Android can delay background jobs. Use **Check for updates**
-to open **App update** immediately. It shows the check, downloaded size and
-percentage, then APK verification. **Hide** hides the dialog without stopping
-the download. **View progress** reopens the same task without starting another one.
-The updater does not use the workstation or its credentials.
+**Settings → About DeskHelm → Check for updates automatically** is on by default.
+The app asks GitHub for the latest public release at startup when due and
+schedules a network job every 12 hours. Android can delay background jobs.
+**Check for updates** asks at once. A check never downloads anything, and the
+updater does not use the workstation or its credentials.
 
-From 0.9.2, manual checks show a short list of changes from the verified APK
-before installation. Choose **Install now** to open the system installer or **Later** to defer.
-A deferred or rejected installation keeps **Install update** available while the
-verified download is cached in this process. Retrying rechecks the digest.
-Manual installs request user confirmation; automatic checks still allow
-unattended installation when Android permits it.
-When Android needs permission, the same list appears above **Allow**.
-Automatic updates still install without an extra confirmation where allowed.
-On the first launch after an upgrade, the app shows changes you have not
-already reviewed. The current list remains available offline in
-**Settings → About DeskHelm → What’s new**. When upgrading from 0.9.1 or earlier,
-the first list appears after installation.
+When there is a new version, the app shows what it changes, from the release
+description on GitHub. Choose **Update** to download it or **Later** to defer.
+The app asks by itself once per version and not while you have drafts or
+pending actions. **View update** stays in the settings. Versions up to 0.15.4
+download first and show the changes afterwards.
+
+After **Update** the app shows the downloaded size and percentage, then verifies
+the APK and opens the system installer. **Hide** closes the dialog without
+stopping the download. **View progress** opens it again. A rejected
+installation keeps **Install update** available while the verified download is
+cached in this process. Retrying rechecks the digest.
+
+On the first launch after an upgrade made another way, the app shows its
+changes. The current list remains available offline in
+**Settings → About DeskHelm → What’s new**.
 
 If prompted, allow DeskHelm to install apps from this source, then return.
-On Android 12 and newer the app requests an unattended update. Android may
-still require confirmation. Android 8–11 normally shows the installer.
+Android asks you to confirm each installation.
 Pairings stay in place. Finish pending actions and send or clear drafts if
 installation is deferred. This updates the Android app only.
 

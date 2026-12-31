@@ -2513,7 +2513,8 @@ public final class MainActivity extends Activity {
         if (updateStatus != null) {
             setText(updateStatus, updates.status());
             setText(checkUpdates, text(updates.fetching() ? R.string.updates_progress
-                    : updates.canInstall() ? R.string.updates_install : R.string.updates_check));
+                    : updates.canInstall() ? R.string.updates_install
+                    : updates.canReview() ? R.string.updates_view : R.string.updates_check));
             ui.enable(checkUpdates, !updates.busy() || updates.fetching());
         }
         if (!updates.showingProgress()) {
@@ -2586,13 +2587,11 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private AlertDialog.Builder updateSummary(String title, List<String> notes, boolean needsPermission) {
+    private AlertDialog.Builder updateSummary(String title, List<String> notes) {
         LinearLayout body = ui.column();
         ui.pad(body, 24, 6, 24, 12);
         addUpdateNotes(body, notes);
-        if (needsPermission) {
-            ui.add(body, ui.label(text(R.string.update_needs_permission), 14, ui.secondary), 16);
-        }
+        if (notes.isEmpty()) ui.add(body, ui.label(text(R.string.update_no_notes), 15, ui.secondary), 9);
         return dialog().setTitle(title).setView(ui.scroll(body));
     }
 
@@ -2601,15 +2600,24 @@ public final class MainActivity extends Activity {
     }
 
     void showInstalledNotes(Runnable dismissed) {
-        updateDialog = updateSummary(text(R.string.updated_to, updates.installedVersion()), updates.installedNotes(), false)
+        updateDialog = updateSummary(text(R.string.updated_to, updates.installedVersion()), updates.installedNotes())
                 .setPositiveButton(text(R.string.got_it), null)
                 .setOnDismissListener(dialog -> dismissed.run())
                 .show();
     }
 
-    void offerUpdate(ReleaseApk apk, boolean needsPermission, Runnable allow, Runnable defer) {
-        updateDialog = updateSummary(text(R.string.update_downloaded, apk.version), apk.notes.in(Language.code()), needsPermission)
-                .setPositiveButton(text(needsPermission ? R.string.update_allow : R.string.update_install_now), (dialog, which) -> allow.run())
+    void offerUpdate(ReleaseApk.Offer offer, Runnable accept, Runnable decline) {
+        updateDialog = updateSummary(text(R.string.update_available, offer.version), offer.notes.in(Language.code()))
+                .setPositiveButton(text(R.string.update_now), (dialog, which) -> accept.run())
+                .setNegativeButton(text(R.string.later), (dialog, which) -> decline.run())
+                .setOnCancelListener(dialog -> decline.run())
+                .show();
+    }
+
+    void askInstallPermission(String version, Runnable allow, Runnable defer) {
+        updateDialog = dialog().setTitle(text(R.string.update_downloaded, version))
+                .setMessage(text(R.string.update_needs_permission))
+                .setPositiveButton(text(R.string.update_allow), (dialog, which) -> allow.run())
                 .setNegativeButton(text(R.string.later), (dialog, which) -> defer.run())
                 .setOnCancelListener(dialog -> defer.run())
                 .show();

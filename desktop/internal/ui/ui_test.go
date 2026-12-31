@@ -534,7 +534,7 @@ type fakeUpdates struct {
 }
 
 func (f *fakeUpdates) Check(context.Context) (*update.Release, error) {
-	return &update.Release{Version: f.latest}, nil
+	return &update.Release{Version: f.latest, Body: "## 简体中文\n\n- **修复**一个问题"}, nil
 }
 func (f *fakeUpdates) Install(_ context.Context, _ *update.Release, service bool) error {
 	f.installed = append(f.installed, service)
@@ -549,7 +549,7 @@ func TestAnUpdateIsOfferedAndInstalledOnlyOnConfirmation(t *testing.T) {
 	doAndWait(func() {
 		m.UseUpdates(updates, true)
 		m.apply(state, nil, nil)
-		m.checkUpdate()
+		m.checkUpdate(false)
 	})
 	eventually(t, "checked", func() bool { return !m.checking && m.release != nil })
 	doAndWait(func() {
@@ -557,11 +557,26 @@ func TestAnUpdateIsOfferedAndInstalledOnlyOnConfirmation(t *testing.T) {
 			t.Error("offered the installed version")
 		}
 		updates.latest = "9.10.0"
-		m.checkUpdate()
+		m.checkUpdate(false)
 	})
 	eventually(t, "offered", func() bool { return shows(m, "有新版本 9.10.0") })
-	tap(t, m, "更新")
 	doAndWait(func() {
+		if m.window.Canvas().Overlays().Top() != nil {
+			t.Error("an automatic check opened a dialog")
+		}
+		m.checkUpdate(true)
+	})
+	eventually(t, "its changes", func() bool { return m.window.Canvas().Overlays().Top() != nil })
+	doAndWait(func() {
+		changes := false
+		for _, object := range test.LaidOutObjects(m.window.Canvas().Overlays().Top()) {
+			if label, ok := object.(*widget.Label); ok && label.Text == "修复一个问题" {
+				changes = true
+			}
+		}
+		if !changes {
+			t.Error("offered without saying what changed")
+		}
 		if len(updates.installed) != 0 {
 			t.Fatal("installed without confirmation")
 		}

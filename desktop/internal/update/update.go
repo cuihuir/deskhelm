@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -25,15 +26,45 @@ const (
 	latest       = "https://api.github.com/repos/cuihuir/deskhelm/releases/latest"
 	maxReply     = 1 << 20
 	maxInstaller = 200 << 20
+	maxNotes     = 12
+	maxNote      = 600
 )
 
 // Release is a published version and, where this system has one, its installer.
 type Release struct {
 	Version string
 	Page    string
+	Body    string // the published description, in Markdown
 	url     string
 	digest  string
 	size    int64
+}
+
+var markdown = regexp.MustCompile(`\*\*|` + "`" + `|\[([^\]]*)\]\([^)]*\)`)
+
+// Notes lists what the release changes, in the language of the interface.
+func (r *Release) Notes() []string {
+	wanted := lang.ChineseName
+	if lang.Current() == lang.English {
+		wanted = lang.EnglishName
+	}
+	var notes []string
+	inside := false
+	for _, line := range strings.Split(r.Body, "\n") {
+		if heading, ok := strings.CutPrefix(line, "## "); ok {
+			inside = strings.TrimSpace(heading) == wanted
+			continue
+		}
+		item, ok := strings.CutPrefix(line, "- ")
+		if item = strings.TrimSpace(markdown.ReplaceAllString(item, "$1")); !inside || !ok || item == "" || len(notes) == maxNotes {
+			continue
+		}
+		if letters := []rune(item); len(letters) > maxNote {
+			item = string(letters[:maxNote]) + "…"
+		}
+		notes = append(notes, item)
+	}
+	return notes
 }
 
 // Source is where releases come from. Tests replace its fields.
@@ -86,7 +117,7 @@ func (s Source) get(ctx context.Context, url string) (*http.Response, error) {
 	return response, nil
 }
 
-// Check returns the latest stable release.
+// Check returns the latest stable release. It downloads nothing.
 func (s Source) Check(ctx context.Context) (*Release, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -97,6 +128,7 @@ func (s Source) Check(ctx context.Context) (*Release, error) {
 	defer response.Body.Close()
 	var body struct {
 		Tag        string `json:"tag_name"`
+		Body       string `json:"body"`
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
 		Assets     []struct {
@@ -115,7 +147,7 @@ func (s Source) Check(ctx context.Context) (*Release, error) {
 	if _, ok := parts(version); !tagged || !ok {
 		return nil, invalid
 	}
-	release := &Release{Version: version, Page: repository + "tag/" + body.Tag}
+	release := &Release{Version: version, Page: repository + "tag/" + body.Tag, Body: body.Body}
 	if s.Asset == "" {
 		return release, nil
 	}

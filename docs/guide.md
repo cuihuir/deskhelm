@@ -42,9 +42,9 @@ DeskHelm/deskhelm-desktop --install
 
 ### Updates
 
-- **Windows:** the manager checks every 12 hours. Choose **Update** and it installs and reopens without interrupting Codex. Version 0.13.0 needs one manual install.
+- **Windows:** the manager checks every 12 hours. It shows what a new version changes. Choose **Update** and it installs and reopens without interrupting Codex. Version 0.13.0 needs one manual install.
 - **Linux:** run the installer again, finish active work and restart the computer. Then run `deskhelm` and refresh your browser. The desktop manager is a separate download.
-- **Android:** the app checks every 12 hours and offers a verified update. Check by hand or turn this off under **Settings → About DeskHelm**. [Update details](../android/README.md#automatic-updates)
+- **Android:** the app checks every 12 hours, shows what a new version changes and downloads it when you choose **Update**. Check by hand or turn this off under **Settings → About DeskHelm**. [Update details](../android/README.md#updates)
 
 ### Try the Web demo
 

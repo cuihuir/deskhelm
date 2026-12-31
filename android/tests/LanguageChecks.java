@@ -48,6 +48,8 @@ public final class LanguageChecks {
         try (Stream<Path> files = Files.walk(main.resolve("java"))) {
             for (Path file : files.filter(path -> path.toString().endsWith(".java")).sorted().toList()) {
                 for (String literal : chineseLiterals(Files.readString(file))) {
+                    // The heading in a published release, not a text of the interface.
+                    if (file.endsWith("ReleaseNotes.java") && literal.equals("\"简体中文\"")) continue;
                     problems.add("Chinese literal in " + file.getFileName() + ": " + literal);
                 }
             }

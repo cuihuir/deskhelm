@@ -839,8 +839,8 @@ In the manager, a visible control always responds. When an action is not
 possible yet, say why in plain words and offer the step that makes it
 possible. Do not show a disabled control, except while an action runs.
 
-The manager checks GitHub releases (ADR 0081). It downloads only after the user
-confirms and installs only a file that matches the release digest. Test an
+The manager checks GitHub releases (ADR 0081). It shows what a new version
+changes and downloads only after the user confirms and installs only a file that matches the release digest. Test an
 update on Windows with the installer and `/S /UPDATE /SERVICE`.
 
 Windows holds gateway tunnels with `deskhelm-tunnel` and imports them from a
@@ -894,9 +894,11 @@ Claude 仅对持有 UUID、支持原生预授权的受管 stream-json 进程开�
 `set_permission_mode` 回执确认切换。不得替前台接受警告或修改全局配置。
 测试 `tests.test_claude_resume`、`tests.test_drivers`、回放及 Web 和 Android 仅权限会话。
 
-The Android settings page contains Appearance and About. Android 0.8.0+
+The Android settings page contains Appearance and About. The app
 checks GitHub's latest stable DeskHelm release on a 12-hour JobScheduler
-interval and on foreground entry when due. Keep the automatic update toggle
+interval and on foreground entry when due. A check, manual or automatic,
+only asks. Show what a new version changes and download it after the user
+accepts. Ask by itself once per version. Keep the automatic check toggle
 and manual check under About. Use a separate public HTTPS connection. Only
 install a bounded, digest-verified release APK for the same package and
 signer with a higher version code. Respect Android installation consent,
@@ -907,11 +909,11 @@ disposable emulator after updater changes.
 For each new Android version, update `android/app/src/main/assets/update-notes.txt`
 and its English counterpart `update-notes.en.txt` (at most 100 characters a line).
 Use the exact APK version name on line one, followed by 2–4 short, distinct
-Chinese changes, one per line (at most 48 UTF-16 units each). Use those same
-bullets in the GitHub release. Read incoming notes only after APK verification.
-Keep background updates unattended when Android permits them. Preview notes
-on manual checks and show unseen notes once after upgrading. The installed
-list stays available offline under About.
+Chinese changes, one per line (at most 48 UTF-16 units each). The offer
+of a new version instead lists the `- ` items under `## English` and
+`## 简体中文` of the GitHub release, on Android and in the manager. Keep those
+headings and write each change as one such line. Show unseen notes once
+after upgrading. The installed list stays available offline under About.
 
 Apply the persisted
 system/light/dark choice to both the operator and scanner Activity resources;
