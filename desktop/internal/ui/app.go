@@ -21,7 +21,7 @@ import (
 )
 
 // Version of the desktop manager itself.
-const Version = "0.3.0"
+const Version = "0.3.1"
 
 const (
 	refreshInterval = 2 * time.Second

@@ -1,4 +1,3 @@
-0.15.3
-Each message shows when it was sent, with the date for earlier days.
-The phone and Web show the same time, whatever the phone clock says.
-In-app updates now use the package with its version in the name.
+0.15.4
+If GitHub's free request limit stops an update check, the app now explains why.
+It also shows when you can check again.
