@@ -2,12 +2,12 @@
 // replaces or extends only its own node, so expanded tools stay open and a
 // streaming reply does not redraw the rest.
 
-import { copyText, h, icon, nearBottom } from "../dom.js";
+import { append, copyText, h, icon, nearBottom } from "../dom.js";
 import { sessionImages } from "../image.js";
 import { diffBlock, looksLikeDiff, markdownStream, renderMarkdown } from "../markdown.js";
-import { LANGUAGE, t } from "../i18n.js";
+import { LANGUAGE, LOCALE, t } from "../i18n.js";
 import {
-  actionOf, countdown, historyHint, outcomeText, presenceOnly, queueText, resolutionText, toolIcon, toolStatusText, toolWord,
+  actionOf, countdown, historyHint, messageTime, outcomeText, presenceOnly, queueText, resolutionText, toolIcon, toolStatusText, toolWord,
 } from "../text.js";
 
 const STREAM_RENDER_MS = 50;
@@ -137,9 +137,19 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
     return (item.images || []).map(image => images.preview(key, image));
   }
 
+  // The Bridge's clock, so every surface shows the same time.
+  function sentAt(item) {
+    if (!item.at) return null;
+    const date = new Date(item.at);
+    return h("time", {
+      class: "msg-time", datetime: date.toISOString(), title: date.toLocaleString(LOCALE, { hour12: false }),
+      dataset: { at: item.at }, text: messageTime(item.at),
+    });
+  }
+
   function message(item) {
     if (item.role === "user") {
-      return h("div", { class: "msg user" }, h("div", { class: "bubble", text: item.text }, previews(item)));
+      return h("div", { class: "msg user" }, h("div", { class: "bubble", text: item.text }, previews(item)), sentAt(item));
     }
     if (item.role === "system") {
       return h("div", { class: "msg system" }, h("p", { text: item.text }), previews(item));
@@ -172,6 +182,7 @@ export function mountTranscript(store, { scroller, root, jump }, actions) {
       });
       node.append(h("div", { class: "msg-actions" }, copy));
     }
+    if (!item.streaming) append(node, [sentAt(item)]);
     return node;
   }
 

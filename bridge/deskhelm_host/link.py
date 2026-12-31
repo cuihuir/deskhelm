@@ -11,6 +11,7 @@ import select
 import socket
 import sys
 from threading import Event, Lock, Thread
+import time
 from typing import Any, Callable
 
 from deskhelm_protocol import (
@@ -66,7 +67,7 @@ class BridgeLink:
         self.client_id = client_id
         self._project_root = project_root
         self._restore_display = restore_display
-        self._display: deque[tuple[int, FactKind, dict, dict]] = deque()
+        self._display: deque[tuple[int, FactKind, dict, dict, int]] = deque()
         self._display_bytes = 0
         self._display_instance: str | None = None
         self.ensure_bridge = ensure_bridge
@@ -267,8 +268,8 @@ class BridgeLink:
             instance = hello.get("instance_id")
             if self._restore_display and instance and instance != self._display_instance:
                 self._display_instance = instance
-                for _, kind, meta, content in self._display:
-                    self._send_fact_locked(kind, meta, content, restoring=True)
+                for _, kind, meta, content, at in self._display:
+                    self._send_fact_locked(kind, meta, content, restored_at=at)
             if state.catalog is not None:
                 self._send_fact_locked(FactKind.CATALOG, {}, {"catalog": state.catalog})
             if state.ready:
@@ -359,14 +360,14 @@ class BridgeLink:
                 _shutdown(sock)
 
     def _send_fact_locked(
-        self, kind: FactKind, meta: dict[str, Any], content: dict[str, Any], *, restoring: bool = False,
+        self, kind: FactKind, meta: dict[str, Any], content: dict[str, Any], *, restored_at: int | None = None,
     ) -> None:
         # 只保留已完成的展示内容。原 Bridge 自己负责同实例重连的回放。
-        if (self._restore_display and not restoring and kind in (FactKind.MESSAGE, FactKind.TOOL)
+        if (self._restore_display and restored_at is None and kind in (FactKind.MESSAGE, FactKind.TOOL)
                 and "agent_ref" not in meta
                 and meta.get("phase") == "complete"):
             size = len(json.dumps([meta, content], ensure_ascii=False).encode())
-            self._display.append((size, kind, meta, content))
+            self._display.append((size, kind, meta, content, int(time.time() * 1000)))
             self._display_bytes += size
             while len(self._display) > 100 or self._display_bytes > 192 * 1024:
                 self._display_bytes -= self._display.popleft()[0]
@@ -380,6 +381,7 @@ class BridgeLink:
             "kind": kind.value,
             "meta": meta,
             "content": content,
+            **({} if restored_at is None else {"occurred_at": restored_at}),
         }
         try:
             sock.sendall(encode_frame(frame))

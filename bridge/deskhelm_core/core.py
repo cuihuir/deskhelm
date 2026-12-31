@@ -486,6 +486,7 @@ class Core:
             raise ProtocolViolation("fact sequence has a gap")
         record.host_seq = fact.seq
         meta, content = fact.meta, fact.content
+        at = min(fact.occurred_at or now, now)
         if fact.kind in _DESCRIPTIONS:
             before = record.described.get(fact.kind.value)
             # An empty status line only matters when it clears an earlier one.
@@ -513,7 +514,7 @@ class Core:
             if "images" in content:
                 payload["images"] = content["images"]
             correlation = meta.get("command_id") or meta["message_ref"]
-            self._interaction(record, "message", payload, correlation, now, agent_ref=agent_ref)
+            self._interaction(record, "message", payload, correlation, at, agent_ref=agent_ref)
         elif fact.kind is FactKind.TOOL:
             payload = {
                 "tool_call_id": meta["tool_ref"],
@@ -528,7 +529,7 @@ class Core:
                 payload["images"] = content["images"]
             if meta.get("replace"):
                 payload["replace"] = True
-            self._interaction(record, "tool", payload, meta["tool_ref"], now, agent_ref=agent_ref)
+            self._interaction(record, "tool", payload, meta["tool_ref"], at, agent_ref=agent_ref)
         elif fact.kind is FactKind.REQUEST_OPENED:
             self._open_ticket(record, OpenRequest.from_dict({**meta, **content}), now, announce=True)
         elif fact.kind is FactKind.REQUEST_RESOLVED:

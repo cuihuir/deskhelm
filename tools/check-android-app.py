@@ -654,6 +654,8 @@ def run(codex, grok, claude, link):
     check("queued send-now steers", (got["text"], got.get("steer")) == ("later one", True))
     W.user_message(codex, got["command_id"], "later one")
     check("steered prompt leaves the queue", gone(ROW_NOW))
+    check("a message shows when it was sent",
+          any(re.fullmatch(r"\D{0,3}\d{1,2}:\d{2}\D{0,3}", n["text"]) for n in nodes()))
     typed("join in")
     tap(NOW)
     got = codex.take(E.SUBMIT)

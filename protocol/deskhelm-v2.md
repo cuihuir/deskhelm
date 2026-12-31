@@ -84,7 +84,10 @@ opening. An observed lease cannot replace a disconnected session.
 ### Facts
 
 `{"type": "fact", "seq": n, "kind": "…", "meta": {…}, "content": {…}}`.
-`seq` starts at 1 and increases by one; a gap closes the connection. `meta`
+`seq` starts at 1 and increases by one; a gap closes the connection. A `message`
+or `tool` that a host restores to a new Bridge carries an optional `occurred_at`,
+in milliseconds, so it keeps its time; the Bridge stamps every other event itself
+and never accepts a later time than its own. `meta`
 is content-free and may reach every tier. `content` reaches only the operator
 interaction stream.
 

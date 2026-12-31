@@ -3,7 +3,7 @@
 import { catalog, control, openStream, sessionFields } from "./api.js";
 import { newId } from "./dom.js";
 import { createStore, storageGet, storageSet } from "./store.js";
-import { UNKNOWN_OUTCOMES, actionOf, countdown, relativeTime, resultText } from "./text.js";
+import { UNKNOWN_OUTCOMES, actionOf, countdown, messageTime, relativeTime, resultText } from "./text.js";
 import { mountAgents } from "./views/agents.js";
 import { handOverDrafts, mountComposer } from "./views/composer.js";
 import { mountDetails } from "./views/details.js";
@@ -224,6 +224,8 @@ setInterval(() => {
   ticks += 1;
   if (ticks % 30 === 0) {
     for (const node of sessionList.querySelectorAll("[data-time]")) node.textContent = relativeTime(Number(node.dataset.time), now);
+    // After midnight a bare time needs its date.
+    for (const node of document.querySelectorAll(".msg-time")) node.textContent = messageTime(Number(node.dataset.at), now);
   }
 }, 1000);
 

@@ -158,6 +158,16 @@ export function relativeTime(ms, now = Date.now()) {
   return new Date(ms).toLocaleDateString(LOCALE, { month: "short", day: "numeric" });
 }
 
+// When a message was sent: the time today, with its date on any other day.
+export function messageTime(ms, now = Date.now()) {
+  const date = new Date(ms);
+  const today = new Date(now);
+  const time = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+  if (date.toDateString() === today.toDateString()) return date.toLocaleTimeString(LOCALE, time);
+  const year = date.getFullYear() === today.getFullYear() ? {} : { year: "numeric" };
+  return date.toLocaleString(LOCALE, { ...year, month: "short", day: "numeric", ...time });
+}
+
 export function countdown(expiresAt, now = Date.now()) {
   const seconds = Math.max(0, Math.ceil((expiresAt - now) / 1000));
   if (seconds <= 0) return t("已过期");

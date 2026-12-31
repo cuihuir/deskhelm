@@ -20,10 +20,13 @@ from deskhelm_host.bridge_process import bridge_running, ensure_bridge  # noqa: 
 from deskhelm_protocol import (  # noqa: E402
     EffectKind,
     EffectOutcome,
+    FactKind,
     OpenRequest,
     RequestKind,
     SessionKey,
 )
+from deskhelm_client import BridgeClient  # noqa: E402
+from deskhelm_protocol.model import Fact, ProtocolViolation  # noqa: E402
 from helpers.v2 import FakeDriver, command, operator, session_view  # noqa: E402
 
 
@@ -92,6 +95,51 @@ class BridgeLinkTests(unittest.TestCase):
         client.send({"type": "subscribe", "stream": "interaction"})
         announced = client.next("interaction")["event"]
         self.assertEqual((announced["kind"], announced["payload"]["detail"]), ("approval_request", "make deploy"))
+
+    def test_messages_keep_their_time_across_a_bridge_restart(self) -> None:
+        link = BridgeLink(self.path, SessionKey("fake", "session-2", "demo"), self.driver, client_id="host-time",
+                          reconnect_initial=0.05, reconnect_max=0.1, restore_display=True)
+        link.start()
+        self.addCleanup(link.close)
+        self.assertTrue(link.opened.wait(3))
+        sent = []
+
+        def seen(event, replay):
+            if event["kind"] == "message":
+                sent.append((event["payload"]["text"], event["occurred_at"]))
+
+        def wait(count):
+            deadline = time.monotonic() + 5
+            while len(sent) < count and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(sent), count)
+
+        client = BridgeClient(self.path, client_id="web", interaction=True, on_interaction=seen,
+                              reconnect_initial=0.05, reconnect_max=0.1)
+        client.start()
+        self.addCleanup(client.close)
+        self.assertTrue(client.wait_ready(3))
+        before = int(time.time() * 1000)
+        link.emit(FactKind.MESSAGE, {"message_ref": "m1", "role": "user", "phase": "complete"}, {"text": "early"})
+        wait(1)
+        self.server.close()
+        time.sleep(1)
+        self.server = self._server()
+        wait(2)
+        self.assertEqual(sent[1][0], "early")
+        self.assertLess(sent[1][1] - before, 700)
+
+    def test_only_messages_and_tools_carry_a_valid_time(self) -> None:
+        for value, ok in (({"occurred_at": 5}, True), ({"occurred_at": 0}, False), ({"occurred_at": "5"}, False)):
+            fact = {"seq": 1, "kind": "message", "meta": {"message_ref": "m", "role": "user", "phase": "complete"},
+                    "content": {"text": "x"}, **value}
+            if ok:
+                self.assertEqual(Fact.from_dict(fact).occurred_at, 5)
+            else:
+                with self.assertRaises(ProtocolViolation):
+                    Fact.from_dict(fact)
+        with self.assertRaises(ProtocolViolation):
+            Fact.from_dict({"seq": 1, "kind": "ready", "occurred_at": 5})
 
     def test_unknown_driver_outcome_is_left_to_the_bridge_deadline(self) -> None:
         self.server.close()

@@ -21,6 +21,7 @@ import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.format.DateUtils;
 import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -41,12 +42,15 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Formatter;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -322,6 +326,8 @@ final class TranscriptView extends FrameLayout {
         }
         int index = 0;
         boolean needsSpeaker = true;
+        // A time from an earlier day also shows its date, so a new day draws messages again.
+        String today = LocalDate.now().toString();
         String assistant = first(string(session, "label"), string(session, "agent_id"));
         for (Map.Entry<String, JSONObject> entry : wanted.entrySet()) {
             String id = entry.getKey();
@@ -340,6 +346,8 @@ final class TranscriptView extends FrameLayout {
             if (!"message".equals(string(item, "type"))) {
                 signature += "\n" + ticket + ':' + capability(session, "user_input") + ':' + capability(session, "approvals")
                         + ':' + available(session, "steer_prompt");
+            } else {
+                signature += "\n" + today;
             }
             Node node = nodes.get(id);
             boolean differs = node == null || !node.signature.equals(signature) || !node.speaker.equals(speaker);
@@ -500,10 +508,10 @@ final class TranscriptView extends FrameLayout {
             bubble.setHighlightColor(ui.tinted);
             bubble.setContentDescription(text(R.string.message_from_you, body));
             ui.pad(bubble, 14, 10, 14, 10);
-            if (!item.has("images")) return new Node(bubble, signature, null);
             LinearLayout group = ui.column();
-            if (!body.trim().isEmpty()) group.addView(bubble);
-            images(item).appendRemaining(group);
+            if (!body.trim().isEmpty() || !item.has("images")) group.addView(bubble);
+            if (item.has("images")) images(item).appendRemaining(group);
+            addTime(group, item, Gravity.END);
             return new Node(group, signature, null);
         }
         LinearLayout block = ui.column();
@@ -524,7 +532,23 @@ final class TranscriptView extends FrameLayout {
             ui.add(block, text, 4);
             if (streaming) node.streamingBody = text;
         }
+        if (!streaming) addTime(block, item, Gravity.START);
         return node;
+    }
+
+    /** The Bridge's clock, so every surface shows the same time, in this phone's 12 or 24 hour format. */
+    private void addTime(LinearLayout block, JSONObject item, int gravity) {
+        long at = item.optLong("at");
+        if (at <= 0) return;
+        int flags = DateUtils.FORMAT_SHOW_TIME;
+        if (!DateUtils.isToday(at)) flags |= DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_ABBREV_MONTH;
+        Locale locale = getResources().getConfiguration().getLocales().get(0);
+        String time = DateUtils.formatDateRange(getContext(), new Formatter(new StringBuilder(), locale), at, at, flags).toString();
+        TextView label = ui.label(time, 12, ui.secondary);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(WRAP, WRAP);
+        params.gravity = gravity;
+        params.topMargin = ui.dp(4);
+        block.addView(label, params);
     }
 
     // A prompt waiting for the running turn to end. It can join that turn or be

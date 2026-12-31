@@ -426,6 +426,8 @@ class Fact:
     kind: FactKind
     meta: dict[str, Any] = field(default_factory=dict)
     content: dict[str, Any] = field(default_factory=dict)
+    # When a restored message or tool first happened; None is now.
+    occurred_at: int | None = None
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> Fact:
@@ -434,7 +436,12 @@ class Fact:
         meta = object_field(value.get("meta", {}), "meta")
         content = object_field(value.get("content", {}), "content")
         _FACT_VALIDATORS[kind](meta, content)
-        return cls(seq, kind, meta, content)
+        occurred_at = value.get("occurred_at")
+        if occurred_at is not None:
+            if kind not in (FactKind.MESSAGE, FactKind.TOOL):
+                raise ProtocolViolation("this fact carries no time")
+            occurred_at = int_field(occurred_at, "occurred_at", minimum=1)
+        return cls(seq, kind, meta, content, occurred_at)
 
 
 def _no_content(content: dict[str, Any]) -> None:

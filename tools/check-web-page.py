@@ -1636,6 +1636,9 @@ def check_language(browser, web, codex, check, shots) -> None:
       .flatMap((n) => [n.getAttribute('aria-label'), n.getAttribute('title'), n.getAttribute('placeholder'),
         ...[...n.childNodes].filter((c) => c.nodeType === 3).map((c) => c.data)]).filter(Boolean)""")
     mixed = [word for word in words if chinese.search(word) and "应用开发" not in word]
+    shown = english.locator(".msg.user .msg-time").last
+    check("a message shows when it was sent", bool(re.fullmatch(r"\d{2}:\d{2}", shown.text_content()))
+          and abs(time.time() * 1000 - int(shown.get_attribute("data-at"))) < 600_000)
     check(f"the English page has no Chinese words of its own {mixed[:4]}", not mixed)
     if shots:
         english.screenshot(path=str(shots / "english.png"))
