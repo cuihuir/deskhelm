@@ -388,6 +388,7 @@
     <string name="update_verifying">正在验证安装包…</string>
     <string name="update_downloading">正在下载 DeskHelm %1$s</string>
     <string name="update_wrong_signature">签名与当前应用不同，无法覆盖安装。</string>
+    <string name="update_limited">DeskHelm 是免费开源项目，通过 GitHub 的免费接口查询更新。这个接口限制每个网络每小时的查询次数，你所在的网络暂时用完了，软件本身没有问题。请在 %1$s 后再试，或换个网络。</string>
     <string name="update_failed">无法获取或验证更新，请稍后重试。</string>
     <string name="update_ready">已验证版本 %1$s，等待安装。</string>
     <string name="update_paused">已暂缓更新。请先处理草稿或待提交的操作，再检查更新。</string>

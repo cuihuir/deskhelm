@@ -45,6 +45,26 @@ final class ReleaseApk {
         return VERSION.matcher(version).matches() ? version : null;
     }
 
+    /** GitHub's refusal once a network has used its free requests. */
+    static final class Limited extends IOException {
+        final long until;
+
+        Limited(long until) {
+            this.until = until;
+        }
+    }
+
+    /** When the used-up quota returns, in milliseconds, or 0 for any other answer. */
+    static long limitedUntil(int status, String remaining, String reset, long now) {
+        if (status != 429 && (status != 403 || !"0".equals(remaining))) return 0;
+        long hour = now + 3_600_000;
+        if (reset != null && reset.matches("[0-9]{1,12}")) {
+            long named = Long.parseLong(reset) * 1000;
+            if (named > now && named < hour + 60_000) return named + 60_000;
+        }
+        return hour + 60_000;
+    }
+
     static boolean newer(String candidate, String installed) {
         if (!VERSION.matcher(candidate).matches() || !VERSION.matcher(installed).matches()) return false;
         String[] a = candidate.split("\\.");
@@ -80,6 +100,9 @@ final class ReleaseApk {
                     success = true;
                     return http;
                 }
+                long until = limitedUntil(status, http.getHeaderField("X-RateLimit-Remaining"),
+                        http.getHeaderField("X-RateLimit-Reset"), System.currentTimeMillis());
+                if (until > 0) throw new Limited(until);
                 String location = http.getHeaderField("Location");
                 if (!asset || location == null || !(status == 301 || status == 302 || status == 307 || status == 308)) {
                     throw new IOException();

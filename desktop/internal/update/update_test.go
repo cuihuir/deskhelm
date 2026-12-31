@@ -3,12 +3,14 @@ package update
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOnlyAVerifiedInstallerOfThisProjectIsKept(t *testing.T) {
@@ -74,5 +76,30 @@ func TestVersionsCompareByNumber(t *testing.T) {
 		if Newer(c.a, c.b) != c.want {
 			t.Error(c)
 		}
+	}
+}
+
+func TestAUsedUpQuotaIsExplainedWithItsEnd(t *testing.T) {
+	reset := time.Now().Add(20 * time.Minute)
+	status, remaining := http.StatusForbidden, "0"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", remaining)
+		w.Header().Set("X-RateLimit-Reset", fmt.Sprint(reset.Unix()))
+		w.WriteHeader(status)
+	}))
+	defer server.Close()
+	source := Source{server.Client(), server.URL, server.URL, ""}
+	_, err := source.Check(context.Background())
+	if !errors.As(err, new(Limited)) || !strings.Contains(err.Error(), reset.Add(time.Minute).Format("15:04")) {
+		t.Error(err)
+	}
+	// Any other refusal is not a used-up quota.
+	remaining = "12"
+	if _, err := source.Check(context.Background()); err == nil || errors.As(err, new(Limited)) {
+		t.Error(err)
+	}
+	status = http.StatusTooManyRequests
+	if _, err := source.Check(context.Background()); !errors.As(err, new(Limited)) {
+		t.Error(err)
 	}
 }

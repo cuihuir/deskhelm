@@ -48,6 +48,24 @@ func GitHub(asset string) Source {
 	return Source{&http.Client{Timeout: 20 * time.Minute}, latest, repository + "download/", asset}
 }
 
+// Limited is GitHub's refusal once a network has used its free requests.
+type Limited struct{ lang.Text }
+
+func limited(response *http.Response) (Limited, bool) {
+	status, header := response.StatusCode, response.Header
+	if status != http.StatusTooManyRequests && (status != http.StatusForbidden || header.Get("X-RateLimit-Remaining") != "0") {
+		return Limited{}, false
+	}
+	// GitHub counts by the hour and says when the next one starts.
+	reset := time.Now().Add(time.Hour)
+	if seconds, err := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		if named := time.Unix(seconds, 0); named.After(time.Now()) && named.Before(reset.Add(time.Minute)) {
+			reset = named
+		}
+	}
+	return Limited{lang.New("DeskHelm 是免费开源项目，通过 GitHub 的免费接口查询更新。这个接口限制每个网络每小时的查询次数，你所在的网络暂时用完了，软件本身没有问题。请在 %s 后再试，也可以从下方链接查看新版本。", reset.Add(time.Minute).Format("15:04"))}, true
+}
+
 func (s Source) get(ctx context.Context, url string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -60,6 +78,9 @@ func (s Source) get(ctx context.Context, url string) (*http.Response, error) {
 	}
 	if response.StatusCode != http.StatusOK {
 		response.Body.Close()
+		if refusal, ok := limited(response); ok {
+			return nil, refusal
+		}
 		return nil, lang.New("GitHub 没有返回更新信息（%d）。", response.StatusCode)
 	}
 	return response, nil

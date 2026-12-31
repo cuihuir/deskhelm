@@ -388,6 +388,7 @@
     <string name="update_verifying">Verifying the package…</string>
     <string name="update_downloading">Downloading DeskHelm %1$s</string>
     <string name="update_wrong_signature">The signature differs from this app, so it cannot be installed over it.</string>
+    <string name="update_limited">DeskHelm is a free open source project and checks for updates through GitHub’s free service. It limits how often each network can ask per hour, and yours has reached that for now. Nothing is wrong with the app. Try again after %1$s, or use another network.</string>
     <string name="update_failed">Could not get or verify the update. Try again later.</string>
     <string name="update_ready">Version %1$s is verified and ready to install.</string>
     <string name="update_paused">Update paused. Finish your drafts or pending actions, then check for updates.</string>

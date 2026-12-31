@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"time"
 
@@ -103,6 +104,9 @@ func (m *Manager) updateCard() fyne.CanvasObject {
 		text = lang.T("正在检查…")
 	case m.updateError != nil:
 		text, tone = m.updateError.Error(), alert
+		if errors.As(m.updateError, new(update.Limited)) {
+			tone = quiet
+		}
 	case release != nil:
 		text, tone, action = lang.F("有新版本 %s", release.Version), good, m.updateAction(release)
 	case m.release != nil:

@@ -201,6 +201,7 @@ public final class AppUpdates extends Application {
         worker.execute(() -> {
             ReleaseApk result = null;
             int message = R.string.update_latest;
+            String again = "";
             try {
                 result = ReleaseApk.latest(this, (version, bytes, size) -> main.post(() -> {
                     if (generation != checking || !fetching) return;
@@ -209,6 +210,9 @@ public final class AppUpdates extends Application {
                     if (bytes == size) setStatus(R.string.update_verifying);
                     else setStatus(R.string.update_downloading, version);
                 }));
+            } catch (ReleaseApk.Limited limited) {
+                message = R.string.update_limited;
+                again = android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(limited.until));
             } catch (SecurityException mismatch) {
                 message = R.string.update_wrong_signature;
             } catch (Exception failed) {
@@ -216,6 +220,7 @@ public final class AppUpdates extends Application {
             }
             ReleaseApk apk = result;
             int text = message;
+            String time = again;
             main.post(() -> {
                 if (generation == checking) {
                     fetching = busy = false;
@@ -224,7 +229,8 @@ public final class AppUpdates extends Application {
                     prefs.edit().putBoolean("waiting", apk != null).apply();
                     if (apk == null) {
                         manual = false;
-                        setStatus(text);
+                        if (time.isEmpty()) setStatus(text);
+                        else setStatus(text, time);
                     } else {
                         setStatus(R.string.update_ready, apk.version);
                         advance();
