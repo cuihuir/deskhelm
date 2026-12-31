@@ -1,4 +1,4 @@
-0.15.0
-The app is now in English and Simplified Chinese, following your system by default.
-Switch the language in Settings at any time. Your session and drafts stay.
-Notifications and update notes use the same language.
+0.15.3
+Each message shows when it was sent, with the date for earlier days.
+The phone and Web show the same time, whatever the phone clock says.
+In-app updates now use the package with its version in the name.

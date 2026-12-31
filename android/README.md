@@ -6,8 +6,8 @@ later. Relay pairing requires TLS 1.3, available on Android 10 and later.
 
 ## Install the release
 
-Download **DeskHelm-0.15.0-android.apk** on your phone and open it to install. Get the Linux
-host installer from the same release. [Android download](https://github.com/cuihuir/deskhelm/releases/download/v0.15.2/DeskHelm-0.15.0-android.apk) · [Linux setup](../README.md#install-on-linux)
+Download **DeskHelm-0.15.3-android.apk** on your phone and open it to install. Get the Linux
+host installer from the same release. [Android download](https://github.com/cuihuir/deskhelm/releases/download/v0.15.3/DeskHelm-0.15.3-android.apk) · [Linux setup](../README.md#install-on-linux)
 
 Android can upgrade an existing installation and keep its saved pairings
 when both APKs use the same signing key. If you used a differently signed
@@ -47,7 +47,7 @@ still require confirmation. Android 8–11 normally shows the installer.
 Pairings stay in place. Finish pending actions and send or clear drafts if
 installation is deferred. This updates the Android app only.
 
-The updater accepts a stable `vX.Y.Z` tag with an uploaded `DeskHelm-0.15.0-android.apk`
+The updater accepts a stable `vX.Y.Z` tag with an uploaded `DeskHelm-0.15.3-android.apk`
 and GitHub SHA-256 digest. It checks size, digest, package name, release
 build, signing identity and increasing Android version code before using
 PackageInstaller. A debug build cannot switch to the public signing key.
