@@ -17,6 +17,9 @@ import (
 	"github.com/cuihuir/deskhelm/desktop/internal/lang"
 )
 
+// Page always shows the latest release, also while the API refuses requests.
+const Page = repository + "latest"
+
 const (
 	repository   = "https://github.com/cuihuir/deskhelm/releases/"
 	latest       = "https://api.github.com/repos/cuihuir/deskhelm/releases/latest"

@@ -111,5 +111,7 @@ func (m *Manager) updateCard() fyne.CanvasObject {
 	automatic := widget.NewCheck(lang.T("自动检查更新"), nil)
 	automatic.SetChecked(!m.app.Preferences().Bool(manualUpdatesKey))
 	automatic.OnChanged = func(on bool) { m.app.Preferences().SetBool(manualUpdatesKey, !on) }
-	return card(row(lang.T("DeskHelm 更新"), text, tone, action), container.NewVBox(automatic, muted(lang.T("每 12 小时向 GitHub 查询一次，只提示，不会自行安装。"))))
+	page, _ := url.Parse(update.Page)
+	link := container.NewHBox(widget.NewHyperlink(lang.T("在 GitHub 查看最新版本"), page))
+	return card(row(lang.T("DeskHelm 更新"), text, tone, action), container.NewVBox(automatic, muted(lang.T("每 12 小时向 GitHub 查询一次，只提示，不会自行安装。")), link))
 }
