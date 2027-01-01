@@ -188,7 +188,7 @@ class CodexAppServerAdapter:
     socket_path: Path
     session: SessionKey
     source_version: str
-    client_version: str = "0.15.5"
+    client_version: str = "0.15.6"
     thread_id: str = ""
     approval_timeout_ms: int = 300_000
     user_input_timeout_ms: int = 300_000

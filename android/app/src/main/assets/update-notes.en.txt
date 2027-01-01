@@ -1,3 +1,3 @@
-0.15.5
-Checking for updates no longer downloads. You see what a new version changes first.
-It downloads and installs only after you choose Update, never in the background.
+0.15.6
+Open a session image and choose Save to keep the original in your gallery (Android 10 or newer).
+With the computer updated too, a Claude session no longer drops when it reads a large image.
