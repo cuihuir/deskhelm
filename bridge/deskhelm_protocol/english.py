@@ -3,6 +3,8 @@
 ENGLISH: dict[str, str] = {
     "请求使用工具 {tool}":
         "Asks to use {tool}",
+    "有一条输出过大，DeskHelm 没有显示它。会话继续运行。":
+        "One output was too large for DeskHelm to show. The session is still running.",
     "未能确认 Claude 权限，已暂停远程发送。请在电脑上检查该会话。":
         "Couldn't confirm Claude's access, so remote sending is paused. Check the session on the computer.",
     "Claude 拒绝了权限变更，请检查电脑端的权限策略。":

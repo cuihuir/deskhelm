@@ -227,7 +227,7 @@ class _FakeVendor:
             raise VendorClosed()
         self.written.put(json.loads(json.dumps(value)))
 
-    def read_batches(self):
+    def read_batches(self, on_skipped=None):
         while True:
             try:
                 batch = self.batches.get(timeout=0.5)

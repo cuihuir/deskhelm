@@ -4,6 +4,7 @@ import re
 from uuid import uuid4
 
 from deskhelm_protocol import FactKind
+from deskhelm_protocol.language import tr
 from deskhelm_protocol.model import MAX_SUMMARY_CHARS
 
 from .driver import FactSink
@@ -43,3 +44,8 @@ def emit_turn_error(emit: FactSink, value: object) -> None:
     text = error_summary(value)
     if text:
         emit(FactKind.MESSAGE, {"message_ref": uuid4().hex, "role": "system", "phase": "complete"}, {"text": text})
+
+
+def emit_skipped_output(emit: FactSink) -> None:
+    emit(FactKind.MESSAGE, {"message_ref": uuid4().hex, "role": "system", "phase": "complete"},
+         {"text": tr("有一条输出过大，DeskHelm 没有显示它。会话继续运行。")})

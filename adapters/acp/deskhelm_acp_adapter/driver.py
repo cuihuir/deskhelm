@@ -22,7 +22,7 @@ import uuid
 from deskhelm_host.attachments import resolve_attachment
 from deskhelm_host.images import file_image, inline_image, with_images
 from deskhelm_host.driver import FactSink, SessionState
-from deskhelm_host.errors import emit_turn_error
+from deskhelm_host.errors import emit_skipped_output, emit_turn_error
 from deskhelm_host.vendor import MAX_LINE_BYTES, VendorClosed, VendorProcess
 from deskhelm_protocol.model import MAX_DETAIL_CHARS
 from deskhelm_protocol.model import MAX_TEXT_CHARS as MAX_REPLY_CHARS
@@ -365,7 +365,7 @@ class AcpSession:
 
     def _read(self) -> None:
         try:
-            for batch in self._vendor.read_batches():
+            for batch in self._vendor.read_batches(lambda: emit_skipped_output(self._emit)):
                 with self._lock:
                     for value in batch:
                         self._feed(value)

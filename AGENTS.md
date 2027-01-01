@@ -294,6 +294,8 @@ Hardware transport decisions remain open.
   thinking or signatures (ADR 0060).
 - Publish each accepted prompt once as a complete user message correlated by
   its command id; one matching vendor echo is not published again (ADR 0042).
+- Read at most 16 MiB per vendor stdout line in `deskhelm_host.vendor`. Skip a
+  longer line with one operator notice and keep the vendor running (ADR 0072).
 - Never place prompts in process arguments. Prefer bounded stdin, suppress
   private stderr from ordinary logs, and terminate the owned process group on
   cancellation or timeout.

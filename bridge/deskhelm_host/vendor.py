@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import json
 import os
 from pathlib import Path
@@ -14,6 +14,8 @@ from threading import Lock
 from typing import Any
 
 MAX_LINE_BYTES = 1024 * 1024
+# A tool result can carry a whole image, and Claude Code repeats it in one line.
+MAX_OUTPUT_LINE_BYTES = 16 * 1024 * 1024
 
 
 class VendorClosed(Exception):
@@ -63,18 +65,19 @@ class VendorProcess:
             except (BrokenPipeError, ValueError) as error:
                 raise VendorClosed() from error
 
-    def read_batches(self) -> Iterator[list[dict[str, Any]]]:
+    def read_batches(self, on_skipped: Callable[[], None] | None = None) -> Iterator[list[dict[str, Any]]]:
         """Yield the JSON objects from each read, so a driver can coalesce deltas.
 
         An idle half second yields an empty batch, which gives the driver a
-        tick for expiries. An overlong line stops the vendor instead of
-        dropping output.
+        tick for expiries. An overlong line is skipped without being kept in
+        memory and reported once through on_skipped; the vendor runs on.
         """
         process = self._process
         if process is None or process.stdout is None:
             return
         descriptor = process.stdout.fileno()
         buffer = bytearray()
+        skipping = False
         while True:
             readable, _, _ = select.select([descriptor], [], [], 0.5)
             if not readable:
@@ -85,28 +88,38 @@ class VendorProcess:
             chunk = os.read(descriptor, 65536)
             if not chunk:
                 return
+            searched = len(buffer)
             buffer.extend(chunk)
             batch: list[dict[str, Any]] = []
             while True:
-                index = buffer.find(b"\n")
+                index = buffer.find(b"\n", searched)
                 if index < 0:
                     break
                 line = bytes(buffer[:index])
                 del buffer[: index + 1]
-                if len(line) > MAX_LINE_BYTES:
-                    self.terminate()
-                    return
+                searched = 0
+                if skipping:
+                    skipping = False
+                    continue
+                if len(line) > MAX_OUTPUT_LINE_BYTES:
+                    if on_skipped is not None:
+                        on_skipped()
+                    continue
                 try:
                     value = json.loads(line)
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     continue
                 if isinstance(value, dict):
                     batch.append(value)
-            if len(buffer) > MAX_LINE_BYTES:
-                self.terminate()
-                return
             if batch:
                 yield batch
+            if skipping:
+                buffer.clear()
+            elif len(buffer) > MAX_OUTPUT_LINE_BYTES:
+                buffer.clear()
+                skipping = True
+                if on_skipped is not None:
+                    on_skipped()
 
     def wait(self) -> int:
         if self._process is None:

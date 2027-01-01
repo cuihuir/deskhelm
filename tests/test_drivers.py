@@ -21,6 +21,7 @@ from deskhelm_claude_adapter.driver import MAX_INLINE_IMAGE_BYTES, MAX_PENDING_A
 from deskhelm_codex_adapter.driver import CodexSession  # noqa: E402
 from deskhelm_host.attachments import Attachment  # noqa: E402
 from deskhelm_host.errors import error_summary  # noqa: E402
+from deskhelm_host.vendor import MAX_OUTPUT_LINE_BYTES, VendorProcess  # noqa: E402
 from deskhelm_protocol import EffectKind, EffectOutcome, FactKind, SessionKey  # noqa: E402
 
 
@@ -815,6 +816,80 @@ class AcpDriverTests(_DriverCase):
 
         terminal = self.facts.of(FactKind.TURN_TERMINAL)[0][0]
         self.assertEqual((terminal["status"], terminal["failure"]), ("failed", "process_exit"))
+
+
+class VendorOutputTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cwd = Path(directory.name)
+
+    def vendor(self, script: str) -> VendorProcess:
+        vendor = VendorProcess([sys.executable, "-I", "-c", script], self.cwd)
+        self.addCleanup(self.reap, vendor)
+        return vendor
+
+    def reap(self, vendor: VendorProcess) -> None:
+        vendor.terminate()
+        vendor.wait()
+        vendor._process.stdin.close()
+        vendor._process.stdout.close()
+
+    def test_an_overlong_line_is_skipped_once_and_the_vendor_runs_on(self) -> None:
+        for size in (MAX_OUTPUT_LINE_BYTES + 1, MAX_OUTPUT_LINE_BYTES * 2):
+            with self.subTest(size=size):
+                vendor = self.vendor(
+                    "import sys\n"
+                    "print('{\"n\": 1}')\n"
+                    f"print('x' * {size})\n"
+                    "print('{\"n\": 2}', flush=True)\n"
+                    "sys.stdin.readline()\n"
+                    "print('{\"n\": 3}')\n"
+                )
+                vendor.start()
+                skipped, values = [], []
+                for batch in vendor.read_batches(lambda: skipped.append(len(values))):
+                    values.extend(batch)
+                    if {"n": 2} in values and {"n": 3} not in values and batch:
+                        vendor.write_line({})
+                self.assertEqual(values, [{"n": 1}, {"n": 2}, {"n": 3}])
+                self.assertEqual(len(skipped), 1)
+                self.assertEqual(vendor.wait(), 0)
+
+    def test_claude_reads_a_large_image_and_finishes_its_turn(self) -> None:
+        # Synthetic: Claude Code repeats the image in message and tool_use_result.
+        script = """
+import json, sys
+for line in sys.stdin:
+    if json.loads(line)["type"] == "user":
+        break
+data = "A" * (900 * 1024)
+def out(value):
+    print(json.dumps(value), flush=True)
+out({"type": "assistant", "message": {"id": "m1", "content": [
+    {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "sheet.png"}}]}})
+out({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [
+    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}]}]},
+    "tool_use_result": {"type": "image", "file": {"base64": data}}})
+SKIP
+out({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
+sys.stdin.readline()
+"""
+        for skip in (False, True):
+            with self.subTest(skip=skip):
+                extra = f"print('x' * {MAX_OUTPUT_LINE_BYTES + 1}, flush=True)" if skip else ""
+                driver = ClaudeSession(self.cwd, vendor=self.vendor(script.replace("SKIP", extra)))
+                self.addCleanup(driver.close)
+                facts = _Recorder()
+                driver.start(facts)
+                driver.perform(EffectKind.SUBMIT, {"command_id": "c1", "text": "look"})
+                facts.wait_for(FactKind.TURN_TERMINAL)
+
+                self.assertEqual(facts.of(FactKind.TURN_TERMINAL)[0][0]["status"], "completed")
+                self.assertEqual(facts.of(FactKind.TOOL)[-1][0]["phase"], "complete")
+                self.assertEqual(facts.of(FactKind.SESSION_ENDED), [])
+                notices = [meta for meta, _ in facts.of(FactKind.MESSAGE) if meta["role"] == "system"]
+                self.assertEqual(len(notices), int(skip))
 
 
 class VendorCommandTests(unittest.TestCase):
