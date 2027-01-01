@@ -22,6 +22,7 @@
     <string name="computer">电脑</string>
     <!-- Settings -->
     <string name="settings">设置</string>
+    <string name="settings_general">通用</string>
     <string name="appearance">外观</string>
     <string name="appearance_system">跟随系统</string>
     <string name="appearance_light">亮色</string>
@@ -32,12 +33,12 @@
     <string name="app_version">版本 %1$s</string>
     <string name="notifications">通知</string>
     <string name="session_notifications">会话通知</string>
-    <string name="notify_on_hint">等待批准、有提问或一轮结束时提醒，可在通知上批准或拒绝。应用会在后台保持连接，并显示一条常驻通知，会多耗一些电。锁屏时不显示具体内容。</string>
-    <string name="notify_off_hint">关闭时，应用退到后台就会断开。等待批准、有提问或一轮结束时提醒，可在通知上批准或拒绝。应用会在后台保持连接，并显示一条常驻通知，会多耗一些电。锁屏时不显示具体内容。</string>
+    <string name="notify_on_hint">等待批准、有提问或一轮结束时提醒。应用在后台保持连接，会多耗一些电。锁屏不显示内容。</string>
+    <string name="notify_off_hint">关闭时，应用退到后台就会断开，也不会提醒。</string>
     <string name="notify_denied">系统未允许通知。在系统设置中允许后回到这里，会自动开启。</string>
     <string name="notify_blocked">系统没有让后台连接启动。请在系统的应用信息中允许 DeskHelm 自启动和后台运行，再重新打开应用。</string>
     <string name="notify_open_settings">打开系统通知设置</string>
-    <string name="notify_open_guide">收不到提醒？查看后台设置</string>
+    <string name="notify_open_guide">收不到提醒？</string>
     <!-- Background guide -->
     <string name="guide_title">让提醒在后台也能收到</string>
     <string name="guide_intro">系统可能会在锁屏后断开 DeskHelm。点「去设置」，在打开的页面里改两处：</string>
@@ -380,7 +381,7 @@
     <string name="updates_hide">收起</string>
     <string name="updates_progress">查看进度</string>
     <string name="updates_install">安装更新</string>
-    <string name="updates_changes">本次更新</string>
+    <string name="updates_changes">当前版本</string>
     <string name="updates_view">查看更新</string>
     <string name="update_available">有新版本 %1$s</string>
     <string name="update_no_notes">这个版本没有附带更新日志。</string>
@@ -396,7 +397,7 @@
     <string name="update_verifying">正在验证安装包…</string>
     <string name="update_downloading">正在下载 DeskHelm %1$s</string>
     <string name="update_wrong_signature">签名与当前应用不同，无法覆盖安装。</string>
-    <string name="update_limited">DeskHelm 是免费开源项目，通过 GitHub 的免费接口查询更新。这个接口限制每个网络每小时的查询次数，你所在的网络暂时用完了，软件本身没有问题。请在 %1$s 后再试，或换个网络。</string>
+    <string name="update_limited">GitHub 限制每个网络每小时的查询次数，当前网络已用完。请在 %1$s 后再试，或换个网络。</string>
     <string name="update_failed">无法获取或验证更新，请稍后重试。</string>
     <string name="update_ready">已验证版本 %1$s，等待安装。</string>
     <string name="update_paused">已暂缓更新。请先处理草稿或待提交的操作，再继续更新。</string>

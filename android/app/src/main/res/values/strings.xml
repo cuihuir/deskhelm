@@ -22,6 +22,7 @@
     <string name="computer">Computer</string>
     <!-- Settings -->
     <string name="settings">Settings</string>
+    <string name="settings_general">General</string>
     <string name="appearance">Appearance</string>
     <string name="appearance_system">Follow system</string>
     <string name="appearance_light">Light</string>
@@ -32,12 +33,12 @@
     <string name="app_version">Version %1$s</string>
     <string name="notifications">Notifications</string>
     <string name="session_notifications">Session notifications</string>
-    <string name="notify_on_hint">Tells you when a session needs approval, asks a question or finishes a turn. You can approve or reject from the notification. The app stays connected in the background with an ongoing notification, which uses a little more battery. The lock screen shows no details.</string>
-    <string name="notify_off_hint">While this is off, the app disconnects in the background. Turn it on to hear when a session needs approval, asks a question or finishes a turn. You can approve or reject from the notification. The app then stays connected in the background with an ongoing notification, which uses a little more battery. The lock screen shows no details.</string>
+    <string name="notify_on_hint">Alerts you to approvals, questions and finished turns. The app stays connected in the background and uses some more battery. The lock screen shows no content.</string>
+    <string name="notify_off_hint">While off, the app disconnects in the background and sends no alerts.</string>
     <string name="notify_denied">Android has not allowed notifications. Allow them in system settings and come back; this turns on by itself.</string>
     <string name="notify_blocked">Android did not let the background connection start. In the system’s app info, allow DeskHelm to start automatically and run in the background, then reopen the app.</string>
     <string name="notify_open_settings">Open notification settings</string>
-    <string name="notify_open_guide">Not getting notified? Check background settings</string>
+    <string name="notify_open_guide">Not getting alerts?</string>
     <!-- Background guide -->
     <string name="guide_title">Get notified in the background</string>
     <string name="guide_intro">The system may disconnect DeskHelm after the screen locks. Tap “Open settings” and change two things on the page that opens:</string>
@@ -380,7 +381,7 @@
     <string name="updates_hide">Hide</string>
     <string name="updates_progress">View progress</string>
     <string name="updates_install">Install update</string>
-    <string name="updates_changes">What’s new</string>
+    <string name="updates_changes">This version</string>
     <string name="updates_view">View update</string>
     <string name="update_available">Version %1$s is available</string>
     <string name="update_no_notes">This version has no list of changes.</string>
@@ -396,7 +397,7 @@
     <string name="update_verifying">Verifying the package…</string>
     <string name="update_downloading">Downloading DeskHelm %1$s</string>
     <string name="update_wrong_signature">The signature differs from this app, so it cannot be installed over it.</string>
-    <string name="update_limited">DeskHelm is a free open source project and checks for updates through GitHub’s free service. It limits how often each network can ask per hour, and yours has reached that for now. Nothing is wrong with the app. Try again after %1$s, or use another network.</string>
+    <string name="update_limited">GitHub limits how often each network can check, and this one has used its share. Try again after %1$s or switch networks.</string>
     <string name="update_failed">Could not get or verify the update. Try again later.</string>
     <string name="update_ready">Version %1$s is verified and ready to install.</string>
     <string name="update_paused">Update paused. Finish your drafts or pending actions, then continue.</string>

@@ -162,13 +162,13 @@ page to the right to reveal the screen you came from. Release after a short
 drag to stay on the page. The toolbar arrow and Android Back also return one
 level. Back from pairing another computer takes you to the computer picker.
 
-In Settings, **Appearance** offers **Follow system** (the default), **Light**
+Settings is a list of grouped rows. A row with a choice opens a dialog. **Appearance** offers **Follow system** (the default), **Light**
 and **Dark** for this app. **Language** offers **Follow system** (the default),
 **简体中文** and **English**. A Chinese system shows Chinese and any other system
 English. Both choices persist on the device across restarts and keep the selected
 session and drafts. The app asks the computer for the same language, so its
 messages match. ([ADR 0082](../docs/decisions/0082-interface-languages.md))
-**About DeskHelm** shows the installed version. Completed agent replies support headings, emphasis, code,
+**About DeskHelm** shows the installed version and opens its changes. Completed agent replies support headings, emphasis, code,
 lists, quotes, links and compact tables. A Markdown image displays its
 description and host. Tap **View image** to load a PNG, JPEG or WebP directly
 over HTTPS. Tap **Hide image** to release the preview. Image downloads are

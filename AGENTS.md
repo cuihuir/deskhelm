@@ -542,6 +542,10 @@ Hardware transport decisions remain open.
   `127.0.0.1` or `localhost` Host headers. POST requires `application/json`,
   and a browser Origin must match the request Host.
 
+- Draw an agent's mark only with the page's `agentLogo` or Android's
+  `OperatorUi.agentMark`, and build settings and form pages from
+  `OperatorUi.group`, `openRow` and `switchRow`. Keep colour for states that
+  need attention; idle takes none. Android vector paths need expanded arc flags.
 - Every surface offers Chinese and English (ADR 0082). Add both languages with
   each new interface text and never decide anything by comparing displayed
   text. Python wraps Chinese text in `tr`, or `Later` when it is stored, with

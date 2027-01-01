@@ -56,7 +56,7 @@ DeskHelm/deskhelm-desktop --install
 
 ## 界面语言
 
-各端默认跟随系统：中文系统显示中文，其他显示英文。可在 Android App 或桌面管理器的设置中选择，Web 在侧栏底部选择，每台设备各自保存。终端使用电脑的系统语言，可用 `DESKHELM_LANGUAGE=zh` 或 `en` 指定。Agent 的回复、命令和项目名不翻译。
+各端默认跟随系统：中文系统显示中文，其他显示英文。可在 Android App 或桌面管理器的设置中选择，Web 在侧栏底部的设置中选择，每台设备各自保存。终端使用电脑的系统语言，可用 `DESKHELM_LANGUAGE=zh` 或 `en` 指定。Agent 的回复、命令和项目名不翻译。
 
 ## 接入自己的会话
 

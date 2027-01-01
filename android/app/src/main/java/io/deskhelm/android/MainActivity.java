@@ -48,8 +48,6 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.ProgressBar;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -98,13 +96,12 @@ public final class MainActivity extends Activity {
     private TextView connection;
     private TextView pairConnection;
     private AppUpdates updates;
-    private TextView updateStatus;
     private Switch notifySwitch;
-    private TextView notifyHint;
-    private Button notifySettings;
-    private Button notifyGuide;
+    private OperatorUi.Row notifyRow;
+    private OperatorUi.Row notifySettings;
+    private OperatorUi.Row notifyGuide;
     private AlertDialog guide;
-    private Button checkUpdates;
+    private OperatorUi.Row checkUpdates;
     private AlertDialog updateDialog;
     private AlertDialog progressDialog;
     private ProgressBar downloadBar;
@@ -153,6 +150,7 @@ public final class MainActivity extends Activity {
     private View emptyArea;
     private TextView title;
     private TextView subtitle;
+    private FrameLayout titleMark;
     private TextView activityStatus;
     private ActivityIndicator activityIndicator;
     private TextView notice;
@@ -1053,7 +1051,7 @@ public final class MainActivity extends Activity {
             }
             if (notifySwitch != null) {
                 notifySwitch.setChecked(granted);
-                notifyHint.setText(text(granted ? R.string.notify_on_hint : R.string.notify_denied));
+                notifyRow.summary(text(granted ? R.string.notify_on_hint : R.string.notify_denied));
                 notifySettings.setVisibility(granted ? View.GONE : View.VISIBLE);
                 notifyGuide.setVisibility(granted ? View.VISIBLE : View.GONE);
             }
@@ -1127,8 +1125,10 @@ public final class MainActivity extends Activity {
         menu = ui.iconButton(OperatorUi.Icon.MENU, text(R.string.menu_open), 0, ui.text);
         menu.setOnClickListener(view -> setDrawer(true));
         header.addView(menu, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        titleMark = new FrameLayout(this);
+        header.addView(titleMark, new LinearLayout.LayoutParams(WRAP, WRAP));
         LinearLayout identity = ui.column();
-        ui.pad(identity, 4, 0, 4, 0);
+        ui.pad(identity, 10, 0, 4, 0);
         title = ui.heading("", 17);
         title.setSingleLine();
         title.setIncludeFontPadding(false);
@@ -1185,7 +1185,7 @@ public final class MainActivity extends Activity {
         LinearLayout blank = ui.column();
         blank.setGravity(Gravity.CENTER);
         ui.pad(blank, 28, 24, 28, 24);
-        blank.addView(ui.icon(OperatorUi.Icon.TERMINAL, ui.accent, ui.tinted, 56));
+        blank.addView(ui.icon(OperatorUi.Icon.TERMINAL, ui.secondary, 0, 40));
         ui.add(blank, emptyConversation, 16);
         emptyArea = ui.scroll(blank);
         conversationBody.addView(emptyArea, new FrameLayout.LayoutParams(MATCH, MATCH));
@@ -1352,7 +1352,7 @@ public final class MainActivity extends Activity {
         LinearLayout drawerHeader = ui.column();
         ui.pad(drawerHeader, 16, 4, 12, 6);
         LinearLayout drawerTitle = ui.row();
-        drawerTitle.addView(ui.heading(text(R.string.menu_title), 22), new LinearLayout.LayoutParams(0, WRAP, 1));
+        drawerTitle.addView(ui.heading(text(R.string.menu_title), 18), new LinearLayout.LayoutParams(0, WRAP, 1));
         closeDrawer = ui.iconButton(OperatorUi.Icon.CLOSE, text(R.string.menu_close));
         closeDrawer.setOnClickListener(view -> setDrawer(false));
         drawerTitle.addView(closeDrawer, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
@@ -1361,7 +1361,8 @@ public final class MainActivity extends Activity {
         drawerNew.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         drawerNew.setBackground(ui.touch(0, 0, 10));
         ui.pad(drawerNew, 0, 0, 8, 0);
-        ui.startIcon(drawerNew, OperatorUi.Icon.COMPOSE, ui.accent);
+        drawerNew.setTextColor(ui.text);
+        ui.startIcon(drawerNew, OperatorUi.Icon.COMPOSE, ui.text);
         drawerNew.setOnClickListener(view -> openNewSession());
         ui.add(drawerHeader, drawerNew, 4);
         ui.add(sessionsPane, drawerHeader, 0);
@@ -1420,7 +1421,7 @@ public final class MainActivity extends Activity {
         drawerHost.setFocusable(true);
         drawerHost.setBackground(ui.touch(0, 0, 10));
         ui.pad(drawerHost, 8, 4, 6, 4);
-        drawerHost.addView(ui.icon(OperatorUi.Icon.COMPUTER, ui.accent, ui.tinted, 36));
+        drawerHost.addView(ui.icon(OperatorUi.Icon.COMPUTER, ui.text, 0, 28));
         LinearLayout identity = ui.column();
         ui.pad(identity, 8, 0, 0, 0);
         drawerHostName = ui.heading("", 14);
@@ -1553,6 +1554,13 @@ public final class MainActivity extends Activity {
         String name = hostLabel();
         setText(title, session == null ? text(R.string.session) : sessionProject(session));
         setText(subtitle, session == null ? "" : sessionAgent(session));
+        String marked = session == null ? "" : string(session, "agent_id") + ":" + sessionAgent(session);
+        if (!marked.equals(titleMark.getTag())) {
+            titleMark.setTag(marked);
+            titleMark.removeAllViews();
+            if (session != null) titleMark.addView(ui.agentMark(string(session, "agent_id"), sessionAgent(session), 22),
+                    new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22)));
+        }
         subtitle.setVisibility(session == null ? View.GONE : View.VISIBLE);
         updateActivityStatus(session);
         String line = string(session, "status_line");
@@ -1612,7 +1620,7 @@ public final class MainActivity extends Activity {
         noticeRow.setAlpha(1);
         noticeRow.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
         if (message.isEmpty()) return;
-        noticeRow.setBackground(ui.shape(unknown ? ui.warningSurface : ui.tinted, 0, 14));
+        noticeRow.setBackground(ui.shape(ui.surface, unknown ? ui.warning : ui.outline, 10));
         notice.setTextColor(unknown ? ui.warning : ui.text);
         setText(notice, message);
         if (foreground) ui.enter(noticeRow, 0, 8, 0.7f, 180);
@@ -1709,8 +1717,7 @@ public final class MainActivity extends Activity {
             LinearLayout row = sessionRow(session, all, false);
             String key = string(session, "key");
             row.setOnClickListener(view -> select(key, ""));
-            ui.add(observedRows, row, 6);
-            observedRows.addView(ui.divider());
+            ui.add(observedRows, row, 2);
         }
     }
 
@@ -1743,20 +1750,27 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout sessionRow(JSONObject session, JSONArray all, boolean selected) {
-        LinearLayout row = ui.column();
-        row.setMinimumHeight(ui.dp(64));
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout row = ui.row();
+        row.setGravity(Gravity.TOP);
+        row.setMinimumHeight(ui.dp(60));
         row.setFocusable(true);
         row.setSelected(selected);
-        row.setBackground(ui.touch(0, 0, 16));
-        ui.pad(row, 12, 9, 12, 9);
+        row.setBackground(ui.touch(0, 0, 10));
+        ui.pad(row, 12, 10, 12, 10);
+        View mark = ui.agentMark(string(session, "agent_id"), sessionAgent(session), 20);
+        if (presenceOnly(session)) mark.setAlpha(0.7f);
+        ((LinearLayout.LayoutParams) mark.getLayoutParams()).topMargin = ui.dp(1);
+        row.addView(mark);
+        LinearLayout words = ui.column();
+        LinearLayout.LayoutParams wordsParams = new LinearLayout.LayoutParams(0, WRAP, 1);
+        wordsParams.setMarginStart(ui.dp(12));
+        row.addView(words, wordsParams);
         TextView project = ui.heading(sessionProject(session), 16);
-        project.setTextColor(selected ? ui.accent : ui.text);
-        ui.add(row, project, 0);
+        ui.add(words, project, 0);
         String byline = sessionAgent(session) + " · " + sessionActivity(session);
         if (ambiguous(session, all)) byline += " · " + distinguishSession(session, all);
         TextView status = ui.label(byline, 13, activityColor(session));
-        ui.add(row, status, 3);
+        ui.add(words, status, 3);
         if (presenceOnly(session)) {
             row.setContentDescription(text(R.string.pair, project.getText(), byline));
             project.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -1776,8 +1790,7 @@ public final class MainActivity extends Activity {
             List<JSONObject> tickets = liveTickets(session);
             LinearLayout group = ui.column();
             boolean selected = key.equals(model.host().selected);
-            int fill = selected ? ui.tinted : attention ? ui.warningSurface : 0;
-            group.setBackground(ui.shape(fill, 0, 16));
+            group.setBackground(ui.shape(selected ? ui.raised : 0, 0, 10));
             LinearLayout row = sessionRow(session, all, selected);
             if (tickets.isEmpty()) {
                 TextView excerpt = ui.label("", 13, ui.secondary);
@@ -1785,7 +1798,7 @@ public final class MainActivity extends Activity {
                 excerpt.setEllipsize(TextUtils.TruncateAt.END);
                 updatePreview(excerpt, string(session, "preview"));
                 sessionPreviews.put(key, excerpt);
-                ui.add(row, excerpt, 4);
+                ui.add((LinearLayout) row.getChildAt(1), excerpt, 4);
             }
             row.setOnClickListener(view -> select(key, tickets.size() == 1 ? string(tickets.get(0), "approval_id") : ""));
             ui.add(group, row, 0);
@@ -1822,8 +1835,7 @@ public final class MainActivity extends Activity {
                     group.addView(request, requestParams);
                 }
             }
-            ui.add(sessionRows, group, 6);
-            if (!attention) sessionRows.addView(ui.divider());
+            ui.add(sessionRows, group, 2);
         }
     }
 
@@ -2203,7 +2215,7 @@ public final class MainActivity extends Activity {
             tab.setEllipsize(TextUtils.TruncateAt.END);
             tab.setTextSize(14);
             tab.setTextColor(selected ? ui.text : ui.secondary);
-            tab.setBackground(ui.touch(selected ? ui.tinted : 0, 0, 10));
+            tab.setBackground(ui.touch(selected ? ui.raised : 0, 0, 8));
             ui.startIcon(tab, "running".equals(status) ? OperatorUi.Icon.TERMINAL : "failed".equals(status)
                     ? OperatorUi.Icon.CLOSE : OperatorUi.Icon.CHECK, "running".equals(status) ? ui.accent
                     : "failed".equals(status) ? ui.warning : ui.secondary);
@@ -2255,17 +2267,16 @@ public final class MainActivity extends Activity {
 
     private void addHostRow(String id, String name, String address, boolean current, boolean saved, boolean changing) {
         LinearLayout row = ui.column();
-        if (current) row.setBackground(ui.shape(ui.tinted, 0, 16));
-        ui.pad(row, 14, 14, 14, 8);
+        row.setBackground(ui.shape(ui.surface, 0, 12));
+        ui.pad(row, 16, 14, 8, 8);
         LinearLayout top = ui.row();
         top.setGravity(Gravity.TOP);
-        top.addView(ui.icon(OperatorUi.Icon.COMPUTER, current ? ui.accent : ui.secondary,
-                current ? ui.background : ui.surface, 42));
+        top.addView(ui.icon(OperatorUi.Icon.COMPUTER, current ? ui.text : ui.secondary, 0, 24));
         LinearLayout identity = ui.column();
         LinearLayout.LayoutParams identityParams = new LinearLayout.LayoutParams(0, WRAP, 1);
         identityParams.setMarginStart(ui.dp(12));
         top.addView(identity, identityParams);
-        ui.add(identity, ui.heading(name, 17), 0);
+        ui.add(identity, ui.heading(name, 16), 0);
         String state = current ? text(R.string.current_computer, shortConnection(status())) : text(R.string.not_connected);
         int stateColor = current && model.view.ready ? ui.success : ui.secondary;
         ui.add(identity, ui.label(state, 14, stateColor), 3);
@@ -2275,9 +2286,11 @@ public final class MainActivity extends Activity {
             String detail = connectionText(status(), saved);
             if (!shortConnection(status()).equals(detail)) ui.add(row, ui.label(detail, 14, ui.secondary), 4);
         }
+        LinearLayout actions = ui.row();
+        actions.setGravity(Gravity.END);
         if (!current || model.view.reconnectable && !model.view.ready) {
             Button action = ui.button(text(current ? R.string.reconnect : R.string.switch_here), false);
-            action.setBackground(ui.touch(current ? ui.background : ui.tinted, 0, 14));
+            action.setBackground(ui.touch(0, 0, 8));
             action.setContentDescription(text(current ? R.string.reconnect_to : R.string.switch_to, name));
             ui.enable(action, !changing && (!current || !"connecting".equals(status())));
             action.setOnClickListener(view -> {
@@ -2292,11 +2305,11 @@ public final class MainActivity extends Activity {
                     render();
                 }
             });
-            ui.add(row, action, 8);
+            ui.action(actions, action, 0);
         }
         Button remove = ui.button(text(saved ? R.string.forget_computer : R.string.disconnect), false);
         remove.setTextColor(ui.error);
-        remove.setBackground(ui.touch(0, 0, 14));
+        remove.setBackground(ui.touch(0, 0, 8));
         remove.setContentDescription(text(saved ? R.string.forget_named : R.string.disconnect_named, name));
         ui.enable(remove, !changing);
         remove.setOnClickListener(view -> {
@@ -2311,12 +2324,9 @@ public final class MainActivity extends Activity {
                     .setPositiveButton(text(R.string.forget), (dialog, which) -> model.client.forget(id))
                     .show();
         });
-        LinearLayout actions = ui.row();
-        actions.setGravity(Gravity.END);
         ui.action(actions, remove, 0);
         ui.add(row, actions, 8);
         ui.add(secondaryBody, row, 12);
-        if (!current) secondaryBody.addView(ui.divider());
     }
 
     private void showBackgroundGuide() {
@@ -2382,84 +2392,51 @@ public final class MainActivity extends Activity {
         return root.getRootView().getHeight() - visible.bottom > ui.dp(90);
     }
 
-    private RadioGroup choices() {
-        RadioGroup group = new RadioGroup(this);
-        group.setOrientation(LinearLayout.HORIZONTAL);
-        // A label that wraps on a narrow phone stays inside its choice.
-        group.setBaselineAligned(false);
-        group.setBackground(ui.shape(ui.surface, 0, 12));
-        ui.pad(group, 3, 3, 3, 3);
-        return group;
-    }
-
-    private void addChoice(RadioGroup group, String label, boolean selected, Runnable choose) {
-        RadioButton option = new RadioButton(this);
-        option.setId(View.generateViewId());
-        option.setText(label);
-        option.setTextSize(14);
-        option.setButtonDrawable(null);
-        option.setGravity(Gravity.CENTER);
-        option.setTextColor(selected ? ui.text : ui.secondary);
-        option.setBackground(ui.touch(selected ? ui.background : 0, selected ? ui.outline : 0, 9));
-        ui.pad(option, 4, 4, 4, 4);
-        option.setMinHeight(ui.dp(48));
-        group.addView(option, new RadioGroup.LayoutParams(0, WRAP, 1));
-        if (selected) group.check(option.getId());
-        option.setOnClickListener(view -> choose.run());
+    /** A row that shows the current choice and offers the others in a dialog. */
+    private void choiceRow(LinearLayout group, String title, String[] labels, int current, java.util.function.IntConsumer choose) {
+        ui.openRow(group, title, () -> dialog().setTitle(title)
+                .setSingleChoiceItems(labels, current, (dialog, which) -> {
+                    dialog.dismiss();
+                    if (which != current) choose.accept(which);
+                }).setNegativeButton(text(R.string.cancel), null).show()).value(labels[current]);
     }
 
     private void buildSettings() {
-        ui.add(secondaryBody, ui.heading(text(R.string.appearance), 16), 18);
-        Appearance current = Appearance.read(this);
-        RadioGroup themes = choices();
-        for (Appearance choice : Appearance.values()) {
-            addChoice(themes, text(choice.label), current == choice, () -> {
-                if (choice == Appearance.read(this)) return;
-                choice.save(this);
-                recreate();
-            });
-        }
-        ui.add(secondaryBody, themes, 10);
-        ui.add(secondaryBody, ui.heading(text(R.string.language), 16), 20);
-        Language language = Language.read(this);
-        RadioGroup languages = choices();
-        for (Language choice : Language.values()) {
-            addChoice(languages, text(choice.label), language == choice, () -> {
-                if (choice == Language.read(this)) return;
-                choice.save(this);
-                recreate();
-            });
-        }
-        ui.add(secondaryBody, languages, 10);
-        ui.divider(secondaryBody, 24);
-        ui.add(secondaryBody, ui.heading(text(R.string.notifications), 16), 20);
-        notifySwitch = new Switch(this);
-        notifySwitch.setText(text(R.string.session_notifications));
-        notifySwitch.setTextColor(ui.text);
-        notifySwitch.setTextSize(16);
-        notifySwitch.setMinHeight(ui.dp(48));
+        LinearLayout general = ui.group(secondaryBody, text(R.string.settings_general));
+        Appearance[] themes = Appearance.values();
+        String[] themeLabels = new String[themes.length];
+        for (int i = 0; i < themes.length; i++) themeLabels[i] = text(themes[i].label);
+        choiceRow(general, text(R.string.appearance), themeLabels, Appearance.read(this).ordinal(), which -> {
+            themes[which].save(this);
+            recreate();
+        });
+        Language[] languages = Language.values();
+        String[] languageLabels = new String[languages.length];
+        for (int i = 0; i < languages.length; i++) languageLabels[i] = text(languages[i].label);
+        choiceRow(general, text(R.string.language), languageLabels, Language.read(this).ordinal(), which -> {
+            languages[which].save(this);
+            recreate();
+        });
+
+        LinearLayout notices = ui.group(secondaryBody, text(R.string.notifications));
         boolean watching = SessionWatch.enabled(this);
-        notifySwitch.setChecked(watching);
-        ui.add(secondaryBody, notifySwitch, 4);
         boolean denied = !SessionWatch.allowed(this) && (watching || SessionWatch.wanted(this));
-        notifyHint = ui.label(text(denied ? R.string.notify_denied : !watching ? R.string.notify_off_hint
-                : model.watcher == null ? R.string.notify_blocked : R.string.notify_on_hint), 14, ui.secondary);
-        notifyHint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        ui.add(secondaryBody, notifyHint, 4);
-        notifySettings = ui.button(text(R.string.notify_open_settings), false);
+        notifySwitch = new Switch(this);
+        notifySwitch.setChecked(watching);
+        notifyRow = ui.switchRow(notices, text(R.string.session_notifications), notifySwitch)
+                .summary(text(denied ? R.string.notify_denied : !watching ? R.string.notify_off_hint
+                        : model.watcher == null ? R.string.notify_blocked : R.string.notify_on_hint));
+        notifyRow.summary.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        notifySettings = ui.openRow(notices, text(R.string.notify_open_settings), () -> startActivity(
+                new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
         notifySettings.setVisibility(denied ? View.VISIBLE : View.GONE);
-        notifySettings.setOnClickListener(ignored -> startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
-        ui.add(secondaryBody, notifySettings, 4);
-        notifyGuide = ui.button(text(R.string.notify_open_guide), false);
+        notifyGuide = ui.openRow(notices, text(R.string.notify_open_guide), this::showBackgroundGuide);
         notifyGuide.setVisibility(watching && !denied ? View.VISIBLE : View.GONE);
-        notifyGuide.setOnClickListener(ignored -> showBackgroundGuide());
-        ui.add(secondaryBody, notifyGuide, 8);
         notifySwitch.setOnCheckedChangeListener((button, on) -> {
             if (on == SessionWatch.enabled(this)) return;
             if (!on || SessionWatch.allowed(this)) {
                 SessionWatch.setEnabled(this, on);
-                notifyHint.setText(text(on ? R.string.notify_on_hint : R.string.notify_off_hint));
+                notifyRow.summary(text(on ? R.string.notify_on_hint : R.string.notify_off_hint));
                 notifySettings.setVisibility(View.GONE);
                 notifyGuide.setVisibility(on ? View.VISIBLE : View.GONE);
                 if (on) showBackgroundGuide();
@@ -2471,48 +2448,29 @@ public final class MainActivity extends Activity {
             } else {
                 button.setChecked(false);
                 SessionWatch.want(this);
-                notifyHint.setText(text(R.string.notify_denied));
+                notifyRow.summary(text(R.string.notify_denied));
                 notifySettings.setVisibility(View.VISIBLE);
             }
         });
-        ui.divider(secondaryBody, 24);
-        String name = text(R.string.app_name);
-        LinearLayout about = ui.row();
-        about.addView(ui.heading(text(R.string.about_app, name), 16),
-                new LinearLayout.LayoutParams(0, WRAP, 1));
-        if (!updates.installedVersion().isEmpty()) {
-            ui.action(about, ui.label(text(R.string.app_version, updates.installedVersion()), 14, ui.secondary), 8);
-        }
-        ui.add(secondaryBody, about, 20);
+
+        LinearLayout about = ui.group(secondaryBody, text(R.string.about_app, text(R.string.app_name)));
         if (!updates.installedNotes().isEmpty()) {
-            LinearLayout changes = ui.column();
-            changes.setBackground(ui.shape(ui.surface, 0, 12));
-            ui.pad(changes, 14, 12, 14, 14);
-            ui.add(changes, ui.heading(text(R.string.updates_changes), 15), 0);
-            addUpdateNotes(changes, updates.installedNotes());
-            ui.add(secondaryBody, changes, 12);
+            ui.openRow(about, text(R.string.updates_changes), () -> showInstalledNotes(() -> { }))
+                    .value(updates.installedVersion());
         }
+        checkUpdates = ui.openRow(about, text(R.string.updates_check), updates::checkNow);
+        checkUpdates.summary.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         Switch automatic = new Switch(this);
-        automatic.setText(text(R.string.updates_auto));
-        automatic.setTextColor(ui.text);
-        automatic.setTextSize(16);
-        automatic.setMinHeight(ui.dp(48));
         automatic.setChecked(updates.enabled());
         automatic.setOnCheckedChangeListener((button, enabled) -> updates.setEnabled(enabled));
-        ui.add(secondaryBody, automatic, 12);
-        updateStatus = ui.label("", 14, ui.secondary);
-        updateStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        ui.add(secondaryBody, updateStatus, 4);
-        checkUpdates = ui.button(text(R.string.updates_check), false);
-        checkUpdates.setOnClickListener(view -> updates.checkNow());
-        ui.add(secondaryBody, checkUpdates, 12);
+        ui.switchRow(about, text(R.string.updates_auto), automatic);
         refreshUpdates();
     }
 
     void refreshUpdates() {
-        if (updateStatus != null) {
-            setText(updateStatus, updates.status());
-            setText(checkUpdates, text(updates.fetching() ? R.string.updates_progress
+        if (checkUpdates != null) {
+            checkUpdates.summary(updates.status());
+            setText(checkUpdates.title, text(updates.fetching() ? R.string.updates_progress
                     : updates.canInstall() ? R.string.updates_install
                     : updates.canReview() ? R.string.updates_view : R.string.updates_check));
             ui.enable(checkUpdates, !updates.busy() || updates.fetching());
@@ -2720,39 +2678,29 @@ public final class MainActivity extends Activity {
             else renderFolders(host, catalog, projects, folder);
             return;
         }
-        ui.add(secondaryBody, ui.heading(text(R.string.launch_directory), 16), 16);
+        LinearLayout choices = ui.group(secondaryBody, "");
         String selected = folder == null ? optionLabel(projects, host.launchProject) : folder.trail();
-        Button location = ui.button(selected, false);
-        location.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        ui.endIcon(location, OperatorUi.Icon.CHEVRON, ui.secondary);
-        ui.enable(location, !working);
-        location.setOnClickListener(view -> {
+        ui.enable(ui.openRow(choices, text(R.string.launch_directory), () -> {
             host.launchProject = "";
             host.launchFullAccess = false;
             host.launchNotice = 0;
             render();
-        });
-        ui.add(secondaryBody, location, 8);
-        ui.add(secondaryBody, ui.heading("Agent", 16), 16);
-        addAgentChoice(agents, host.launchAgent, !working);
+        }).summary(selected), !working);
+        addAgentChoice(choices, agents, host.launchAgent, !working);
         String agent = host.launchAgent;
         boolean claude = "claude".equals(agent);
         if ("codex".equals(agent) || claude) {
             boolean allowed = Boolean.TRUE.equals(catalog.opt(agent + "_full_access"));
-            ui.add(secondaryBody, ui.heading(text(R.string.access_title), 16), 16);
             String[] modes = {text(claude ? R.string.access_default : R.string.access_choice_launch),
                     text(R.string.access_choice_full)};
-            Button access = ui.button(modes[host.launchFullAccess ? 1 : 0], false);
-            ui.endIcon(access, OperatorUi.Icon.CHEVRON_DOWN, ui.secondary);
-            access.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            ui.enable(access, allowed && !working);
-            access.setOnClickListener(view -> dialog().setTitle(text(R.string.access_title)).setItems(modes, (dialog, which) -> {
+            OperatorUi.Row access = ui.openRow(choices, text(R.string.access_title), () -> dialog().setTitle(text(R.string.access_title)).setItems(modes, (dialog, which) -> {
                 if (model.screen != Screen.NEW_SESSION || host != model.host() || host.launchCatalog != catalog
                         || host.catalogGeneration != model.view.generation || !agent.equals(host.launchAgent)) return;
                 host.launchFullAccess = which == 1;
                 render();
-            }).setNegativeButton(text(R.string.cancel), null).show());
-            ui.add(secondaryBody, access, 8);
+            }).setNegativeButton(text(R.string.cancel), null).show()).summary(modes[host.launchFullAccess ? 1 : 0]);
+            if (host.launchFullAccess) access.summary.setTextColor(ui.warning);
+            ui.enable(access, allowed && !working);
             if (!allowed) ui.add(secondaryBody, ui.label(text(R.string.launch_no_full_access),
                     14, ui.secondary), 8);
         }
@@ -2833,16 +2781,12 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void addAgentChoice(JSONArray options, String selected, boolean enabled) {
+    private void addAgentChoice(LinearLayout group, JSONArray options, String selected, boolean enabled) {
         String heading = text(R.string.launch_choose_agent);
-        Button button = ui.button(first(optionLabel(options, selected), heading), false);
-        button.setContentDescription(heading + " · " + button.getText());
-        ui.endIcon(button, OperatorUi.Icon.CHEVRON_DOWN, ui.secondary);
-        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        ui.enable(button, enabled);
         HostState host = model.host();
         long generation = model.view.generation;
-        button.setOnClickListener(view -> {
+        String chosen = optionLabel(options, selected);
+        OperatorUi.Row row = ui.openRow(group, "Agent", () -> {
             List<String> labels = new ArrayList<>();
             List<String> ids = new ArrayList<>();
             for (int index = 0; index < options.length(); index++) {
@@ -2859,8 +2803,9 @@ public final class MainActivity extends Activity {
                 host.launchAgent = ids.get(which);
                 render();
             }).setNegativeButton(text(R.string.cancel), null).show();
-        });
-        ui.add(secondaryBody, button, 8);
+        }).summary(first(chosen, heading));
+        if (!chosen.isEmpty()) row.mark(ui.agentMark(selected, chosen, 22));
+        ui.enable(row, enabled);
     }
 
     private static String optionLabel(JSONArray options, String id) {
@@ -3588,7 +3533,8 @@ public final class MainActivity extends Activity {
         if (session == null || presenceOnly(session)) return ui.secondary;
         if ("disconnected".equals(string(session, "lifecycle"))) return ui.secondary;
         if (array(session, "approvals").length() > 0) return ui.warning;
-        return busy(session) ? ui.accent : ui.success;
+        // Idle is the normal state, so it takes no colour.
+        return busy(session) ? ui.accent : ui.secondary;
     }
 
     static String sessionProject(JSONObject session) {

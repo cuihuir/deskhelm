@@ -1,4 +1,5 @@
 // Directory names are for display. Only the current listener's IDs go back.
+import { agentLogo } from "../logos.js";
 import { launchCatalog, launchSession } from "../api.js";
 import { h, icon, newId } from "../dom.js";
 import { t } from "../i18n.js";
@@ -129,7 +130,7 @@ export function mountLaunch(store, trigger, actions) {
     if (!catalog.vendors.some((v) => v.id === agent)) agent = "";
     vendors.replaceChildren(...catalog.vendors.map((v) => h("label", {},
       h("input", { type: "radio", name: "agent", value: v.id, checked: agent === v.id }),
-      h("span", { text: v.label }))));
+      agentLogo(v.id, v.label), h("span", { text: v.label }))));
   }
 
   async function load(next) {

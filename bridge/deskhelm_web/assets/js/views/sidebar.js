@@ -4,6 +4,7 @@
 // reply never replaces the button under the pointer.
 
 import { copyText, h, icon } from "../dom.js";
+import { agentLogo } from "../logos.js";
 import { activityText, activityTone, presenceOnly, relativeTime } from "../text.js";
 import { t } from "../i18n.js";
 
@@ -17,11 +18,6 @@ function discoveredHint(session) {
   }
 }
 
-export function avatar(session) {
-  const letter = (session.label || session.agent_id || "?").slice(0, 1).toUpperCase();
-  return h("span", { class: "avatar", "aria-hidden": "true", dataset: { agent: session.agent_id }, text: letter });
-}
-
 function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
@@ -33,7 +29,7 @@ export function mountSidebar(store, root, actions) {
   const list = root.querySelector("#session-list");
   const search = root.querySelector("#search");
   const connection = root.querySelector("#connection");
-  const theme = root.querySelector("#theme-toggle");
+  const prefs = root.querySelector("#prefs");
   const rows = new Map();
   const layouts = new Map();
   const managedRows = h("div");
@@ -74,7 +70,16 @@ export function mountSidebar(store, root, actions) {
     }
   });
   search.addEventListener("input", () => store.setSearch(search.value.trim().toLowerCase()));
-  theme.addEventListener("click", actions.toggleTheme);
+  root.querySelector("#collapse-sidebar").addEventListener("click", actions.toggleSidebar);
+  document.addEventListener("pointerdown", (event) => {
+    if (prefs.open && !prefs.contains(event.target)) prefs.open = false;
+  });
+  prefs.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !prefs.open) return;
+    event.stopPropagation();
+    prefs.open = false;
+    prefs.querySelector("summary").focus();
+  });
   root.querySelector("#close-sidebar").addEventListener("click", () => store.setUi("drawer", false));
 
   function matches(session) {
@@ -116,7 +121,7 @@ export function mountSidebar(store, root, actions) {
 
   function makeRow(key) {
     const row = {
-      avatar: h("span", { class: "avatar", "aria-hidden": "true" }),
+      logo: h("span", { class: "session-logo" }),
       name: h("span", { class: "session-name" }),
       focus: h("span", { class: "focus-mark", title: t("语音对这个会话说话") }, icon("mic")),
       unseen: h("span", { class: "unseen", title: t("有新的活动") }),
@@ -128,7 +133,7 @@ export function mountSidebar(store, root, actions) {
     row.button = h(
       "button",
       { class: "session", type: "button", dataset: { key }, on: { click: () => activate(key) } },
-      row.avatar,
+      row.logo,
       h(
         "span",
         { class: "session-main" },
@@ -154,8 +159,14 @@ export function mountSidebar(store, root, actions) {
     row.button.className = session.lifecycle === "active" ? "session" : "session is-off";
     if (session.key === store.state.selected) row.button.setAttribute("aria-current", "true");
     else row.button.removeAttribute("aria-current");
-    row.avatar.dataset.agent = session.agent_id;
-    setText(row.avatar, (session.label || session.agent_id || "?").slice(0, 1).toUpperCase());
+    const mark = `${session.agent_id}:${session.label}`;
+    if (row.mark !== mark) {
+      row.mark = mark;
+      row.logo.replaceChildren(agentLogo(session.agent_id, session.label));
+    }
+    // The collapsed sidebar shows only the logo with this tone.
+    row.logo.dataset.tone = observed ? "off" : activityTone(session);
+    row.button.title = `${session.label} · ${session.project_id}\n${activityText(session)}`;
     // Above the project groups a row names its own project.
     setText(row.name, needsUser(session) ? `${session.label} · ${session.project_id}` : session.label);
     row.focus.hidden = observed || store.state.focus !== session.key;

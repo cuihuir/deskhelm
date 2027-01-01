@@ -14,6 +14,8 @@ import { mountTranscript } from "./views/transcript.js";
 import { LANGUAGE_CHOICE, storeLanguage, t, translatePage } from "./i18n.js";
 
 const THEME_KEY = "deskhelm-web-theme";
+const SIDEBAR_KEY = "deskhelm-web-sidebar";
+const systemLight = window.matchMedia("(prefers-color-scheme: light)");
 const store = createStore();
 const app = document.getElementById("app");
 const live = document.getElementById("live");
@@ -123,17 +125,28 @@ const actions = {
   insertText(session, text) {
     if (composer && store.state.selected === session.key) composer.insert(text);
   },
-  toggleTheme() {
-    applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light", true);
+  toggleSidebar() {
+    const collapsed = !app.classList.contains("is-collapsed");
+    storageSet(SIDEBAR_KEY, collapsed ? "collapsed" : "open");
+    applySidebar(collapsed);
   },
 };
 
-function applyTheme(theme, remember) {
-  document.documentElement.dataset.theme = theme;
-  const button = document.getElementById("theme-toggle");
-  button.setAttribute("aria-label", theme === "light" ? t("切换到深色") : t("切换到浅色"));
+function themeChoice() {
+  const choice = storageGet(THEME_KEY);
+  return choice === "light" || choice === "dark" ? choice : "system";
+}
+
+function applyTheme(choice) {
+  document.documentElement.dataset.theme = choice === "system" ? (systemLight.matches ? "light" : "dark") : choice;
+}
+
+function applySidebar(collapsed) {
+  app.classList.toggle("is-collapsed", collapsed);
+  const button = document.getElementById("collapse-sidebar");
+  button.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  button.setAttribute("aria-label", collapsed ? t("展开侧栏") : t("收起侧栏"));
   button.title = button.getAttribute("aria-label");
-  if (remember) storageSet(THEME_KEY, theme);
 }
 
 function syncLayout() {
@@ -164,8 +177,15 @@ translatePage();
 const language = document.getElementById("language");
 language.value = LANGUAGE_CHOICE;
 language.addEventListener("change", changeLanguage);
-const stored = storageGet(THEME_KEY);
-applyTheme(stored || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"), false);
+const theme = document.getElementById("theme");
+theme.value = themeChoice();
+theme.addEventListener("change", () => {
+  storageSet(THEME_KEY, theme.value);
+  applyTheme(theme.value);
+});
+systemLight.addEventListener("change", () => applyTheme(theme.value));
+applyTheme(theme.value);
+applySidebar(storageGet(SIDEBAR_KEY) === "collapsed");
 
 mountSidebar(store, document.getElementById("sidebar"), actions);
 mountLaunch(store, document.getElementById("new-session"), actions);

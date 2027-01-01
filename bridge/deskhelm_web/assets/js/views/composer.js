@@ -50,7 +50,7 @@ export function mountComposer(store, root, actions) {
     new Option(t("只读"), "read-only"), new Option(t("工作区写入"), "workspace"), new Option(t("完全访问"), "full"),
     new Option(t("等待确认"), "pending"), new Option(t("权限未知"), "unknown"), new Option(t("默认审批"), "default"));
   const chipLabel = h("span", { class: "chip-label" });
-  const chip = h("button", { class: "chip", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false" }, icon("sparkle"), chipLabel);
+  const chip = h("button", { class: "chip", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false" }, chipLabel, icon("chevron"));
   const menu = h("div", { class: "menu", role: "dialog", "aria-label": t("下一轮的模型与推理"), hidden: true });
   const unknown = h("div", { class: "composer-notice", hidden: true },
     h("span", { text: t("操作结果未知，请查看 Agent") }),

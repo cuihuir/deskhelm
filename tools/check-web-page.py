@@ -1454,7 +1454,23 @@ def run(page: Page, mobile: Page, drivers: dict[str, ScriptedDriver], check: Che
 
     # Theme.
     before = page.locator("html").get_attribute("data-theme")
-    page.click("#theme-toggle")
+    page.click("#prefs summary")
+    page.select_option("#theme", "light" if before == "dark" else "dark")
+    page.click("#topbar")
+    check("the settings close when another part is used", not page.locator("#theme").is_visible())
+    page.click("#collapse-sidebar")
+    rail = page.locator("#sidebar").bounding_box()["width"]
+    row = page.locator("#session-list .session", has_text="Codex").first
+    check("the collapsed sidebar keeps each agent's mark", rail < 70 and row.locator(".agent-logo svg").is_visible())
+    if shots:
+        page.screenshot(path=str(shots / "sidebar-collapsed.png"))
+    row.click()
+    page.locator("#topbar h1", has_text="Codex").wait_for(timeout=5000)
+    page.locator("#session-list .session", has_text="Claude").first.click()
+    page.reload()
+    page.locator("#topbar h1", has_text="Claude").wait_for(timeout=5000)
+    check("the sidebar stays collapsed", page.locator("#sidebar").bounding_box()["width"] == rail)
+    page.click("#collapse-sidebar")
     page.reload()
     page.locator("#topbar h1", has_text="Claude").wait_for(timeout=5000)
     check("the theme choice persists", page.locator("html").get_attribute("data-theme") != before)
@@ -1659,12 +1675,14 @@ def check_language(browser, web, codex, check, shots) -> None:
         english.screenshot(path=str(shots / "english-agents.png"))
     codex.emit(FactKind.AGENT, {"agent_ref": "lang", "status": "completed"}, {"name": "Tests", "role": "", "task": ""})
     english.locator("#prompt").fill("keep this draft")
+    english.click("#prefs summary")
     english.select_option("#language", "zh")
     english.get_by_role("button", name="新建会话").wait_for(timeout=5000)
     english.locator("#prompt:not([disabled])").wait_for(timeout=5000)
     check("changing the language keeps the session and the draft",
           english.locator("#prompt").input_value() == "keep this draft"
           and "Codex" in english.locator("#topbar").text_content())
+    english.click("#prefs summary")
     english.select_option("#language", "en")
     english.get_by_role("button", name="New session").wait_for(timeout=5000)
     english.locator("#prompt:not([disabled])").wait_for(timeout=5000)

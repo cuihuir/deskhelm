@@ -503,7 +503,7 @@ final class TranscriptView extends FrameLayout {
             params.setMarginStart(ui.dp(48));
             bubble.setLayoutParams(params);
             bubble.setMaxWidth(ui.dp(500));
-            bubble.setBackground(ui.shape(ui.raised, 0, 16));
+            bubble.setBackground(ui.shape(ui.raised, 0, 12));
             bubble.setLineSpacing(ui.dp(4), 1);
             bubble.setHighlightColor(ui.tinted);
             bubble.setContentDescription(text(R.string.message_from_you, body));
@@ -565,7 +565,7 @@ final class TranscriptView extends FrameLayout {
         bubbleParams.gravity = Gravity.END;
         bubbleParams.setMarginStart(ui.dp(48));
         bubble.setMaxWidth(ui.dp(500));
-        bubble.setBackground(ui.shape(ui.background, failed ? ui.error : ui.outline, 16));
+        bubble.setBackground(ui.shape(ui.background, failed ? ui.error : ui.outline, 12));
         bubble.setLineSpacing(ui.dp(4), 1);
         bubble.setHighlightColor(ui.tinted);
         bubble.setContentDescription(text(failed ? R.string.queued_unsent_text : R.string.queued_waiting_text, text));
@@ -681,8 +681,7 @@ final class TranscriptView extends FrameLayout {
                           JSONObject snapshot, String signature) {
         String id = string(item, "approval_id");
         LinearLayout card = card(ticket == null ? ui.surface : ui.warningSurface);
-        TextView heading = ui.heading(ticket == null ? text(R.string.approval_past) : text(R.string.approval_needed), 18);
-        if (ticket != null) heading.setTextColor(ui.warning);
+        TextView heading = ui.heading(ticket == null ? text(R.string.approval_past) : text(R.string.approval_needed), 16);
         ui.add(card, heading, 0);
         String summary = first(string(item, "summary"), text(R.string.approval_summary));
         ui.add(card, selectable(summary, 15, ui.text), 4);
@@ -731,13 +730,12 @@ final class TranscriptView extends FrameLayout {
                           JSONObject snapshot, String signature) {
         String id = string(item, "approval_id");
         LinearLayout card = card(ticket == null ? ui.surface : ui.warningSurface);
-        TextView heading = ui.heading(ticket == null ? text(R.string.question_past) : text(R.string.question_open), 18);
-        if (ticket != null) heading.setTextColor(ui.warning);
+        TextView heading = ui.heading(ticket == null ? text(R.string.question_past) : text(R.string.question_open), 16);
         String key = showingKey;
         String epoch = showingEpoch;
         Runnable syncClear;
         if (MainActivity.dismissible(ticket)) {
-            ImageButton clear = ui.iconButton(OperatorUi.Icon.CLOSE, text(R.string.clear_question), 0, ui.warning);
+            ImageButton clear = ui.iconButton(OperatorUi.Icon.CLOSE, text(R.string.clear_question), 0, ui.secondary);
             syncClear = () -> ui.enable(clear, actions.canDismiss(key, epoch, id));
             LinearLayout header = ui.row();
             header.addView(heading, new LinearLayout.LayoutParams(0, WRAP, 1));
@@ -960,7 +958,9 @@ final class TranscriptView extends FrameLayout {
 
     private LinearLayout card(int background) {
         LinearLayout card = ui.column();
-        card.setBackground(ui.shape(background, 0, 16));
+        // A card that waits for the user is outlined rather than filled.
+        boolean waiting = background == ui.warningSurface;
+        card.setBackground(ui.shape(waiting ? ui.surface : background, waiting ? ui.warning : 0, 10));
         ui.pad(card, 14, 12, 14, 12);
         return card;
     }
@@ -979,7 +979,7 @@ final class TranscriptView extends FrameLayout {
         }
         String preview = value.substring(0, previewEnd - 1);
         LinearLayout block = ui.column();
-        block.setBackground(ui.shape(ui.code, 0, 12));
+        block.setBackground(ui.shape(ui.code, 0, 8));
         block.setClipToOutline(true);
         TextView content = codeText("");
         HorizontalScrollView code = codeScroller(content);
@@ -1125,7 +1125,7 @@ final class TranscriptView extends FrameLayout {
         TextView content = codeText(value);
         if (diff) content.setText(colorDiff(value));
         HorizontalScrollView scroller = codeScroller(content);
-        scroller.setBackground(ui.shape(ui.code, 0, 12));
+        scroller.setBackground(ui.shape(ui.code, 0, 8));
         scroller.setClipToOutline(true);
         return scroller;
     }

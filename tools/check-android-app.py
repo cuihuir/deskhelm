@@ -100,8 +100,9 @@ def open_settings():
     tap(MENU)
     find(CLOSE_MENU)
     time.sleep(0.5)
+    shot("menu")
     tap(SETTINGS)
-    find("简体中文")
+    find(("语言", "Language"))
     time.sleep(0.5)
 
 
@@ -116,7 +117,8 @@ def leave_settings():
 
 def switch_language(name, title):
     """Chooses a language on the settings page, which stays open."""
-    tap(name)
+    tap(("语言", "Language"))
+    tap(find(name, last=True))
     find(title)
     time.sleep(1)
 
@@ -170,6 +172,16 @@ def choose(name):
     time.sleep(0.5)
 
 
+def choices_shown():
+    """The language dialog names each language in that language."""
+    tap(("语言", "Language"))
+    found = bool(find("简体中文")) and shown("Follow system") and shown("English")
+    shell("input keyevent BACK")
+    find(SETTINGS)
+    time.sleep(0.5)
+    return found
+
+
 def check_languages(codex):
     """Runs first, while the app still follows the emulator's English system."""
     check("英文系统默认显示英文", hint("Enter a prompt") and shown("Send") is False and shown("Add an image or file"))
@@ -178,7 +190,7 @@ def check_languages(codex):
     typed("keep me")
     check("英文界面有草稿时显示发送", shown("Send"))
     open_settings()
-    check("语言选项不翻译语言名", shown("Follow system") and shown("简体中文") and shown("English"))
+    check("语言选项不翻译语言名", choices_shown())
     before = len(ASKED)
     switch_language("简体中文", "设置")
     check("切换后留在设置页并显示中文", shown("外观") and shown("语言") and not shown("Appearance"))
@@ -237,7 +249,7 @@ def check_english_screens(codex):
     width, height = map(int, shell("wm size").split()[-1].split("x"))
     shell(f"input swipe {width // 2} {height * 3 // 4} {width // 2} {height // 4} 300")
     time.sleep(1)
-    check("英文更新说明", shown("What’s new") and shown("Check for updates"))
+    check("英文更新说明", shown("This version") and shown("Check for updates"))
     shot("en-settings-about")
     leave_settings()
     W.emit_ticket(codex, "e-approve", "npm run build", "approval")
@@ -466,7 +478,7 @@ def check_notifications(codex, claude):
     gone("让提醒在后台也能收到")
     tap(next(n for n in nodes() if "菜单" in n["content-desc"] and n["clickable"] == "true"))
     tap("设置")
-    check("开关保持开启", next(n for n in nodes() if n["text"] == "会话通知")["checked"] == "true")
+    check("开关保持开启", next(n for n in nodes() if n["content-desc"] == "会话通知")["checked"] == "true")
     shot("notify-settings")
     shell("input keyevent BACK")
     time.sleep(1)

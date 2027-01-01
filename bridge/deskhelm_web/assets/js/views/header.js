@@ -2,7 +2,7 @@
 
 import { h, icon } from "../dom.js";
 import { NOTICE_TEXT, activityDetail, activityTone, presenceOnly } from "../text.js";
-import { avatar } from "./sidebar.js";
+import { agentLogo } from "../logos.js";
 import { t } from "../i18n.js";
 
 export function runtimeLine(session) {
@@ -35,7 +35,7 @@ export function mountHeader(store, root, banner, actions) {
     const { state } = store;
     const observed = presenceOnly(session);
     badge.hidden = !session;
-    badge.replaceChildren(session ? avatar(session) : "");
+    badge.replaceChildren(session ? agentLogo(session.agent_id, session.label) : "");
     title.textContent = session ? session.label : "DeskHelm";
     subtitle.textContent = session
       ? [session.project_id, runtimeLine(session), observed ? session.session_id.slice(-8) : ""].filter(Boolean).join(" · ")
