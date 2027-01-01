@@ -181,6 +181,8 @@ anywhere on the image to return to the conversation. Pinch or double-tap to
 zoom; double-tap again to fit. Dragging pans a zoomed image or closes a fitted
 image on release. Back and **Close** also close the viewer. Originals are
 limited to 8 MiB and decoded at screen scale; GIF previews are still images.
+**Save** in the viewer adds the original file unchanged to `Pictures/DeskHelm`
+on Android 10 and newer, without a storage permission.
 A thumbnail can expire when the conversation window or image store rolls
 over. Switching computers or leaving the app clears the preview. An external
 HTTPS image still requires an explicit tap and never uses pairing credentials.

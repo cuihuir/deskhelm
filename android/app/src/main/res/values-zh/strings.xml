@@ -262,6 +262,11 @@
     <string name="image_view">查看图片</string>
     <string name="image_hide">收起图片</string>
     <string name="image_open_original">查看原图</string>
+    <string name="image_save">保存</string>
+    <string name="image_saving">正在保存…</string>
+    <string name="image_saved">已保存</string>
+    <string name="image_saved_to">已保存到 %1$s</string>
+    <string name="image_save_failed">图片保存失败</string>
     <string name="image_loading">正在加载图片…</string>
     <string name="image_loading_original">正在加载原图…</string>
     <string name="image_loaded">图片已加载</string>

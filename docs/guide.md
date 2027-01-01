@@ -230,7 +230,7 @@ one exact directory. For separate grants per connection, use standalone
 
 **Subagents.** When Claude or Codex starts subagents, tap the count above the composer or swipe left to read their replies and commands. This view is read only.
 
-**Images.** Android and Web show session images and project images that a reply names. Tap to zoom. They are limited to 8 MiB each and expire with the recent window. External images load only after a tap. [Image handling](decisions/0065-session-images.md)
+**Images.** Android and Web show session images and project images that a reply names. Tap to zoom. On Android 10 and newer, **Save** in the full-screen view puts the original in `Pictures/DeskHelm`. They are limited to 8 MiB each and expire with the recent window. External images load only after a tap. [Image handling](decisions/0065-session-images.md)
 
 When Claude calls `AskUserQuestion`, open the session and answer each item
 on the **The agent has a question** card. Check multiple options where marked **choose any**

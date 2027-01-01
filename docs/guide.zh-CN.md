@@ -182,7 +182,7 @@ deskhelm --no-relay --launch-root work="$HOME/project"
 
 **子代理**：Claude 和 Codex 派出子代理时，点输入框上方的数量或左滑，可查看各自的回复和命令。这里只能查看。[子代理显示](decisions/0074-subagent-view.md)
 
-**图片**：手机和 Web 会自动显示会话图片，以及回复中引用的项目内图片，点开可放大。单张不超过 8 MiB，只在近期记录中可用。外部图片需点击才会加载。[图片处理规则](decisions/0065-session-images.md)
+**图片**：手机和 Web 会自动显示会话图片，以及回复中引用的项目内图片，点开可放大。Android 10 及以上可在大图页点「保存」，原图存入相册的 `Pictures/DeskHelm`。单张不超过 8 MiB，只在近期记录中可用。外部图片需点击才会加载。[图片处理规则](decisions/0065-session-images.md)
 
 Claude 调用 `AskUserQuestion` 时，打开对应会话，在「Agent 在提问」卡片里逐题作答。标有「可多选」的题可以勾选多项，也可以填写「其他回答」。点一次「提交回答」，Claude 就会继续这一轮。在电脑终端回答后，手机和 Web 上的表单也会关闭。[提问与回答](decisions/0063-claude-operator-questions.md)
 

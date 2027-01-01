@@ -1,5 +1,6 @@
 package io.deskhelm.android;
 
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.Handler;
@@ -10,6 +11,7 @@ import android.view.ViewTreeObserver;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.Toast;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -116,6 +118,19 @@ final class SessionPreview extends FrameLayout {
         load(true);
     }
 
+    /** Saves what the viewer already holds, and finishes even if it closes meanwhile. */
+    private void save(ImageViewer shown, byte[] bytes, String type) {
+        Context context = ui.context.getApplicationContext();
+        new Thread(() -> {
+            boolean done = ImageSaver.save(context, bytes, type, name);
+            MAIN.post(() -> {
+                shown.saved(done);
+                Toast.makeText(context, done ? text(R.string.image_saved_to, ImageSaver.FOLDER)
+                        : text(R.string.image_save_failed), Toast.LENGTH_SHORT).show();
+            });
+        }, "DeskHelm image save").start();
+    }
+
     private void cancel() {
         if (active == null) return;
         MAIN.removeCallbacks(active.timeout);
@@ -148,6 +163,9 @@ final class SessionPreview extends FrameLayout {
         private final long deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS;
         private final Runnable timeout = () -> complete(null, 408);
         private volatile boolean canceled;
+        // The downloaded original, written before complete() is posted.
+        private byte[] original;
+        private String type;
         private final OperatorClient.Request wire = session.newRequest();
 
         Load(boolean full, int maxSide) {
@@ -171,7 +189,7 @@ final class SessionPreview extends FrameLayout {
                 code = connection.getResponseCode();
                 if (code == 401 && !canceled) session.rejected();
                 if (code == 200) {
-                    String type = OperatorWire.imageType(connection);
+                    type = OperatorWire.imageType(connection);
                     long length = connection.getContentLengthLong();
                     if (length < 1 || length > 8 * 1024 * 1024) throw new IOException();
                     byte[] bytes = new byte[(int) length];
@@ -187,6 +205,7 @@ final class SessionPreview extends FrameLayout {
                     }
                     checkTime();
                     bitmap = ImageDecoder.decode(bytes, bytes.length, type, maxSide);
+                    if (full) original = bytes;
                 }
             } catch (IOException error) {
                 if (!canceled) session.failed(error);
@@ -219,7 +238,12 @@ final class SessionPreview extends FrameLayout {
             };
             if (full) {
                 if (bitmap == null) viewer.error(message);
-                else viewer.display(bitmap);
+                else {
+                    ImageViewer shown = viewer;
+                    byte[] bytes = original;
+                    String format = type;
+                    shown.display(bitmap, () -> save(shown, bytes, format));
+                }
             } else if (bitmap != null) {
                 action.setVisibility(GONE);
                 thumbnail.setImageBitmap(bitmap);

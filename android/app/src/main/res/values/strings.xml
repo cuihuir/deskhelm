@@ -262,6 +262,11 @@
     <string name="image_view">View image</string>
     <string name="image_hide">Hide image</string>
     <string name="image_open_original">View original</string>
+    <string name="image_save">Save</string>
+    <string name="image_saving">Saving…</string>
+    <string name="image_saved">Saved</string>
+    <string name="image_saved_to">Saved to %1$s</string>
+    <string name="image_save_failed">Couldn’t save the image</string>
     <string name="image_loading">Loading image…</string>
     <string name="image_loading_original">Loading original…</string>
     <string name="image_loaded">Image loaded</string>

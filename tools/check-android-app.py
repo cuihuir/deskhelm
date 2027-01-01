@@ -560,7 +560,18 @@ def run(codex, grok, claude, link):
     tap(find("查看原图，test.png"))
     find("关闭")
     check("原图加载完成", gone("正在加载原图…") and not shown("图片已过期，请在电脑上查看"))
+    rows = "content query --uri content://media/external/images/media --projection _id:_display_name:relative_path:is_pending"
+    listed = lambda: set(re.findall(r"_id=(\d+), _display_name=(test[^,]*\.png), relative_path=Pictures/DeskHelm/, is_pending=0", shell(rows)))
+    before = listed()
+    tap("保存")
+    find("已保存")
     shot("image")
+    added = listed() - before
+    check("保存一张图片到相册", len(added) == 1)
+    saved = adb("exec-out", "content", "read", "--uri", f"content://media/external/images/media/{min(added)[0]}")
+    check("保存的是原始文件", saved == png.getvalue())
+    shell(f"content delete --uri content://media/external/images/media/{min(added)[0]}")
+    check("保存不发送命令", codex.performed.empty())
     screen = Image.open(BytesIO(adb("exec-out", "screencap", "-p")))
     x, y = screen.width // 2, screen.height // 2
     click = f"input tap {x} {y}"

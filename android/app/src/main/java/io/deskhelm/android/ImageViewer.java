@@ -11,6 +11,7 @@ import android.view.Window;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import static io.deskhelm.android.Language.text;
@@ -20,6 +21,7 @@ import static io.deskhelm.android.OperatorUi.WRAP;
 final class ImageViewer extends Dialog {
     private final ZoomImage image;
     private final TextView status;
+    private final Button save;
 
     ImageViewer(OperatorUi ui, String title) {
         super(ui.context, ui.dark ? android.R.style.Theme_Material_NoActionBar
@@ -34,18 +36,37 @@ final class ImageViewer extends Dialog {
         frame.addView(image, new FrameLayout.LayoutParams(MATCH, MATCH));
         status = ui.label(text(R.string.image_loading_original), 14, ui.secondary);
         frame.addView(status, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER));
+        LinearLayout actions = ui.row();
+        save = ui.button(text(R.string.image_save), false);
+        save.setVisibility(Button.GONE);
+        actions.addView(save, new LinearLayout.LayoutParams(WRAP, WRAP));
         Button close = ui.button(text(R.string.close), false);
         close.setOnClickListener(v -> dismiss());
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP | Gravity.END);
         params.topMargin = params.rightMargin = ui.dp(12);
-        frame.addView(close, params);
+        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        closeParams.setMarginStart(ui.dp(8));
+        actions.addView(close, closeParams);
+        frame.addView(actions, params);
         setContentView(frame);
     }
 
-    void display(Bitmap bitmap) {
+    void display(Bitmap bitmap, Runnable onSave) {
         status.setVisibility(TextView.GONE);
         image.setImageBitmap(bitmap);
         image.fit();
+        if (!ImageSaver.supported()) return;
+        save.setOnClickListener(v -> {
+            save.setEnabled(false);
+            save.setText(text(R.string.image_saving));
+            onSave.run();
+        });
+        save.setVisibility(Button.VISIBLE);
+    }
+
+    void saved(boolean done) {
+        save.setText(text(done ? R.string.image_saved : R.string.image_save));
+        save.setEnabled(!done);
     }
 
     void error(String message) {
