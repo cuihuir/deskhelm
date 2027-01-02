@@ -6,13 +6,13 @@ Installation, connections, access and what each agent supports.
 
 ## Install
 
-Set up the computer first. Then install the signed [DeskHelm-0.15.6-android.apk](https://github.com/cuihuir/deskhelm/releases/download/v0.15.6/DeskHelm-0.15.6-android.apk) on the phone (Android 8.0 or later, Android 10 for connections from anywhere). [All files and checksums](https://github.com/cuihuir/deskhelm/releases/latest) · [Android installation guide](../android/README.md#install-the-release)
+Set up the computer first. Then install the signed [DeskHelm-0.16.0-android.apk](https://github.com/cuihuir/deskhelm/releases/download/v0.16.0/DeskHelm-0.16.0-android.apk) on the phone (Android 8.0 or later, Android 10 for connections from anywhere). [All files and checksums](https://github.com/cuihuir/deskhelm/releases/latest) · [Android installation guide](../android/README.md#install-the-release)
 
 ### Install on Windows
 
 Needs 64-bit Windows 10 or later and the Codex desktop app. So far it has been tested on Windows 11 only.
 
-1. Run [DeskHelm-0.15.6-windows-x64-setup.exe](https://github.com/cuihuir/deskhelm/releases/download/v0.15.6/DeskHelm-0.15.6-windows-x64-setup.exe). It needs no administrator. It is not code signed, so Windows may warn about an unknown publisher. Check the SHA-256 on the release page first.
+1. Run [DeskHelm-0.16.0-windows-x64-setup.exe](https://github.com/cuihuir/deskhelm/releases/download/v0.16.0/DeskHelm-0.16.0-windows-x64-setup.exe). It needs no administrator. It is not code signed, so Windows may warn about an unknown publisher. Check the SHA-256 on the release page first.
 2. Open DeskHelm and follow the button on the overview page: start the connection service, allow local connections, **Link Codex**. Allowing local connections asks for administrator consent once.
 3. Quit Codex completely, open it again and open a conversation.
 4. On the **Connections** page choose **Pair a phone** and scan the code with the app.
@@ -21,7 +21,7 @@ Linking only sets your user's `CODEX_CLI_PATH`. It does not modify Codex, and th
 
 ### Install on Linux
 
-Open [DeskHelm-0.15.6-linux-x86_64.AppImage](https://github.com/cuihuir/deskhelm/releases/download/v0.15.6/DeskHelm-0.15.6-linux-x86_64.AppImage) after allowing it to run as a program. It needs no network, administrator or separate Python, and includes the desktop manager. Opening a newer one updates DeskHelm. An older one changes nothing. With `--install-only` it doesn't open the manager. It needs glibc 2.34, as in Debian 12, Ubuntu 22.04 and Fedora 35.
+Open [DeskHelm-0.16.0-linux-x86_64.AppImage](https://github.com/cuihuir/deskhelm/releases/download/v0.16.0/DeskHelm-0.16.0-linux-x86_64.AppImage) after allowing it to run as a program. It needs no network, administrator or separate Python, and includes the desktop manager. Opening a newer one updates DeskHelm. An older one changes nothing. With `--install-only` it doesn't open the manager. It needs glibc 2.34, as in Debian 12, Ubuntu 22.04 and Fedora 35.
 
 Or use the installer, which can also update an AppImage installation:
 
@@ -33,10 +33,10 @@ The launcher goes to `~/.local/bin`. To install from a checkout, run `bash insta
 
 ### Desktop manager
 
-A window for starting the service, pairing phones, connecting a gateway, listing sessions and pausing remote access. Closing it leaves it in the tray, and phones stay connected. The Windows installer includes it. On Linux it is optional and shares its settings with the terminal menu. Download [DeskHelm-0.15.6-linux-x86_64.tar.gz](https://github.com/cuihuir/deskhelm/releases/download/v0.15.6/DeskHelm-0.15.6-linux-x86_64.tar.gz), then run:
+A window for starting the service, pairing phones, connecting a gateway, listing sessions and pausing remote access. Closing it leaves it in the tray, and phones stay connected. The Windows installer includes it. On Linux it is optional and shares its settings with the terminal menu. Download [DeskHelm-0.16.0-linux-x86_64.tar.gz](https://github.com/cuihuir/deskhelm/releases/download/v0.16.0/DeskHelm-0.16.0-linux-x86_64.tar.gz), then run:
 
 ```sh
-tar -xzf DeskHelm-0.15.6-linux-x86_64.tar.gz
+tar -xzf DeskHelm-0.16.0-linux-x86_64.tar.gz
 DeskHelm/deskhelm-desktop --install
 ```
 

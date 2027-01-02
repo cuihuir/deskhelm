@@ -36,6 +36,7 @@ def copy_licenses(source: Path, target: Path, system: str = "windows") -> None:
     """Every Go module that the programs link, and Python's own notice."""
     target.mkdir()
     shutil.copy(source / "LICENSE", target / "DeskHelm.txt")
+    shutil.copy(source / "THIRD_PARTY_NOTICES.md", target / "third-party-notices.txt")
     env = {**os.environ, "GOOS": system, "GOARCH": "amd64", "CGO_ENABLED": "1"}
     listed = subprocess.check_output(
         ["go", "list", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Dir}}{{end}}{{end}}", *COMMANDS.values()],

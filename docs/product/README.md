@@ -2,7 +2,7 @@
 
 DeskHelm 让习惯在终端使用编码 Agent 的开发者，离开电脑后仍能在 Android 或 Web 上接着处理同一段工作。电脑运行 Agent，厂商保存原生会话。DeskHelm 把当前回复、工具结果和等待用户决定的事项送到手边，再把用户的明确操作送回原会话。
 
-Android 和 Web 都可以回答 Claude 提问。在 Android 上翻查看历史消息后，点击浮动向下箭头可回到最新消息。自 v0.9.0 起，运行 `deskhelm` 可补启动本机服务并打开连接管理，运行 `deskhelm init` 可选择登录自启。手机与工作站在同一局域网时可扫码连接，外网访问需先配置中继。[Linux 安装](../../README.md#install-on-linux) · [下载 Android APK](https://github.com/cuihuir/deskhelm/releases/download/v0.15.6/DeskHelm-0.15.6-android.apk) · [Android 安装与配对](../../android/README.md#install-the-release)
+Android 和 Web 都可以回答 Claude 提问。在 Android 上翻查看历史消息后，点击浮动向下箭头可回到最新消息。自 v0.9.0 起，运行 `deskhelm` 可补启动本机服务并打开连接管理，运行 `deskhelm init` 可选择登录自启。手机与工作站在同一局域网时可扫码连接，外网访问需先配置中继。[Linux 安装](../../README.md#install-on-linux) · [下载 Android APK](https://github.com/cuihuir/deskhelm/releases/download/v0.16.0/DeskHelm-0.16.0-android.apk) · [Android 安装与配对](../../android/README.md#install-the-release)
 
 **目前进度**：Windows 预览版已接入 Codex 桌面应用，电脑和手机可以同时操作同一会话。Windows 与 Linux 共用 [Go + Fyne 桌面管理器](../decisions/0077-desktop-manager.md)。Claude Desktop 的 Code 本地会话、DeepSeek Harness 和官方中继仍在规划中。
 

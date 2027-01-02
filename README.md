@@ -6,7 +6,7 @@ Start at your computer. Continue the same session on your phone or in a browser.
 <p align="center">
   <a href="#install-on-windows"><img src="docs/images/platform-windows.svg" height="38" alt="Windows preview"></a>&nbsp;
   <a href="#install-on-linux"><img src="docs/images/platform-linux.svg" height="38" alt="Linux"></a>&nbsp;
-  <a href="https://github.com/cuihuir/deskhelm/releases/download/v0.15.6/DeskHelm-0.15.6-android.apk"><img src="docs/images/platform-android.svg" height="38" alt="Android"></a>&nbsp;
+  <a href="https://github.com/cuihuir/deskhelm/releases/download/v0.16.0/DeskHelm-0.16.0-android.apk"><img src="docs/images/platform-android.svg" height="38" alt="Android"></a>&nbsp;
   <a href="#connect"><img src="docs/images/platform-web.svg" height="38" alt="Web"></a>
 </p>
 
@@ -58,13 +58,13 @@ Set up the computer that runs your agent, then connect the phone.
 
 Preview for the Codex desktop app. Needs 64-bit Windows 10 or later, tested on Windows 11 only.
 
-1. Run [DeskHelm-0.15.6-windows-x64-setup.exe](https://github.com/cuihuir/deskhelm/releases/download/v0.15.6/DeskHelm-0.15.6-windows-x64-setup.exe). It is not code signed yet, so Windows may warn you. Compare its SHA-256 with the [release page](https://github.com/cuihuir/deskhelm/releases/latest).
+1. Run [DeskHelm-0.16.0-windows-x64-setup.exe](https://github.com/cuihuir/deskhelm/releases/download/v0.16.0/DeskHelm-0.16.0-windows-x64-setup.exe). It is not code signed yet, so Windows may warn you. Compare its SHA-256 with the [release page](https://github.com/cuihuir/deskhelm/releases/latest).
 2. Open DeskHelm and follow the button on the overview page until Codex is linked.
 3. Quit Codex completely, then open it again.
 
 ### Install on Linux
 
-Download [DeskHelm-0.15.6-linux-x86_64.AppImage](https://github.com/cuihuir/deskhelm/releases/download/v0.15.6/DeskHelm-0.15.6-linux-x86_64.AppImage), allow it to run as a program (in its file properties, or with `chmod +x`) and open it. It installs DeskHelm for your user, adds it to the application menu and opens the desktop manager. It runs on Fedora, Debian 12, Ubuntu 22.04 and later.
+Download [DeskHelm-0.16.0-linux-x86_64.AppImage](https://github.com/cuihuir/deskhelm/releases/download/v0.16.0/DeskHelm-0.16.0-linux-x86_64.AppImage), allow it to run as a program (in its file properties, or with `chmod +x`) and open it. It installs DeskHelm for your user, adds it to the application menu and opens the desktop manager. It runs on Fedora, Debian 12, Ubuntu 22.04 and later.
 
 Without a desktop, or if you prefer a command:
 
@@ -76,7 +76,7 @@ Open a new terminal in your project and start `codex` or `claude` as usual. Run 
 
 ### Connect
 
-1. Install [DeskHelm-0.15.6-android.apk](https://github.com/cuihuir/deskhelm/releases/download/v0.15.6/DeskHelm-0.15.6-android.apk) on the phone.
+1. Install [DeskHelm-0.16.0-android.apk](https://github.com/cuihuir/deskhelm/releases/download/v0.16.0/DeskHelm-0.16.0-android.apk) on the phone.
 2. Show the pairing code. On Windows open **Connections → Pair a phone**. On Linux run `deskhelm` and enter `2`.
 3. Scan it with the app while both devices are on the same network.
 

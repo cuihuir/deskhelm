@@ -1,3 +1,5 @@
-0.15.6
-Open a session image and choose Save to keep the original in your gallery (Android 10 or newer).
-With the computer updated too, a Claude session no longer drops when it reads a large image.
+0.16.0
+Settings are regrouped. Tap Appearance or Language to choose.
+The session list and title show the Claude, Codex and Grok marks.
+New session and Paired computers share one consistent style.
+Colors are simpler and mostly mark what needs your attention.
